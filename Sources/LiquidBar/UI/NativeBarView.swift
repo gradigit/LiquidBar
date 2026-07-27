@@ -46,6 +46,18 @@ private final class PassthroughOverlayView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
+private final class TaskbarTextFieldCell: NSTextFieldCell {
+    var usesCompactHorizontalMetrics = false
+
+    override func titleRect(forBounds rect: NSRect) -> NSRect {
+        usesCompactHorizontalMetrics ? rect : super.titleRect(forBounds: rect)
+    }
+
+    override func drawingRect(forBounds rect: NSRect) -> NSRect {
+        usesCompactHorizontalMetrics ? rect : super.drawingRect(forBounds: rect)
+    }
+}
+
 // MARK: - NativeBarView
 
 @MainActor
@@ -725,7 +737,8 @@ final class NativeBarView: NSView {
     }
 
     private func makeNativeTextLabel() -> NSTextField {
-        let label = NSTextField(labelWithString: "")
+        let label = NSTextField(frame: .zero)
+        label.cell = TaskbarTextFieldCell(textCell: "")
         label.backgroundColor = .clear
         label.isBordered = false
         label.isBezeled = false
@@ -763,6 +776,13 @@ final class NativeBarView: NSView {
             configureTextLabelQuality(label, scale: backingScale)
             label.isHidden = false
             label.font = item.usesTabularDigits ? tabularDigitFont : font
+            (label.cell as? TaskbarTextFieldCell)?.usesCompactHorizontalMetrics =
+                item.usesCompactHorizontalMetrics
+            let lineBreakMode: NSLineBreakMode = item.usesCompactHorizontalMetrics
+                ? .byClipping
+                : .byTruncatingTail
+            label.lineBreakMode = lineBreakMode
+            label.cell?.lineBreakMode = lineBreakMode
             label.alignment = item.usesTabularDigits ? .center : .natural
             label.cell?.alignment = label.alignment
             label.textColor = NSColor.white.withAlphaComponent(item.isDimmed ? 0.45 : 0.9)
@@ -1612,6 +1632,16 @@ final class NativeBarView: NSView {
 
     var debugNativeTextAlignments: [NSTextAlignment] {
         nativeTextLabels.filter { !$0.isHidden }.map(\.alignment)
+    }
+
+    var debugNativeTextLineBreakModes: [NSLineBreakMode] {
+        nativeTextLabels.filter { !$0.isHidden }.map(\.lineBreakMode)
+    }
+
+    var debugNativeTextUsesCompactHorizontalMetrics: [Bool] {
+        nativeTextLabels
+            .filter { !$0.isHidden }
+            .map { ($0.cell as? TaskbarTextFieldCell)?.usesCompactHorizontalMetrics ?? false }
     }
 
     /// UI-test hook: force hover state deterministically (without mouse motion).
