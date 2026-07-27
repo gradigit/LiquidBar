@@ -28,6 +28,19 @@ final class AXObserverService {
         let reasons: Set<EventReason>
         let sourcePids: Set<pid_t>
         let notifications: [String]
+        let observedGeometryChangeWhilePrimaryButtonDown: Bool
+
+        init(
+            reasons: Set<EventReason>,
+            sourcePids: Set<pid_t>,
+            notifications: [String],
+            observedGeometryChangeWhilePrimaryButtonDown: Bool = false
+        ) {
+            self.reasons = reasons
+            self.sourcePids = sourcePids
+            self.notifications = notifications
+            self.observedGeometryChangeWhilePrimaryButtonDown = observedGeometryChangeWhilePrimaryButtonDown
+        }
 
         var invalidatesEnumerationCaches: Bool {
             !reasons.isDisjoint(with: [
@@ -112,6 +125,7 @@ final class AXObserverService {
     private var pendingReasons: Set<EventReason> = []
     private var pendingSourcePids: Set<pid_t> = []
     private var pendingNotifications: [String] = []
+    private var pendingGeometryChangeWhilePrimaryButtonDown = false
     private let ownPid = ProcessInfo.processInfo.processIdentifier
     private var isStarted = false
     private var reconcileWorkItem: DispatchWorkItem?
@@ -147,6 +161,7 @@ final class AXObserverService {
         pendingReasons.removeAll(keepingCapacity: true)
         pendingSourcePids.removeAll(keepingCapacity: true)
         pendingNotifications.removeAll(keepingCapacity: true)
+        pendingGeometryChangeWhilePrimaryButtonDown = false
         reconcileWorkItem?.cancel()
         reconcileWorkItem = nil
 
@@ -370,11 +385,15 @@ final class AXObserverService {
         var pid: pid_t = 0
         let sourcePid: pid_t? = AXUIElementGetPid(element, &pid) == .success && pid > 0 ? pid : nil
         let reason = Self.reason(for: notification)
+        let observedGeometryChangeWhilePrimaryButtonDown =
+            (reason == .windowMoved || reason == .windowResized)
+            && MouseTracker.isPrimaryButtonDown
         Task { @MainActor [weak self] in
             self?.scheduleDebouncedEvent(
                 reason: reason,
                 sourcePid: sourcePid,
-                notification: notification
+                notification: notification,
+                observedGeometryChangeWhilePrimaryButtonDown: observedGeometryChangeWhilePrimaryButtonDown
             )
         }
     }
@@ -382,13 +401,17 @@ final class AXObserverService {
     private func scheduleDebouncedEvent(
         reason: EventReason,
         sourcePid: pid_t?,
-        notification: String
+        notification: String,
+        observedGeometryChangeWhilePrimaryButtonDown: Bool
     ) {
         pendingReasons.insert(reason)
         if let sourcePid {
             pendingSourcePids.insert(sourcePid)
         }
         pendingNotifications.append(notification)
+        pendingGeometryChangeWhilePrimaryButtonDown =
+            pendingGeometryChangeWhilePrimaryButtonDown
+            || observedGeometryChangeWhilePrimaryButtonDown
 
         debounceWorkItem?.cancel()
         let work = DispatchWorkItem { [weak self] in
@@ -396,11 +419,14 @@ final class AXObserverService {
             let batch = EventBatch(
                 reasons: self.pendingReasons,
                 sourcePids: self.pendingSourcePids,
-                notifications: self.pendingNotifications
+                notifications: self.pendingNotifications,
+                observedGeometryChangeWhilePrimaryButtonDown:
+                    self.pendingGeometryChangeWhilePrimaryButtonDown
             )
             self.pendingReasons.removeAll(keepingCapacity: true)
             self.pendingSourcePids.removeAll(keepingCapacity: true)
             self.pendingNotifications.removeAll(keepingCapacity: true)
+            self.pendingGeometryChangeWhilePrimaryButtonDown = false
             self.onEvent?(batch)
         }
         debounceWorkItem = work

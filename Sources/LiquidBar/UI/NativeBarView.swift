@@ -258,7 +258,7 @@ final class NativeBarView: NSView {
                 iconLayer.contents = nil
                 iconRenderIdentityByKey.removeValue(forKey: key)
             }
-            iconLayer.opacity = presentation.alpha
+            iconLayer.opacity = presentation.iconOpacity
             iconLayer.frame = pixelAlignedRect(
                 container.boundsForTopLeftRect(presentation.iconRect, in: presentation.rect),
                 scale: backingScale
@@ -1035,12 +1035,17 @@ final class NativeBarView: NSView {
         dragState = nil
     }
 
-    override func otherMouseUp(with event: NSEvent) {
+    override func otherMouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         guard let index = indexForPoint(point) else { return }
-        onItemClicked?(index, .middle)
-        // Clear hover immediately — closed window shouldn't stay highlighted
+        // Clear the old hover plate before the close callback synchronously
+        // reflows the bar, otherwise it can flash over the next item.
         setHoveredIndex(nil)
+        onItemClicked?(index, .middle)
+    }
+
+    override func otherMouseUp(with _: NSEvent) {
+        // Middle-click is intentionally handled on button-down.
     }
 
     override func scrollWheel(with event: NSEvent) {

@@ -193,6 +193,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private var systemIndicatorThermalCheckbox: NSButton!
     private var systemIndicatorThermalModePopup: NSPopUpButton!
     private var systemIndicatorThermalColorWell: NSColorWell!
+    private var systemIndicatorCodexCheckbox: NSButton!
+    private var systemIndicatorClaudeCheckbox: NSButton!
     private var systemIndicatorGraphSamplesSlider: NSSlider!
     private var systemIndicatorGraphSamplesLabel: NSTextField!
 
@@ -1104,6 +1106,22 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         systemIndicatorThermalColorWell = makeSystemIndicatorColorWell(metric: .thermal, at: NSPoint(x: indicatorColorX, y: y - 1))
         view.addSubview(systemIndicatorThermalColorWell)
 
+        y -= 30
+
+        systemIndicatorCodexCheckbox = makeCheckbox(L10n.tr("Codex usage left"), at: NSPoint(x: 15, y: y))
+        systemIndicatorCodexCheckbox.toolTip = L10n.tr("Shows Codex usage left. Click its taskbar indicator to open Codex.")
+        systemIndicatorCodexCheckbox.target = self
+        systemIndicatorCodexCheckbox.action = #selector(controlChanged(_:))
+        view.addSubview(systemIndicatorCodexCheckbox)
+
+        y -= 30
+
+        systemIndicatorClaudeCheckbox = makeCheckbox(L10n.tr("Claude usage left"), at: NSPoint(x: 15, y: y))
+        systemIndicatorClaudeCheckbox.toolTip = L10n.tr("Shows usage supplied by the optional Claude Code status-line bridge.")
+        systemIndicatorClaudeCheckbox.target = self
+        systemIndicatorClaudeCheckbox.action = #selector(controlChanged(_:))
+        view.addSubview(systemIndicatorClaudeCheckbox)
+
         y -= 36
 
         addLabel(L10n.tr("Graph Samples:"), at: NSPoint(x: 15, y: y + 2), width: labelW, to: view)
@@ -1711,6 +1729,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         systemIndicatorThermalCheckbox.state = config.systemIndicatorThermalEnabled ? .on : .off
         selectSystemIndicatorMode(config.systemIndicatorThermalVisualMode, in: systemIndicatorThermalModePopup)
         systemIndicatorThermalColorWell.color = systemIndicatorColor(hex: config.systemIndicatorThermalColorHex, metric: .thermal)
+        systemIndicatorCodexCheckbox.state = config.systemIndicatorCodexEnabled ? .on : .off
+        systemIndicatorClaudeCheckbox.state = config.systemIndicatorClaudeEnabled ? .on : .off
         systemIndicatorGraphSamplesSlider.integerValue = config.systemIndicatorGraphSamples
         systemIndicatorGraphSamplesLabel.stringValue = "\(config.systemIndicatorGraphSamples)"
 
@@ -2012,6 +2032,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         systemIndicatorGpuCheckbox?.isEnabled = enabled
         systemIndicatorRamCheckbox?.isEnabled = enabled
         systemIndicatorThermalCheckbox?.isEnabled = enabled
+        systemIndicatorCodexCheckbox?.isEnabled = enabled
+        systemIndicatorClaudeCheckbox?.isEnabled = enabled
         systemIndicatorCpuModePopup?.isEnabled = enabled && systemIndicatorCpuCheckbox.state == .on
         systemIndicatorGpuModePopup?.isEnabled = enabled && systemIndicatorGpuCheckbox.state == .on
         systemIndicatorRamModePopup?.isEnabled = enabled && systemIndicatorRamCheckbox.state == .on
@@ -2368,6 +2390,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         config.systemIndicatorGpuEnabled = systemIndicatorGpuCheckbox.state == .on
         config.systemIndicatorRamEnabled = systemIndicatorRamCheckbox.state == .on
         config.systemIndicatorThermalEnabled = systemIndicatorThermalCheckbox.state == .on
+        config.systemIndicatorCodexEnabled = systemIndicatorCodexCheckbox.state == .on
+        config.systemIndicatorClaudeEnabled = systemIndicatorClaudeCheckbox.state == .on
         config.systemIndicatorCpuVisualMode = systemIndicatorMode(from: systemIndicatorCpuModePopup)
         config.systemIndicatorGpuVisualMode = systemIndicatorMode(from: systemIndicatorGpuModePopup)
         config.systemIndicatorRamVisualMode = systemIndicatorMode(from: systemIndicatorRamModePopup)

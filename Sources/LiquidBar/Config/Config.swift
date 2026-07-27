@@ -317,6 +317,8 @@ struct Config: Codable, Sendable, Equatable {
     var systemIndicatorGpuEnabled: Bool
     var systemIndicatorRamEnabled: Bool
     var systemIndicatorThermalEnabled: Bool
+    var systemIndicatorCodexEnabled: Bool
+    var systemIndicatorClaudeEnabled: Bool
     var systemIndicatorCpuVisualMode: SystemIndicatorVisualMode
     var systemIndicatorGpuVisualMode: SystemIndicatorVisualMode
     var systemIndicatorRamVisualMode: SystemIndicatorVisualMode
@@ -437,6 +439,8 @@ struct Config: Codable, Sendable, Equatable {
         systemIndicatorGpuEnabled: Bool = true,
         systemIndicatorRamEnabled: Bool = true,
         systemIndicatorThermalEnabled: Bool = false,
+        systemIndicatorCodexEnabled: Bool = false,
+        systemIndicatorClaudeEnabled: Bool = false,
         systemIndicatorCpuVisualMode: SystemIndicatorVisualMode = .percentage,
         systemIndicatorGpuVisualMode: SystemIndicatorVisualMode = .percentage,
         systemIndicatorRamVisualMode: SystemIndicatorVisualMode = .percentage,
@@ -529,6 +533,8 @@ struct Config: Codable, Sendable, Equatable {
         self.systemIndicatorGpuEnabled = systemIndicatorGpuEnabled
         self.systemIndicatorRamEnabled = systemIndicatorRamEnabled
         self.systemIndicatorThermalEnabled = systemIndicatorThermalEnabled
+        self.systemIndicatorCodexEnabled = systemIndicatorCodexEnabled
+        self.systemIndicatorClaudeEnabled = systemIndicatorClaudeEnabled
         self.systemIndicatorCpuVisualMode = systemIndicatorCpuVisualMode
         self.systemIndicatorGpuVisualMode = systemIndicatorGpuVisualMode
         self.systemIndicatorRamVisualMode = systemIndicatorRamVisualMode
@@ -626,6 +632,8 @@ struct Config: Codable, Sendable, Equatable {
         systemIndicatorGpuEnabled = try c.decodeIfPresent(Bool.self, forKey: .systemIndicatorGpuEnabled) ?? true
         systemIndicatorRamEnabled = try c.decodeIfPresent(Bool.self, forKey: .systemIndicatorRamEnabled) ?? true
         systemIndicatorThermalEnabled = try c.decodeIfPresent(Bool.self, forKey: .systemIndicatorThermalEnabled) ?? false
+        systemIndicatorCodexEnabled = try c.decodeIfPresent(Bool.self, forKey: .systemIndicatorCodexEnabled) ?? false
+        systemIndicatorClaudeEnabled = try c.decodeIfPresent(Bool.self, forKey: .systemIndicatorClaudeEnabled) ?? false
         systemIndicatorCpuVisualMode = try c.decodeIfPresent(SystemIndicatorVisualMode.self, forKey: .systemIndicatorCpuVisualMode) ?? .percentage
         systemIndicatorGpuVisualMode = try c.decodeIfPresent(SystemIndicatorVisualMode.self, forKey: .systemIndicatorGpuVisualMode) ?? .percentage
         systemIndicatorRamVisualMode = try c.decodeIfPresent(SystemIndicatorVisualMode.self, forKey: .systemIndicatorRamVisualMode) ?? .percentage

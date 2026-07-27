@@ -14,6 +14,40 @@ struct BarViewDataSnapshot: Equatable {
     let sharedSignature: Int
 }
 
+struct PendingWindowCloseState: Equatable {
+    private(set) var deadlinesByWindowId: [UInt32: CFTimeInterval] = [:]
+
+    var windowIds: Set<UInt32> {
+        Set(deadlinesByWindowId.keys)
+    }
+
+    mutating func begin(windowId: UInt32, now: CFTimeInterval, timeout: CFTimeInterval) {
+        deadlinesByWindowId[windowId] = now + timeout
+    }
+
+    @discardableResult
+    mutating func cancel(windowId: UInt32) -> Bool {
+        deadlinesByWindowId.removeValue(forKey: windowId) != nil
+    }
+
+    @discardableResult
+    mutating func reconcile(retainedWindowIds: Set<UInt32>, now: CFTimeInterval) -> Bool {
+        let previous = deadlinesByWindowId
+        deadlinesByWindowId = deadlinesByWindowId.filter { windowId, deadline in
+            retainedWindowIds.contains(windowId) && deadline > now
+        }
+        return previous != deadlinesByWindowId
+    }
+}
+
+private actor WindowCloseWorker {
+    static let shared = WindowCloseWorker()
+
+    func close(windowId: UInt32) -> Bool {
+        AccessibilityService.closeWindow(windowId: windowId)
+    }
+}
+
 @MainActor
 final class EventLoop {
     struct VisibleReorderPlan: Equatable {
@@ -59,6 +93,7 @@ final class EventLoop {
     private let pluginManager: PluginManager
     private let providerRuntime: ProviderRuntime
     private let systemMetricsProvider: SystemMetricsProvider
+    private let aiUsageIndicatorProvider: AIUsageIndicatorProvider
     private let thumbnailService: WindowThumbnailService
     private let windowLayoutMemoryService = WindowLayoutMemoryService()
     // AccessibilityService is all-static, no instance needed
@@ -79,6 +114,7 @@ final class EventLoop {
     private var pinnedBundleIdsByDisplay: [CGDirectDisplayID: Set<String>] = [:]
     private var lastBarViewDataSnapshotByDisplay: [CGDirectDisplayID: BarViewDataSnapshot] = [:]
     private var lastBarViewIdentityByDisplay: [CGDirectDisplayID: ObjectIdentifier] = [:]
+    private var pendingWindowCloses = PendingWindowCloseState()
     private var didSeedPerSpacePinsFromConfig: Bool = false
     private var loadedPlugins: [PluginManager.LoadedPlugin] = []
     private var pluginCustomItems: [CustomItem] = []
@@ -388,6 +424,13 @@ final class EventLoop {
             && now - lastScreenChangeAt < screenChangeAdjustmentSuppression
     }
 
+    nonisolated static func shouldCancelWindowLayoutMemoryRestoreForUserDrag(
+        isRestoreActive: Bool,
+        observedGeometryChangeWhilePrimaryButtonDown: Bool
+    ) -> Bool {
+        isRestoreActive && observedGeometryChangeWhilePrimaryButtonDown
+    }
+
     nonisolated static func shouldRefreshWindowLayoutMemoryStableSnapshot(
         now: CFAbsoluteTime,
         lastCaptureAt: CFAbsoluteTime,
@@ -422,6 +465,7 @@ final class EventLoop {
         self.pluginManager = PluginManager()
         self.providerRuntime = ProviderRuntime()
         self.systemMetricsProvider = SystemMetricsProvider()
+        self.aiUsageIndicatorProvider = AIUsageIndicatorProvider()
         self.thumbnailService = WindowThumbnailService()
         self.userState = UserState.load()
         self.groupPreviewOrderByKey = self.userState.groupPreviewOrderByKey
@@ -444,6 +488,12 @@ final class EventLoop {
         }
         installMemoryPressureMonitor()
         startPollTimer(interval: idlePollInterval)
+        aiUsageIndicatorProvider.onChange = { [weak self] in
+            guard let self else { return }
+            self.renderUI()
+            self.panelManager.resumeAllDisplayLinks()
+        }
+        aiUsageIndicatorProvider.start(config: config)
         lastAXObserverStateCheck = CFAbsoluteTimeGetCurrent()
         scheduleAXObserverRefresh(delay: 1.50)
 
@@ -525,6 +575,7 @@ final class EventLoop {
         hotkeyMonitor = nil
         memoryPressureSource?.cancel()
         memoryPressureSource = nil
+        aiUsageIndicatorProvider.stop()
         switcherPrewarmWorkItem?.cancel()
         switcherPrewarmWorkItem = nil
         hideSwitcher(commitSelection: false)
@@ -785,7 +836,8 @@ final class EventLoop {
                 let changed = windowStateStore.update(
                     windows: windows,
                     config: config,
-                    hiddenBundleIds: hiddenBundleIds
+                    hiddenBundleIds: hiddenBundleIds,
+                    excludedHiddenWindowIds: pendingWindowCloses.windowIds
                 )
                 // Restore persisted item/window ordering across app restarts.
                 let restoredOrderChanged = windowStateStore.applyPreferredWindowOrder(preferredWindowOrderForCurrentWindows())
@@ -794,6 +846,13 @@ final class EventLoop {
                 return (changed, restoredOrderChanged)
             }
             let liveWindowIds = Set(windowStateStore.getWindows().map { $0.id.raw })
+            // Hidden-window retention can carry a temporarily missing window
+            // forward. Keep optimistic suppression until retained state agrees
+            // the window is gone, otherwise the tile can flash back for one render.
+            let pendingWindowClosesChanged = pendingWindowCloses.reconcile(
+                retainedWindowIds: liveWindowIds,
+                now: now
+            )
             recordWindowIdentityDiagnostics(
                 observed: observedWindowsForDiagnostics,
                 state: windowStateStore.getWindows()
@@ -802,7 +861,12 @@ final class EventLoop {
 
             let focusChanged = updateCachedFocusIfNeeded(frontmostWindowId: windowManager.lastFrontmostWindowId)
             let metricsRefreshed = refreshSystemMetricsIfNeeded(now: now)
-            let shouldRender = changed || restoredOrderChanged || forceRender || focusChanged || metricsRefreshed
+            let shouldRender = changed
+                || restoredOrderChanged
+                || pendingWindowClosesChanged
+                || forceRender
+                || focusChanged
+                || metricsRefreshed
 
             if shouldRender {
                 renderUI()
@@ -816,6 +880,7 @@ final class EventLoop {
 
             // Window adjustment
             if config.adjustWindowsForTaskbar, AXIsProcessTrusted() {
+                let isUserDragActive = MouseTracker.isUserDragActive
                 let suppressForScreenChange = Self.shouldSuppressWindowAdjustmentForScreenChange(
                     now: now,
                     lastScreenChangeAt: lastScreenParametersChangeAt
@@ -831,6 +896,7 @@ final class EventLoop {
                 let shouldAdjust = !suppressForScreenChange
                     && !isWindowLayoutMemoryRestoreActive
                     && !isDragging
+                    && !isUserDragActive
                     && (hasNewWindows || movedTrigger || axEventTrigger || (now - lastAdjustCheck > 2.0))
                     // Avoid running heavy AX mutations while Spaces are transitioning.
                     && (now - lastSpaceChangeAt > 0.6)
@@ -1369,9 +1435,13 @@ final class EventLoop {
             renderConfig.groupByApp = false
         }
         rebuildWindowPresentationKeyIndex()
+        let pendingWindowCloseIds = pendingWindowCloses.windowIds
         let baseWindowItems = applyWindowPresentationOverrides(
             to: UIRenderer.render(from: windowStateStore, config: renderConfig)
-        )
+        ).filter { item in
+            guard case .window(let id, _, _, _, _, _, _) = item else { return true }
+            return !pendingWindowCloseIds.contains(id.raw)
+        }
         let (windowItems, windowIdToGroupId) = config.windowTabGroupsEnabled
             ? applyTabGroups(windowItems: baseWindowItems, displayIds: displayIds)
             : (baseWindowItems, [:])
@@ -1383,11 +1453,17 @@ final class EventLoop {
 
         // Custom items (spacers/labels/links/folders). These are global by default and
         // appear on every display unless a future per-display option is added.
-        let systemIndicatorPayload = systemMetricsProvider.payload(
+        var systemIndicatorPayload = systemMetricsProvider.payload(
             config: config,
             screenId: systemIndicatorScreenId(displayIds: displayIds),
             refresh: false
         )
+        let aiUsagePayload = aiUsageIndicatorProvider.payload(
+            config: config,
+            screenId: systemIndicatorScreenId(displayIds: displayIds)
+        )
+        systemIndicatorPayload.items.append(contentsOf: aiUsagePayload.items)
+        systemIndicatorPayload.visuals.merge(aiUsagePayload.visuals) { _, latest in latest }
         let systemIndicatorItems = Self.applyPreferredSystemIndicatorOrder(
             systemIndicatorPayload.items,
             preferred: userState.systemIndicatorOrder
@@ -1876,8 +1952,12 @@ final class EventLoop {
                 toggleTabGroupExpanded(displayId: displayId, groupId: id, itemIndex: index)
             case .customSpacer:
                 break
-            case .customText:
-                break
+            case .customText(let id, _, _):
+                if id == SystemIndicatorMetric.codex.id {
+                    AccessibilityService.launchApp(bundleId: AIUsageService.codex.appBundleIdentifier)
+                } else if id == SystemIndicatorMetric.claude.id {
+                    AccessibilityService.launchApp(bundleId: AIUsageService.claude.appBundleIdentifier)
+                }
             case .customLink(_, _, let url, _, _):
                 guard let u = URL(string: url) else { return }
                 NSWorkspace.shared.open(u)
@@ -1889,7 +1969,8 @@ final class EventLoop {
         case .middle:
             if case .window(let id, _, _, _, _, _, _) = item {
                 guard ensureAccessibilityTrusted() else { return }
-                AccessibilityService.closeWindow(windowId: id.raw)
+                closeWindowOptimistically(windowId: id.raw)
+                return
             }
 
         case .right:
@@ -1899,6 +1980,44 @@ final class EventLoop {
         if button != .right {
             markWindowRefreshNeeded(invalidateCaches: true)
             scheduleWorkspaceRefresh()
+        }
+    }
+
+    private func closeWindowOptimistically(windowId: UInt32) {
+        let startedAt = CACurrentMediaTime()
+        pendingWindowCloses.begin(windowId: windowId, now: startedAt, timeout: 2.0)
+        hideAllPreviews()
+        PerformanceMonitor.shared.measureSegment(
+            "middle_close_optimistic_render",
+            thresholdMs: 16
+        ) {
+            renderUI()
+        }
+        panelManager.resumeAllDisplayLinks()
+
+        Task { @MainActor [weak self] in
+            let submitted: Bool
+            if AccessibilityService.closeOwnAppWindow(windowId: windowId) {
+                submitted = true
+            } else {
+                submitted = await WindowCloseWorker.shared.close(windowId: windowId)
+            }
+            guard let self else { return }
+            if !submitted {
+                self.pendingWindowCloses.cancel(windowId: windowId)
+                self.renderUI()
+            } else {
+                self.windowManager.invalidateWindow(windowId: windowId)
+            }
+            self.scheduleWorkspaceRefresh()
+            PerformanceMonitor.shared.recordDiagnosticSnapshot(
+                "middle_close",
+                minIntervalSeconds: 0
+            ) {
+                let elapsedMs = (CACurrentMediaTime() - startedAt) * 1000
+                let pending = self.pendingWindowCloses.windowIds.contains(windowId) ? 1 : 0
+                return "submitted=\(submitted ? 1 : 0) pending=\(pending) elapsed_ms=\(String(format: "%.2f", elapsedMs))"
+            }
         }
     }
 
@@ -4662,6 +4781,7 @@ final class EventLoop {
         let requiresPanelRebuild = config.requiresPanelRebuild(comparedTo: previousConfig)
         PerformanceMonitor.shared.apply(config: config)
         thumbnailService.applyMemoryPreset(config.previewMemoryPreset)
+        aiUsageIndicatorProvider.apply(config: config)
         sidebarRevealUntilByDisplay.removeAll()
         sidebarPresentationByDisplay.removeAll()
         configureSwitcherHotkey()
@@ -4751,6 +4871,13 @@ final class EventLoop {
     }
 
     private func handleAXEventBatch(_ batch: AXObserverService.EventBatch) {
+        if Self.shouldCancelWindowLayoutMemoryRestoreForUserDrag(
+            isRestoreActive: isWindowLayoutMemoryRestoreActive,
+            observedGeometryChangeWhilePrimaryButtonDown:
+                batch.observedGeometryChangeWhilePrimaryButtonDown
+        ) {
+            cancelWindowLayoutMemoryRestoreForUserDrag()
+        }
         markWindowRefreshNeeded(invalidateCaches: batch.invalidatesEnumerationCaches)
         if batch.triggersWindowAdjustmentCheck {
             pendingAXWindowAdjustmentCheck = true
@@ -5004,6 +5131,19 @@ final class EventLoop {
         isWindowLayoutMemoryRestoreActive = false
     }
 
+    private func cancelWindowLayoutMemoryRestoreForUserDrag() {
+        cancelWindowLayoutMemoryRestoreWorkItems()
+        windowLayoutMemoryService.clear()
+        lastWindowLayoutMemoryStableCaptureAt = CFAbsoluteTimeGetCurrent()
+        PerformanceMonitor.shared.recordDiagnosticSnapshot(
+            "window_layout_memory_restore_sequence",
+            minIntervalSeconds: 0
+        ) {
+            "result=cancelled reason=user_drag"
+        }
+        Log.event.info("Window layout memory recovery cancelled because the user moved a window")
+    }
+
     private func maybeRefreshWindowLayoutMemoryStableSnapshot(
         now: CFAbsoluteTime,
         observedWindowCount: Int
@@ -5018,7 +5158,7 @@ final class EventLoop {
             lastCaptureAt: lastWindowLayoutMemoryStableCaptureAt,
             lastScreenChangeAt: lastScreenParametersChangeAt,
             isRestoreActive: isWindowLayoutMemoryRestoreActive,
-            isDragging: MouseTracker.isDragging
+            isDragging: MouseTracker.isUserDragActive
         ) else {
             return
         }

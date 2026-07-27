@@ -126,6 +126,21 @@ struct EventLoopBarViewSyncPolicyTests {
         )
     }
 
+    @Test func userWindowDragCancelsOnlyActiveLayoutRestore() {
+        #expect(EventLoop.shouldCancelWindowLayoutMemoryRestoreForUserDrag(
+            isRestoreActive: true,
+            observedGeometryChangeWhilePrimaryButtonDown: true
+        ))
+        #expect(!EventLoop.shouldCancelWindowLayoutMemoryRestoreForUserDrag(
+            isRestoreActive: false,
+            observedGeometryChangeWhilePrimaryButtonDown: true
+        ))
+        #expect(!EventLoop.shouldCancelWindowLayoutMemoryRestoreForUserDrag(
+            isRestoreActive: true,
+            observedGeometryChangeWhilePrimaryButtonDown: false
+        ))
+    }
+
     @Test func windowLayoutMemoryRestoreWaitsForLateStableDisplayTopology() {
         let delays = EventLoop.windowLayoutMemoryRestoreDelays
         #expect(delays == delays.sorted())
@@ -187,6 +202,24 @@ struct EventLoopBarViewSyncPolicyTests {
         #expect(delays == delays.sorted())
         #expect(delays == [0.15, 0.45, 1.00])
         #expect(delays.count == 3)
+    }
+
+    @Test func pendingWindowCloseHidesUntilClosedOrTimedOut() {
+        var state = PendingWindowCloseState()
+        state.begin(windowId: 42, now: 10, timeout: 2)
+
+        #expect(state.windowIds == [42])
+        #expect(state.reconcile(retainedWindowIds: [42], now: 11) == false)
+        #expect(state.windowIds == [42])
+
+        let closedReconciliationChanged = state.reconcile(retainedWindowIds: [], now: 11.5)
+        #expect(closedReconciliationChanged)
+        #expect(state.windowIds.isEmpty)
+
+        state.begin(windowId: 43, now: 20, timeout: 2)
+        let timeoutReconciliationChanged = state.reconcile(retainedWindowIds: [43], now: 22.01)
+        #expect(timeoutReconciliationChanged)
+        #expect(state.windowIds.isEmpty)
     }
 
     @Test func visibleReorderPlanUsesVisibleItemIndicesForWindowOrder() {
@@ -281,15 +314,19 @@ struct EventLoopBarViewSyncPolicyTests {
             .customText(id: "system.cpu", text: "CPU 42%", screenId: nil),
             .customText(id: "system.gpu", text: "GPU 7%", screenId: nil),
             .customText(id: "system.ram", text: "RAM 63%", screenId: nil),
+            .customText(id: "system.codex", text: "21%", screenId: nil),
+            .customText(id: "system.claude", text: "--", screenId: nil),
         ]
 
         let reordered = EventLoop.applyPreferredSystemIndicatorOrder(
             items,
-            preferred: ["system.ram", "system.cpu"]
+            preferred: ["system.claude", "system.ram", "system.codex", "system.cpu"]
         )
 
         #expect(reordered.map(\.bundleId) == [
+            "custom:text:system.claude",
             "custom:text:system.ram",
+            "custom:text:system.codex",
             "custom:text:system.cpu",
             "custom:text:system.gpu",
         ])

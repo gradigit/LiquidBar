@@ -139,6 +139,36 @@ struct NativeBarViewContextMenuTests {
         #expect(actions == [.openPreferences, .reloadConfig, .quit])
     }
 
+    @Test func middleClickDispatchesOnceOnButtonDown() throws {
+        let view = NativeBarView(frame: NSRect(x: 0, y: 0, width: 300, height: 30))
+        view.items = [
+            .window(
+                id: WindowId(42),
+                bundleId: "com.fixture.window",
+                title: "Fixture Window",
+                appName: "Fixture",
+                isHidden: false,
+                isMinimized: false,
+                screenId: 0
+            ),
+        ]
+        view.itemRects = [
+            (bundleId: "com.fixture.window", index: 0, rect: NSRect(x: 0, y: 0, width: 100, height: 30)),
+        ]
+
+        var events: [String] = []
+        view.onHoverChanged = { events.append("hover:\($0.map(String.init) ?? "nil")") }
+        view.mouseMoved(with: Self.mouseMoved(at: NSPoint(x: 20, y: 15)))
+        events.removeAll()
+        view.onItemClicked = { index, button in
+            events.append("click:\(index):\(button)")
+        }
+        view.otherMouseDown(with: Self.middleClick(type: .otherMouseDown, at: NSPoint(x: 20, y: 15)))
+        view.otherMouseUp(with: Self.middleClick(type: .otherMouseUp, at: NSPoint(x: 20, y: 15)))
+
+        #expect(events == ["hover:nil", "click:0:middle"])
+    }
+
     private static func rightClick(at point: NSPoint) -> NSEvent {
         NSEvent.mouseEvent(
             with: .rightMouseDown,
@@ -150,6 +180,34 @@ struct NativeBarViewContextMenuTests {
             eventNumber: 0,
             clickCount: 1,
             pressure: 1
+        )!
+    }
+
+    private static func middleClick(type: NSEvent.EventType, at point: NSPoint) -> NSEvent {
+        NSEvent.mouseEvent(
+            with: type,
+            location: point,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1
+        )!
+    }
+
+    private static func mouseMoved(at point: NSPoint) -> NSEvent {
+        NSEvent.mouseEvent(
+            with: .mouseMoved,
+            location: point,
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 0,
+            pressure: 0
         )!
     }
 

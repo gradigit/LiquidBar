@@ -748,6 +748,40 @@ struct NativeBarRendererSnapshotTests {
         renderer.shutdown()
     }
 
+    @Test func brandedUsageIndicatorUsesCompactWatermarkAndPercentage() throws {
+        let renderer = NativeBarRenderer()
+        renderer.registerPanel(displayId: 1, barWidth: 240, barHeight: 32, scale: 2)
+        var visual = systemVisual(metric: .codex, mode: .percentage, valueText: "100%", value: 100, history: [])
+        visual.iconKey = "sf:bolt.fill"
+        visual.iconPresentation = .watermark
+        let config = Config(itemSizing: .auto)
+
+        renderer.updateItems(
+            [.customText(id: "system.codex", text: "100%", screenId: 1)],
+            config: config,
+            iconCache: IconCache(),
+            displayId: 1,
+            systemIndicatorVisuals: ["system.codex": visual]
+        )
+
+        let snapshot = try #require(renderer.snapshot(displayId: 1))
+        let indicator = try #require(snapshot.items.first)
+        #expect(indicator.icon != nil)
+        #expect(indicator.iconRect.width >= 18)
+        #expect(indicator.iconRect.width <= 24)
+        #expect(indicator.iconOpacity == 0.28)
+        #expect(indicator.title == "100%")
+        #expect(
+            indicator.titleRect.width >= CGFloat(
+                nativeSystemIndicatorTextFittingWidth("100%", fontSize: CGFloat(config.fontSize))
+            )
+        )
+        #expect(indicator.titleRect.midX == indicator.rect.midX)
+        #expect(indicator.iconRect.midX == indicator.rect.midX)
+        #expect(indicator.rect.width < 64)
+        renderer.shutdown()
+    }
+
     @Test func nativeBarViewKeepsDecorationsBehindItemIcons() {
         let view = NativeBarView(frame: NSRect(x: 0, y: 0, width: 300, height: 32))
         view.configure(scale: 2)

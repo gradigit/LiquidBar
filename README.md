@@ -56,9 +56,10 @@ top; app controls stay at the bottom.
 
 ![LiquidBar system indicators](Assets/Brand/liquidbar-system-indicators-showcase.png)
 
-CPU, GPU, memory, and thermal indicators can live inside the bar with compact,
-dense, graph, underline, or minimal presentations. Indicators are configurable
-by metric, color, placement, display scope, refresh interval, and visual style.
+CPU, GPU, memory, thermal, Codex, and Claude Code indicators can live inside the
+bar. Codex and Claude are independent, reorderable app-icon tiles that show the
+remaining percentage at a glance, reveal quota windows and reset times on hover,
+and open their app when clicked. See [AI Usage Indicators](docs/AI_USAGE_INDICATORS.md).
 
 ### Preferences
 
@@ -83,8 +84,8 @@ multi-monitor behavior, language, previews, permissions, diagnostics, and plugin
   switcher open time without continuous background capture.
 - **Liquid Glass appearance:** native vibrancy/material backdrops, glass tile
   treatments, hover states, and focus indicators tuned for modern macOS.
-- **System indicators:** CPU, GPU, RAM, and optional temperature readouts with
-  multiple compact presentation modes.
+- **System indicators:** CPU, GPU, RAM, optional temperature, and independent
+  Codex and Claude Code usage-left tiles with compact presentation modes.
 - **Multi-monitor support:** choose all displays, main display only, or
   per-display window behavior.
 - **Custom items:** pinned apps, files, folders, URLs, spacers, launcher items,
@@ -103,6 +104,7 @@ multi-monitor behavior, language, previews, permissions, diagnostics, and plugin
 | Previous window in switcher | `Cmd-Shift-Tab` |
 | Select hovered/clicked switcher item | Mouse click |
 | Cycle windows from taskbar | Scroll wheel over the bar |
+| Close a taskbar window | Middle-click its taskbar item |
 | Open preferences | Menu bar icon or taskbar context menu |
 
 The switcher hotkey is configurable. If you do not want LiquidBar to intercept

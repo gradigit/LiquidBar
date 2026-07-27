@@ -294,3 +294,17 @@
 "Yellow" = "Yellow";
 "You are running the latest version (%@)." = "You are running the latest version (%@).";
 "You're up to date." = "You're up to date.";
+"%@ usage is unavailable. Click to open %@." = "%@ usage is unavailable. Click to open %@.";
+"%@: %@ left" = "%@: %@ left";
+"%@: %@ left · resets %@" = "%@: %@ left · resets %@";
+"%d days" = "%d days";
+"%d hours" = "%d hours";
+"%d minutes" = "%d minutes";
+"5 hours" = "5 hours";
+"Claude usage left" = "Claude usage left";
+"Claude usage left: %@" = "Claude usage left: %@";
+"Codex usage left" = "Codex usage left";
+"Codex usage left: %@" = "Codex usage left: %@";
+"Shows Codex usage left. Click its taskbar indicator to open Codex." = "Shows Codex usage left. Click its taskbar indicator to open Codex.";
+"Shows usage supplied by the optional Claude Code status-line bridge." = "Shows usage supplied by the optional Claude Code status-line bridge.";
+"Weekly" = "Weekly";
