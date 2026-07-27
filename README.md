@@ -171,7 +171,7 @@ LIQUIDBAR_CREATE_DMG=1 LIQUIDBAR_CREATE_ZIP=0 ./scripts/build_release_app.sh
 open build/release/LiquidBar.app
 ```
 
-The release builder can produce `build/release/LiquidBar-1.0.1.dmg`. Set
+The release builder can produce `build/release/LiquidBar-1.1.0.dmg`. Set
 `LIQUIDBAR_CODESIGN_IDENTITY=-` for the unsigned/ad-hoc public artifact, or pass
 a Developer ID identity when notarized distribution is available. Early GitHub
 binaries may be published as unsigned/ad-hoc when clearly labeled; macOS
@@ -243,12 +243,13 @@ and notarized assets when available; unsigned/ad-hoc assets must be labeled.
 
 ## Status
 
-LiquidBar v1 is the first public release line. The current patch release is
-`v1.0.1`, focused on fullscreen behavior, display-change stability, memory
-cleanup, preferences polish, and documentation. Initial binaries may be ad-hoc
-signed and clearly labeled unsigned/ad-hoc while Developer ID notarization
-remains pending. Sidebar mode and provider plugins remain experimental and are
-not part of the primary v1 showcase until their UX is release-grade.
+LiquidBar v1 is the first public release line. The current feature release is
+`v1.1.0`, adding capacity-aware taskbar overflow, Codex and Claude usage
+indicators, and a reversible Claude Code status-line bridge alongside broader
+fullscreen, display-change, and window-identity hardening. Initial binaries may
+be ad-hoc signed and clearly labeled unsigned/ad-hoc while Developer ID
+notarization remains pending. Sidebar mode, provider plugins, per-Space pinning,
+and window layout memory remain experimental.
 
 ## License
 
