@@ -341,7 +341,8 @@ private final class CodexResponseAccumulator: @unchecked Sendable {
 final class AIUsageIndicatorProvider {
     private static let codexRefreshInterval: UInt64 = 10 * 60 * 1_000_000_000
     private static let codexRetryInterval: UInt64 = 2 * 60 * 1_000_000_000
-    private static let cacheMaxAge: TimeInterval = 30 * 60
+    private static let codexCacheMaxAge: TimeInterval = 30 * 60
+    private static let claudeFallbackCacheMaxAge: TimeInterval = 6 * 60 * 60
 
     private let codexClient: CodexAppServerClient
     private var snapshots: [AIUsageService: AIUsageSnapshot] = [:]
@@ -415,7 +416,10 @@ final class AIUsageIndicatorProvider {
         for service in enabled {
             let snapshot = snapshots[service].flatMap { $0.isUsable(at: Date()) ? $0 : nil }
             let remaining = snapshot?.displayWindow?.remainingPercent
-            let text = config.systemIndicatorChipPreset == .micro ? "" : Self.formattedPercent(remaining)
+            let text = Self.taskbarPercent(
+                remaining,
+                preset: config.systemIndicatorChipPreset
+            )
             items.append(.customText(id: service.metric.id, text: text, screenId: screenId))
             visuals[service.metric.id] = SystemIndicatorVisual(
                 metric: service.metric,
@@ -431,6 +435,18 @@ final class AIUsageIndicatorProvider {
             )
         }
         return SystemIndicatorPayload(items: items, visuals: visuals)
+    }
+
+    private static func taskbarPercent(
+        _ value: Double?,
+        preset: SystemIndicatorChipPreset
+    ) -> String {
+        switch preset {
+        case .micro:
+            return ""
+        case .full, .compact, .dense:
+            return formattedPercent(value)
+        }
     }
 
     private func startCodexRefreshLoopIfNeeded() {
@@ -459,9 +475,39 @@ final class AIUsageIndicatorProvider {
 
     private func reloadCachedSnapshot(for service: AIUsageService, notify: Bool = true) {
         let previous = snapshots[service]
-        snapshots[service] = AIUsageCache.read(service: service, maxAge: Self.cacheMaxAge)
+        snapshots[service] = Self.readCachedSnapshot(for: service)
         if notify, previous != snapshots[service] {
             onChange?()
+        }
+    }
+
+    static func readCachedSnapshot(
+        for service: AIUsageService,
+        directory: URL = Config.configDirectory,
+        now: Date = Date()
+    ) -> AIUsageSnapshot? {
+        switch service {
+        case .codex:
+            return AIUsageCache.read(
+                service: service,
+                directory: directory,
+                maxAge: codexCacheMaxAge,
+                now: now
+            )
+        case .claude:
+            guard let snapshot = AIUsageCache.read(
+                service: service,
+                directory: directory,
+                now: now
+            ) else {
+                return nil
+            }
+            if snapshot.displayWindow?.resetsAt != nil {
+                return snapshot
+            }
+            return now.timeIntervalSince(snapshot.fetchedAt) <= claudeFallbackCacheMaxAge
+                ? snapshot
+                : nil
         }
     }
 

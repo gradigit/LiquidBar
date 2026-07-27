@@ -132,6 +132,76 @@ struct AIUsageIndicatorProviderTests {
     }
 
     @MainActor
+    @Test func claudeCacheUsesResetTimeInsteadOfCodexPollingFreshness() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("liquidbar-ai-claude-freshness-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let now = Date(timeIntervalSince1970: 100_000)
+        let fetchedAt = now.addingTimeInterval(-31 * 60)
+        let futureReset = now.addingTimeInterval(24 * 60 * 60)
+
+        try AIUsageCache.write(
+            AIUsageSnapshot(
+                service: .claude,
+                fiveHour: nil,
+                weekly: AIUsageWindow(
+                    usedPercent: 50,
+                    durationMinutes: 10_080,
+                    resetsAt: futureReset
+                ),
+                fetchedAt: fetchedAt
+            ),
+            directory: directory
+        )
+
+        #expect(
+            AIUsageIndicatorProvider.readCachedSnapshot(
+                for: .claude,
+                directory: directory,
+                now: now
+            ) != nil
+        )
+        #expect(
+            AIUsageCache.read(
+                service: .claude,
+                directory: directory,
+                maxAge: 30 * 60,
+                now: now
+            ) == nil
+        )
+    }
+
+    @MainActor
+    @Test func claudeCacheWithoutResetUsesBoundedFallbackFreshness() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("liquidbar-ai-claude-fallback-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let now = Date(timeIntervalSince1970: 100_000)
+
+        try AIUsageCache.write(
+            AIUsageSnapshot(
+                service: .claude,
+                fiveHour: nil,
+                weekly: AIUsageWindow(
+                    usedPercent: 50,
+                    durationMinutes: 10_080,
+                    resetsAt: nil
+                ),
+                fetchedAt: now.addingTimeInterval(-7 * 60 * 60)
+            ),
+            directory: directory
+        )
+
+        #expect(
+            AIUsageIndicatorProvider.readCachedSnapshot(
+                for: .claude,
+                directory: directory,
+                now: now
+            ) == nil
+        )
+    }
+
+    @MainActor
     @Test func codexAndClaudeAreIndependentBrandedIndicators() throws {
         let future = Date(timeIntervalSinceNow: 86_400)
         let snapshots: [AIUsageService: AIUsageSnapshot] = [
@@ -167,6 +237,20 @@ struct AIUsageIndicatorProviderTests {
         #expect(both.items.map(\.bundleId) == ["custom:text:system.codex", "custom:text:system.claude"])
         #expect(both.visuals["system.claude"]?.valueText == "60%")
         #expect(both.visuals["system.claude"]?.toolTipText.contains("5 hours") == true)
+
+        var denseConfig = Config(
+            systemIndicatorCodexEnabled: true,
+            systemIndicatorClaudeEnabled: true
+        )
+        denseConfig.systemIndicatorChipPreset = .dense
+        let dense = AIUsageIndicatorProvider.makePayload(
+            config: denseConfig,
+            snapshots: snapshots,
+            screenId: 42
+        )
+        #expect(dense.items.map { $0.displayTitle(iconsOnly: false) } == ["25%", "60%"])
+        #expect(dense.visuals["system.codex"]?.valueText == "25%")
+        #expect(dense.visuals["system.claude"]?.valueText == "60%")
     }
 
     @Test func liveCodexProbeWhenExplicitlyEnabled() async throws {

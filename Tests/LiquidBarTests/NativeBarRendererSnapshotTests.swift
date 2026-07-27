@@ -774,7 +774,7 @@ struct NativeBarRendererSnapshotTests {
         #expect(indicator.iconOpacity == 1)
         #expect(indicator.title == "100%")
         #expect(indicator.iconRect.maxX < indicator.titleRect.minX)
-        #expect(indicator.titleRect.minX - indicator.iconRect.maxX == 2)
+        #expect(indicator.titleRect.minX - indicator.iconRect.maxX == 1)
         let textInkWidth = ceil(
             ("100%" as NSString).size(withAttributes: [
                 .font: NSFont.monospacedDigitSystemFont(
@@ -791,7 +791,7 @@ struct NativeBarRendererSnapshotTests {
             (indicator.iconRect.minX - indicator.rect.minX)
                 - (indicator.rect.maxX - indicator.titleRect.maxX)
         ) < 0.01)
-        #expect(indicator.rect.width <= 54)
+        #expect(indicator.rect.width <= 49)
         renderer.shutdown()
     }
 
@@ -828,6 +828,43 @@ struct NativeBarRendererSnapshotTests {
         #expect(layouts.dropFirst().allSatisfy { $0.rect == layouts[0].rect })
         #expect(layouts.dropFirst().allSatisfy { $0.icon == layouts[0].icon })
         #expect(layouts.dropFirst().allSatisfy { $0.title == layouts[0].title })
+        renderer.shutdown()
+    }
+
+    @Test func denseBrandedUsageUnderlineSpansInlineContent() throws {
+        let renderer = NativeBarRenderer()
+        renderer.registerPanel(displayId: 1, barWidth: 240, barHeight: 32, scale: 1)
+        var visual = systemVisual(
+            metric: .claude,
+            mode: .percentage,
+            valueText: "5%",
+            value: 5,
+            history: []
+        )
+        visual.iconKey = "sf:sparkles"
+        visual.iconPresentation = .inline
+        var config = Config(itemSizing: .auto)
+        config.systemIndicatorChipPreset = .dense
+        config.systemIndicatorAppearance = .underline
+
+        renderer.updateItems(
+            [.customText(id: "system.claude", text: "5%", screenId: 1)],
+            config: config,
+            iconCache: IconCache(),
+            displayId: 1,
+            systemIndicatorVisuals: ["system.claude": visual]
+        )
+
+        let snapshot = try #require(renderer.snapshot(displayId: 1))
+        let indicator = try #require(snapshot.items.first)
+        let track = try #require(
+            snapshot.decorations.first(where: { $0.kind == .systemMetricTrack })
+        )
+        #expect(indicator.iconRect.width == 12)
+        #expect(indicator.titleRect.minX - indicator.iconRect.maxX == 1)
+        #expect(abs(indicator.iconRect.minX - track.rect.minX) < 0.01)
+        #expect(abs(indicator.titleRect.maxX - track.rect.maxX) < 0.01)
+        #expect(track.rect.height == 1.5)
         renderer.shutdown()
     }
 

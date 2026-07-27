@@ -142,6 +142,38 @@ struct SettingsWindowControllerTests {
     }
 
     @MainActor
+    @Test func appearanceTabShowsManagedClaudeBridgeState() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("liquidbar-settings-claude-bridge-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let settingsURL = root
+            .appendingPathComponent(".claude", isDirectory: true)
+            .appendingPathComponent("settings.json")
+        let manager = ClaudeStatusLineBridgeManager(
+            settingsURL: settingsURL,
+            recordURL: root.appendingPathComponent("LiquidBar/claude-statusline-bridge.json"),
+            executableURL: URL(fileURLWithPath: "/Applications/LiquidBar.app/Contents/MacOS/LiquidBar")
+        )
+        try manager.connect()
+        let controller = SettingsWindowController(
+            configOverride: Config(systemIndicatorClaudeEnabled: true),
+            claudeBridgeManager: manager
+        )
+        defer { controller.close() }
+
+        let window = try #require(controller.window)
+        let tabController = try #require(window.contentViewController as? NSTabViewController)
+        tabController.selectedTabViewItemIndex = 1
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+
+        let contentView = try #require(window.contentView)
+        _ = try findButton(title: L10n.tr("Disconnect"), in: contentView)
+        let labels = recursiveSubviews(of: contentView).compactMap { ($0 as? NSTextField)?.stringValue }
+        #expect(labels.contains(L10n.tr("Claude Bridge:")))
+        #expect(labels.contains(L10n.tr("Waiting for Claude")))
+    }
+
+    @MainActor
     @Test func changingIconSizeDoesNotMoveConfiguredBarHeightSlider() throws {
         let controller = SettingsWindowController(
             configOverride: Config(taskbarHeight: 32, iconSize: 20)

@@ -1270,11 +1270,19 @@ final class NativeBarRenderer {
         guard config.systemIndicatorAppearance != .minimal,
               let value = metricVisual.valuePercent else { return }
 
+        let usesInlineProviderLayout =
+            metricVisual.iconKey != nil && metricVisual.iconPresentation == .inline
+        let trackInsetX = usesInlineProviderLayout
+            ? inlineProviderIndicatorInsets(config: config).left
+            : CGFloat(layout.trackInsetX)
+        let trackHeight: CGFloat = usesInlineProviderLayout
+            ? 1.5
+            : CGFloat(layout.trackHeight)
         let trackRect = NSRect(
-            x: rect.minX + CGFloat(layout.trackInsetX),
-            y: rect.maxY - CGFloat(layout.trackBottomInset + layout.trackHeight),
-            width: max(6, rect.width - CGFloat(layout.trackInsetX * 2)),
-            height: CGFloat(layout.trackHeight)
+            x: rect.minX + trackInsetX,
+            y: rect.maxY - CGFloat(layout.trackBottomInset) - trackHeight,
+            width: max(6, rect.width - trackInsetX * 2),
+            height: trackHeight
         )
         if config.systemIndicatorAppearance == .underline {
             decorations.append(NativeDecoration(
@@ -2367,7 +2375,9 @@ final class NativeBarRenderer {
     private func systemIndicatorIconSize(config: Config) -> Float {
         let available = max(12, Float(config.effectiveTaskbarHeight) - 14)
         switch config.systemIndicatorChipPreset {
-        case .dense, .micro:
+        case .dense:
+            return min(12, available)
+        case .micro:
             return min(13, available)
         case .full, .compact:
             return min(16, available)
@@ -2376,7 +2386,9 @@ final class NativeBarRenderer {
 
     private func inlineProviderIndicatorInsets(config: Config) -> (left: CGFloat, right: CGFloat) {
         switch config.systemIndicatorChipPreset {
-        case .dense, .micro:
+        case .dense:
+            return (1, 1)
+        case .micro:
             return (2, 2)
         case .compact:
             return (4, 4)
@@ -2387,7 +2399,9 @@ final class NativeBarRenderer {
 
     private func inlineProviderIndicatorGap(config: Config) -> CGFloat {
         switch config.systemIndicatorChipPreset {
-        case .dense, .micro:
+        case .dense:
+            return 1
+        case .micro:
             return 2
         case .full, .compact:
             return 3

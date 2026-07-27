@@ -20,42 +20,64 @@ Anthropic은 Claude Code 상태 표시줄 JSON을 통해 로컬 도구에 플랜
 스냅샷으로 저장합니다. OAuth 인증 정보, 키체인 항목, 대화 기록, 작업 공간 경로,
 브라우저 쿠키는 읽지 않으며 유휴 상태에서 폴링하지 않습니다.
 
-LiquidBar가 표준 `/Applications` 경로에 설치되어 있다면
-`~/.claude/settings.json`에 다음 설정을 추가하세요.
+### 환경설정에서 연결
 
-```json
-{
-  "statusLine": {
-    "type": "command",
-    "command": "\"/Applications/LiquidBar.app/Contents/MacOS/LiquidBar\" --ingest-claude-usage"
-  }
-}
+1. **환경설정 > 모양 > 시스템 표시기**를 엽니다.
+2. **Claude 연동** 옆의 **연결**을 클릭합니다.
+3. Claude Code에서 프롬프트를 보냅니다. 다음 API 응답과 상태 표시줄 갱신이
+   끝나면 사용량이 나타납니다.
+
+LiquidBar는 Claude Code에서 하나만 설정할 수 있는 상태 표시줄 명령에 로컬
+프록시를 연결합니다. 기존 상태 표시줄이 있으면 같은 입력을 전달하고 기존 출력을
+그대로 반환합니다. 연결을 해제하면 명령, 여백, 갱신 주기를 포함한 기존
+`statusLine` 객체 전체를 복원합니다.
+
+복원 기록은 소유자만 읽을 수 있는 권한으로 LiquidBar의 로컬 설정 폴더에
+저장됩니다. 이 기록에는 Claude Code 설정 전체가 아니라 기존 `statusLine`
+객체만 들어 있습니다. LiquidBar는 Claude Code 설정을 원자적으로 기록하며,
+연결 후 상태 표시줄 설정이 바뀌었다면 그 위에 덮어쓰지 않고 연결 해제를
+중단합니다.
+
+설치된 실행 파일에서도 같은 작업을 할 수 있습니다.
+
+```sh
+"$HOME/Applications/LiquidBar.app/Contents/MacOS/LiquidBar" --connect-claude-statusline
+"$HOME/Applications/LiquidBar.app/Contents/MacOS/LiquidBar" --disconnect-claude-statusline
 ```
 
-Claude Code는 세션의 첫 API 응답 이후와 다음 상태 표시줄 이벤트마다 스냅샷을
-갱신합니다. 기존 사용자 정의 상태 표시줄이 있다면 설정을 바로 덮어쓰지 마세요.
-별도 래퍼 스크립트에서 같은 stdin JSON을 LiquidBar에 전달하고 LiquidBar 출력은
-버린 뒤, 기존 상태 표시줄 명령을 실행하면 됩니다. 래퍼와 기존 스크립트는 서로
-다른 파일이어야 합니다.
+Claude Code는 다음 상호 작용 때 상태 표시줄 설정을 다시 읽습니다. 프로젝트
+수준의 상태 표시줄 설정이 환경설정에서 관리하는 사용자 수준 설정을 덮어쓸 수
+있습니다. 이 경우 프로젝트 수준 설정에 아래의 수동 래퍼를 사용하세요.
+페이로드와 설정 동작은 공식
+[Claude Code 상태 표시줄 문서](https://code.claude.com/docs/en/statusline)를
+참고하세요.
+
+### 고급 수동 래퍼
+
+Claude Code는 상태 표시줄 명령을 하나만 지원합니다. 연동을 직접 관리하려면
+같은 stdin JSON을 LiquidBar에 전달한 다음 기존 상태 표시줄 스크립트를
+실행하세요.
 
 ```sh
 input="$(cat)"
-printf '%s' "$input" | "/Applications/LiquidBar.app/Contents/MacOS/LiquidBar" --ingest-claude-usage >/dev/null
+printf '%s' "$input" | "$HOME/Applications/LiquidBar.app/Contents/MacOS/LiquidBar" --ingest-claude-usage >/dev/null
 printf '%s' "$input" | "$HOME/.claude/existing-statusline.sh"
 ```
 
-LiquidBar를 다른 위치에 설치했다면 실제 실행 파일 경로를 사용하세요.
-저장소의 로컬 설치 스크립트는 기본적으로
-`~/Applications/LiquidBar.app/Contents/MacOS/LiquidBar`를 사용합니다.
+재귀 호출을 막으려면 래퍼와 기존 스크립트를 서로 다른 파일로 유지하세요.
+LiquidBar가 다른 위치에 설치되어 있다면 실제 실행 파일 경로를 사용하세요.
+
+### 문제 해결
 
 Claude 타일에 계속 사용 불가 상태가 표시되면 다음을 확인하세요.
 
-1. **환경설정 > 모양 > 시스템 표시기**에서 **Claude Code 사용량**을 켭니다.
-2. 설정된 `statusLine.command`가 LiquidBar를 직접 실행하거나 래퍼에서 같은
-   stdin을 LiquidBar에 전달하는지 확인합니다. Claude Code는 상태 표시줄 명령
-   하나만 지원하므로, 기존 명령이 LiquidBar를 호출하지 않으면 데이터가
-   전달되지 않습니다.
+1. **환경설정 > 모양 > 시스템 표시기**에서 **Claude Code 사용량**이 켜져
+   있는지 확인합니다.
+2. **Claude 연동**에 **연결됨** 또는 **Claude 응답 대기 중**이 표시되는지
+   확인합니다.
 3. Claude Code에서 프롬프트를 보내고 첫 API 응답을 기다립니다. 그 전에는
    `rate_limits` 객체가 없습니다.
-4. LiquidBar의 Application Support 디렉터리에 `ai-usage-claude.json`이
+4. 저장소에 별도 `statusLine`이 정의되어 있다면 그 설정에 수동 래퍼를
+   추가합니다.
+5. LiquidBar의 Application Support 디렉터리에 `ai-usage-claude.json`이
    생성되었는지 확인합니다. 이 파일에는 정제된 할당량 스냅샷만 저장됩니다.

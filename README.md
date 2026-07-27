@@ -59,7 +59,9 @@ top; app controls stay at the bottom.
 CPU, GPU, memory, thermal, Codex, and Claude Code indicators can live inside the
 bar. Codex and Claude are independent, reorderable app-icon tiles that show the
 remaining percentage at a glance, reveal quota windows and reset times on hover,
-and open their app when clicked. See [AI Usage Indicators](docs/AI_USAGE_INDICATORS.md).
+and open their app when clicked. Claude connects from Preferences without
+discarding an existing Claude Code status line. See
+[AI Usage Indicators](docs/AI_USAGE_INDICATORS.md).
 
 ### Preferences
 

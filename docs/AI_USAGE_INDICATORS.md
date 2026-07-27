@@ -16,46 +16,66 @@ after the response; LiquidBar does not read or store Codex credentials.
 ## Claude Code
 
 Anthropic exposes plan usage to local tools through Claude Code's status-line
-JSON. LiquidBar accepts only the `rate_limits` object from that payload and
-stores a small sanitized snapshot. It does not read Claude OAuth credentials,
-Keychain items, transcripts, workspace paths, or browser cookies, and it does
-not poll while idle.
+JSON. LiquidBar accepts only the `rate_limits` object and stores a small,
+sanitized snapshot. It does not read Claude OAuth credentials, Keychain items,
+transcripts, workspace paths, or browser cookies, and it does not poll while
+idle.
 
-For a standard `/Applications` install, add this to `~/.claude/settings.json`:
+### Connect from Preferences
 
-```json
-{
-  "statusLine": {
-    "type": "command",
-    "command": "\"/Applications/LiquidBar.app/Contents/MacOS/LiquidBar\" --ingest-claude-usage"
-  }
-}
+1. Open **Preferences > Appearance > System Indicators**.
+2. Click **Connect** beside **Claude Bridge**.
+3. Send a Claude Code prompt. Usage appears after Claude Code's next API
+   response and status-line update.
+
+LiquidBar installs a local proxy as Claude Code's one status-line command. If a
+status line already exists, the proxy passes it the same input and returns its
+output unchanged. Disconnecting restores the complete prior `statusLine`
+object, including its command, padding, and refresh interval.
+
+The restore record is kept with LiquidBar's local configuration using owner-only
+file permissions. It contains only the prior `statusLine` object, not the rest
+of Claude Code settings. LiquidBar writes Claude Code settings atomically and
+refuses to disconnect over a status line that changed after connection.
+
+The same operations are available from the installed executable:
+
+```sh
+"$HOME/Applications/LiquidBar.app/Contents/MacOS/LiquidBar" --connect-claude-statusline
+"$HOME/Applications/LiquidBar.app/Contents/MacOS/LiquidBar" --disconnect-claude-statusline
 ```
 
-Claude Code updates the snapshot after the first API response in a session and
-on subsequent status-line events. If a custom status line already exists, do
-not replace it blindly. Feed the same stdin JSON to LiquidBar from the existing
-wrapper script, discard LiquidBar's text output, then invoke the existing status
-line command. Keep the wrapper and existing script as different files:
+Claude Code reloads status-line settings on the next interaction. A
+project-level status-line setting can override the user-level setting managed by
+Preferences. If it does, use the manual wrapper below in that project-level
+setting. See the official
+[Claude Code status-line documentation](https://code.claude.com/docs/en/statusline)
+for the payload and settings behavior.
+
+### Advanced Manual Wrapper
+
+Claude Code supports one status-line command. To manage the integration
+yourself, feed the same stdin JSON to LiquidBar before invoking the existing
+status-line script:
 
 ```sh
 input="$(cat)"
-printf '%s' "$input" | "/Applications/LiquidBar.app/Contents/MacOS/LiquidBar" --ingest-claude-usage >/dev/null
+printf '%s' "$input" | "$HOME/Applications/LiquidBar.app/Contents/MacOS/LiquidBar" --ingest-claude-usage >/dev/null
 printf '%s' "$input" | "$HOME/.claude/existing-statusline.sh"
 ```
 
+Keep the wrapper and existing script as different files to avoid recursion.
 Use the actual LiquidBar executable path if the app is installed elsewhere.
-The repository's local install helper uses
-`~/Applications/LiquidBar.app/Contents/MacOS/LiquidBar` by default.
+
+### Troubleshooting
 
 If the Claude tile still shows unavailable:
 
-1. Enable **Claude Code usage** under **Preferences > Appearance > System
-   Indicators**.
-2. Confirm the configured `statusLine.command` invokes LiquidBar directly or
-   forwards stdin to it from a wrapper. Claude Code supports one status-line
-   command, so an unrelated existing command does not feed LiquidBar.
+1. Confirm **Claude Code usage** is enabled under **Preferences > Appearance >
+   System Indicators**.
+2. Confirm **Claude Bridge** shows **Connected** or **Waiting for Claude**.
 3. Send a Claude Code prompt and wait for its first API response. The
    `rate_limits` object is absent before that response.
-4. Confirm `ai-usage-claude.json` exists in LiquidBar's Application Support
-   directory. The file contains only the sanitized quota snapshot.
+4. If a repository defines its own `statusLine`, add the manual wrapper there.
+5. Confirm `ai-usage-claude.json` exists in LiquidBar's Application Support
+   directory. It contains only the sanitized quota snapshot.
