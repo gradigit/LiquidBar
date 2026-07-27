@@ -1986,14 +1986,16 @@ final class EventLoop {
     private func closeWindowOptimistically(windowId: UInt32) {
         let startedAt = CACurrentMediaTime()
         pendingWindowCloses.begin(windowId: windowId, now: startedAt, timeout: 2.0)
-        hideAllPreviews()
+        // NativeBarView clears hover before this callback, which already cancels
+        // the active preview. Render first so thumbnail teardown and AX work can
+        // never delay the visible removal.
         PerformanceMonitor.shared.measureSegment(
             "middle_close_optimistic_render",
             thresholdMs: 16
         ) {
             renderUI()
         }
-        panelManager.resumeAllDisplayLinks()
+        let optimisticRenderMs = (CACurrentMediaTime() - startedAt) * 1000
 
         Task { @MainActor [weak self] in
             let submitted: Bool
@@ -2016,7 +2018,7 @@ final class EventLoop {
             ) {
                 let elapsedMs = (CACurrentMediaTime() - startedAt) * 1000
                 let pending = self.pendingWindowCloses.windowIds.contains(windowId) ? 1 : 0
-                return "submitted=\(submitted ? 1 : 0) pending=\(pending) elapsed_ms=\(String(format: "%.2f", elapsedMs))"
+                return "submitted=\(submitted ? 1 : 0) pending=\(pending) optimistic_render_ms=\(String(format: "%.2f", optimisticRenderMs)) elapsed_ms=\(String(format: "%.2f", elapsedMs))"
             }
         }
     }

@@ -98,6 +98,7 @@ final class NativeBarView: NSView {
     // Mouse state
     private var hoveredIndex: Int? = nil
     private var lastCursorPosition: NSPoint?
+    private var middleClickHoverSuppressionPoint: NSPoint?
     private var dragState: DragState? = nil
     private var dragHoverIndex: Int? = nil
     private var trackingArea: NSTrackingArea?
@@ -1059,7 +1060,13 @@ final class NativeBarView: NSView {
         let point = convert(event.locationInWindow, from: nil)
         guard let index = indexForPoint(point) else { return }
         // Clear the old hover plate before the close callback synchronously
-        // reflows the bar, otherwise it can flash over the next item.
+        // reflows the bar. Keep hover suppressed until the pointer actually
+        // moves so the next item cannot flash or reopen a preview underneath it.
+        if items.indices.contains(index), case .window = items[index] {
+            middleClickHoverSuppressionPoint = point
+        } else {
+            middleClickHoverSuppressionPoint = nil
+        }
         setHoveredIndex(nil)
         onItemClicked?(index, .middle)
     }
@@ -1096,12 +1103,23 @@ final class NativeBarView: NSView {
         let nativePoint = NSPoint(x: point.x, y: bounds.height - point.y)
         onCursorMoved?(nativePoint)
 
+        if let suppressionPoint = middleClickHoverSuppressionPoint {
+            let dx = point.x - suppressionPoint.x
+            let dy = point.y - suppressionPoint.y
+            if (dx * dx) + (dy * dy) <= 1 {
+                setHoveredIndex(nil)
+                return
+            }
+            middleClickHoverSuppressionPoint = nil
+        }
+
         let index = indexForPoint(point)
 
         setHoveredIndex(index)
     }
 
     override func mouseExited(with event: NSEvent) {
+        middleClickHoverSuppressionPoint = nil
         lastCursorPosition = nil
         onCursorMoved?(nil)
         setHoveredIndex(nil)
@@ -1110,6 +1128,10 @@ final class NativeBarView: NSView {
     /// Re-evaluate hover state using the last known cursor position.
     /// Call after item rects change (window close, reorder, etc.) to clear stale hover.
     func invalidateHover() {
+        guard middleClickHoverSuppressionPoint == nil else {
+            setHoveredIndex(nil)
+            return
+        }
         guard let point = lastCursorPosition else {
             setHoveredIndex(nil)
             return
