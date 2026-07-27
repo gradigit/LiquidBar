@@ -37,7 +37,7 @@ tracked research note. Do not commit raw logs or local benchmark artifacts.
 Build a release-mode app bundle:
 
 ```sh
-LIQUIDBAR_RELEASE_VERSION=1.0.1 \
+LIQUIDBAR_RELEASE_VERSION=1.1.0 \
 LIQUIDBAR_CODESIGN_IDENTITY=- \
 LIQUIDBAR_CREATE_DMG=1 \
 LIQUIDBAR_CREATE_ZIP=0 \
@@ -48,7 +48,7 @@ This writes:
 
 ```text
 build/release/LiquidBar.app
-build/release/LiquidBar-1.0.1.dmg
+build/release/LiquidBar-1.1.0.dmg
 ```
 
 Set `LIQUIDBAR_CODESIGN_IDENTITY=-` for an explicit unsigned/ad-hoc public
@@ -60,7 +60,7 @@ Gatekeeper will warn. The preferred public distribution path is a Developer ID
 Application identity:
 
 ```sh
-LIQUIDBAR_RELEASE_VERSION=1.0.1 \
+LIQUIDBAR_RELEASE_VERSION=1.1.0 \
 LIQUIDBAR_CODESIGN_IDENTITY="Developer ID Application: Example, Inc. (TEAMID)" \
 ./scripts/build_release_app.sh
 ```
@@ -83,7 +83,7 @@ spctl -a -vv --type execute build/release/LiquidBar.app
 Submit the DMG for notarization with the project Apple Developer account:
 
 ```sh
-xcrun notarytool submit build/release/LiquidBar-1.0.1.dmg \
+xcrun notarytool submit build/release/LiquidBar-1.1.0.dmg \
   --keychain-profile "<notary-profile>" \
   --wait
 ```
@@ -92,9 +92,9 @@ After notarization succeeds:
 
 ```sh
 xcrun stapler staple build/release/LiquidBar.app
-xcrun stapler staple build/release/LiquidBar-1.0.1.dmg
+xcrun stapler staple build/release/LiquidBar-1.1.0.dmg
 spctl -a -vv --type execute build/release/LiquidBar.app
-hdiutil verify build/release/LiquidBar-1.0.1.dmg
+hdiutil verify build/release/LiquidBar-1.1.0.dmg
 ```
 
 When notarization is complete, attach the notarized archive to the GitHub
