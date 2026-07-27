@@ -259,6 +259,20 @@ final class WindowManager {
         lastOffscreenSpaceSignature = ""
     }
 
+    /// Invalidates only cached data that can retain a just-closed window.
+    func invalidateWindow(windowId: UInt32) {
+        axTitleCache.removeValue(forKey: windowId)
+        let affectedPids = Set(
+            offscreenCacheEntries.compactMap { entry in
+                entry.info.id.raw == windowId ? entry.pid : nil
+            }
+        )
+        offscreenCacheEntries.removeAll { $0.info.id.raw == windowId }
+        for pid in affectedPids {
+            axSnapshotCacheByPid.removeValue(forKey: pid)
+        }
+    }
+
     // MARK: - Private
 
     private func getScreenFrames() -> [(displayId: UInt32, bounds: WindowBounds)] {

@@ -1,4 +1,4 @@
-enum MouseButton: Sendable {
+enum MouseButton: Sendable, Equatable {
     case left
     case middle
     case right

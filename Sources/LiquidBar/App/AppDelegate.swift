@@ -36,6 +36,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private static let tagAdjustWindows = 204
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // LiquidBar is an always-running accessory app. Keep AppKit from
+        // terminating it after the last ordinary window (such as Preferences)
+        // closes while its taskbar panels remain active.
+        ProcessInfo.processInfo.disableAutomaticTermination("LiquidBar taskbar is running")
+
         // 1. Config
         let config = Config.load()
         L10n.applyAppLanguage(config.appLanguage)

@@ -7,6 +7,8 @@ enum SystemIndicatorMetric: String, Sendable, CaseIterable {
     case gpu
     case ram
     case thermal
+    case codex
+    case claude
 
     var id: String { "system.\(rawValue)" }
 
@@ -16,6 +18,8 @@ enum SystemIndicatorMetric: String, Sendable, CaseIterable {
         case .gpu: "GPU"
         case .ram: "RAM"
         case .thermal: "TEMP"
+        case .codex: "CODEX"
+        case .claude: "CLAUDE"
         }
     }
 
@@ -25,6 +29,8 @@ enum SystemIndicatorMetric: String, Sendable, CaseIterable {
         case .gpu: "G"
         case .ram: "R"
         case .thermal: "T"
+        case .codex: "CX"
+        case .claude: "CL"
         }
     }
 }
@@ -82,6 +88,11 @@ struct SystemMetricsSnapshot: Equatable, Sendable {
     var thermalLevel: ThermalLevel = .nominal
 }
 
+enum SystemIndicatorIconPresentation: String, Equatable, Sendable {
+    case inline
+    case watermark
+}
+
 struct SystemIndicatorVisual: Equatable, Sendable {
     var metric: SystemIndicatorMetric
     var mode: SystemIndicatorVisualMode
@@ -93,9 +104,16 @@ struct SystemIndicatorVisual: Equatable, Sendable {
     var history: [Float]
     /// 0...1 urgency tint used for thermal-aware accents.
     var severity: Float
+    /// Optional app icon used to identify a provider.
+    var iconKey: String? = nil
+    /// Controls whether the provider icon consumes layout width or sits behind the value.
+    var iconPresentation: SystemIndicatorIconPresentation = .inline
+    /// Optional provider-specific hover details.
+    var toolTipOverride: String? = nil
 
     var toolTipText: String {
-        switch metric {
+        if let toolTipOverride { return toolTipOverride }
+        return switch metric {
         case .cpu:
             L10n.tr("CPU Usage: %@", valueText)
         case .gpu:
@@ -104,6 +122,10 @@ struct SystemIndicatorVisual: Equatable, Sendable {
             L10n.tr("Memory Usage: %@", valueText)
         case .thermal:
             L10n.tr("Temperature: %@", valueText)
+        case .codex:
+            L10n.tr("Codex usage left: %@", valueText)
+        case .claude:
+            L10n.tr("Claude usage left: %@", valueText)
         }
     }
 }
@@ -185,6 +207,8 @@ enum SystemMetricsFormatter {
                     return "\(metric.label) \(formattedTemperature(temperature, unit: config.systemIndicatorTemperatureUnit, compact: false))"
                 }
                 return "\(metric.label) \(snapshot.thermalLevel.compactLabel)"
+            case .codex, .claude:
+                return "--"
             }
         case .dense:
             return denseDisplayText(metric: metric, snapshot: snapshot, config: config)
@@ -210,6 +234,8 @@ enum SystemMetricsFormatter {
                 return formattedTemperature(temperature, unit: config.systemIndicatorTemperatureUnit, compact: true)
             }
             return snapshot.thermalLevel.compactLabel
+        case .codex, .claude:
+            return "--"
         }
     }
 
@@ -242,6 +268,9 @@ enum SystemMetricsFormatter {
                 valuePercent = Float(snapshot.thermalLevel.severityPercent)
                 valueText = snapshot.thermalLevel.label
             }
+        case .codex, .claude:
+            valuePercent = nil
+            valueText = "--"
         }
 
         return SystemIndicatorVisual(
@@ -261,6 +290,7 @@ enum SystemMetricsFormatter {
         case .gpu: config.systemIndicatorGpuVisualMode
         case .ram: config.systemIndicatorRamVisualMode
         case .thermal: config.systemIndicatorThermalVisualMode
+        case .codex, .claude: .percentage
         }
     }
 

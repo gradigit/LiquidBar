@@ -1,0 +1,509 @@
+import AppKit
+import Darwin
+import Foundation
+
+enum AIUsageService: String, Codable, CaseIterable, Sendable {
+    case codex
+    case claude
+
+    var metric: SystemIndicatorMetric {
+        switch self {
+        case .codex: .codex
+        case .claude: .claude
+        }
+    }
+
+    var displayName: String {
+        switch self {
+        case .codex: "Codex"
+        case .claude: "Claude"
+        }
+    }
+
+    var appBundleIdentifier: String {
+        switch self {
+        case .codex: "com.openai.codex"
+        case .claude: "com.anthropic.claudefordesktop"
+        }
+    }
+}
+
+struct AIUsageWindow: Codable, Equatable, Sendable {
+    var usedPercent: Double
+    var durationMinutes: Int
+    var resetsAt: Date?
+
+    var remainingPercent: Double {
+        100 - usedPercent.clamped(to: 0...100)
+    }
+}
+
+struct AIUsageSnapshot: Codable, Equatable, Sendable {
+    var service: AIUsageService
+    var fiveHour: AIUsageWindow?
+    var weekly: AIUsageWindow?
+    var other: AIUsageWindow? = nil
+    var fetchedAt: Date
+
+    var displayWindow: AIUsageWindow? {
+        weekly ?? fiveHour ?? other
+    }
+
+    func isUsable(at date: Date) -> Bool {
+        guard let displayWindow else { return false }
+        guard let reset = displayWindow.resetsAt else { return true }
+        return reset > date
+    }
+}
+
+enum ClaudeStatusLineUsageParser {
+    private struct StatusLinePayload: Decodable {
+        struct RateLimits: Decodable {
+            struct Window: Decodable {
+                let usedPercentage: Double?
+                let resetsAt: Double?
+            }
+
+            let fiveHour: Window?
+            let sevenDay: Window?
+        }
+
+        let rateLimits: RateLimits?
+    }
+
+    static func parse(_ data: Data, now: Date = Date()) throws -> AIUsageSnapshot? {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let payload = try decoder.decode(StatusLinePayload.self, from: data)
+        guard let limits = payload.rateLimits else { return nil }
+
+        let fiveHour = makeWindow(limits.fiveHour, durationMinutes: 300)
+        let weekly = makeWindow(limits.sevenDay, durationMinutes: 10_080)
+        guard fiveHour != nil || weekly != nil else { return nil }
+        return AIUsageSnapshot(service: .claude, fiveHour: fiveHour, weekly: weekly, fetchedAt: now)
+    }
+
+    private static func makeWindow(
+        _ source: StatusLinePayload.RateLimits.Window?,
+        durationMinutes: Int
+    ) -> AIUsageWindow? {
+        guard let used = source?.usedPercentage, used.isFinite else { return nil }
+        let reset = source?.resetsAt.flatMap { value -> Date? in
+            guard value.isFinite, value > 0 else { return nil }
+            return Date(timeIntervalSince1970: value)
+        }
+        return AIUsageWindow(
+            usedPercent: used.clamped(to: 0...100),
+            durationMinutes: durationMinutes,
+            resetsAt: reset
+        )
+    }
+}
+
+enum CodexRateLimitUsageParser {
+    private struct Envelope: Decodable {
+        struct Result: Decodable {
+            struct RateLimits: Decodable {
+                struct Window: Decodable {
+                    let usedPercent: Double
+                    let windowDurationMins: Int
+                    let resetsAt: Double?
+                }
+
+                let primary: Window?
+                let secondary: Window?
+            }
+
+            let rateLimits: RateLimits?
+        }
+
+        let id: Int?
+        let result: Result?
+    }
+
+    static func parseResponseLine(_ data: Data, now: Date = Date()) throws -> AIUsageSnapshot? {
+        let envelope = try JSONDecoder().decode(Envelope.self, from: data)
+        guard envelope.id == 2, let limits = envelope.result?.rateLimits else { return nil }
+        let windows = [limits.primary, limits.secondary].compactMap { $0 }.compactMap(makeWindow)
+        guard !windows.isEmpty else { return nil }
+
+        let weekly = windows.first(where: { $0.durationMinutes == 10_080 })
+        let fiveHour = windows.first(where: { $0.durationMinutes == 300 })
+        let other = windows
+            .filter { $0.durationMinutes != 10_080 && $0.durationMinutes != 300 }
+            .max(by: { $0.durationMinutes < $1.durationMinutes })
+        return AIUsageSnapshot(
+            service: .codex,
+            fiveHour: fiveHour,
+            weekly: weekly,
+            other: other,
+            fetchedAt: now
+        )
+    }
+
+    private static func makeWindow(_ source: Envelope.Result.RateLimits.Window) -> AIUsageWindow? {
+        guard source.usedPercent.isFinite, source.windowDurationMins > 0 else { return nil }
+        let reset = source.resetsAt.flatMap { value -> Date? in
+            guard value.isFinite, value > 0 else { return nil }
+            return Date(timeIntervalSince1970: value)
+        }
+        return AIUsageWindow(
+            usedPercent: source.usedPercent.clamped(to: 0...100),
+            durationMinutes: source.windowDurationMins,
+            resetsAt: reset
+        )
+    }
+}
+
+enum AIUsageCache {
+    nonisolated static let didChangeNotification = Notification.Name("com.gradigit.LiquidBar.aiUsageDidChange")
+
+    static func cacheURL(for service: AIUsageService, directory: URL = Config.configDirectory) -> URL {
+        directory.appendingPathComponent("ai-usage-\(service.rawValue).json")
+    }
+
+    static func read(
+        service: AIUsageService,
+        directory: URL = Config.configDirectory,
+        maxAge: TimeInterval? = nil,
+        now: Date = Date()
+    ) -> AIUsageSnapshot? {
+        let url = cacheURL(for: service, directory: directory)
+        guard let data = try? Data(contentsOf: url),
+              let snapshot = try? JSONDecoder().decode(AIUsageSnapshot.self, from: data),
+              snapshot.service == service,
+              snapshot.isUsable(at: now) else {
+            return nil
+        }
+        if let maxAge, now.timeIntervalSince(snapshot.fetchedAt) > maxAge {
+            return nil
+        }
+        return snapshot
+    }
+
+    static func write(_ snapshot: AIUsageSnapshot, directory: URL = Config.configDirectory) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let data = try encoder.encode(snapshot)
+        let url = cacheURL(for: snapshot.service, directory: directory)
+        try data.write(to: url, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+}
+
+enum CodexAppServerError: LocalizedError {
+    case executableNotFound
+    case launchFailed(String)
+    case timedOut
+    case invalidResponse
+
+    var errorDescription: String? {
+        switch self {
+        case .executableNotFound: "Codex CLI was not found"
+        case .launchFailed(let message): "Codex app-server failed to launch: \(message)"
+        case .timedOut: "Codex app-server timed out"
+        case .invalidResponse: "Codex app-server returned no rate-limit data"
+        }
+    }
+}
+
+final class CodexAppServerClient: @unchecked Sendable {
+    private let timeout: TimeInterval
+    private let workQueue = DispatchQueue(label: "com.gradigit.LiquidBar.codex-usage", qos: .utility)
+
+    init(timeout: TimeInterval = 10) {
+        self.timeout = timeout
+    }
+
+    func readUsage() async throws -> AIUsageSnapshot {
+        let executable = await MainActor.run { Self.resolveExecutable() }
+        guard let executable else { throw CodexAppServerError.executableNotFound }
+
+        return try await withCheckedThrowingContinuation { continuation in
+            workQueue.async { [timeout] in
+                do {
+                    continuation.resume(returning: try Self.readUsageBlocking(executable: executable, timeout: timeout))
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private static func resolveExecutable() -> URL? {
+        let fileManager = FileManager.default
+        if let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: AIUsageService.codex.appBundleIdentifier) {
+            let embedded = appURL.appendingPathComponent("Contents/Resources/codex")
+            if fileManager.isExecutableFile(atPath: embedded.path) { return embedded }
+        }
+
+        let homeCandidate = fileManager.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/codex")
+        if fileManager.isExecutableFile(atPath: homeCandidate.path) { return homeCandidate }
+
+        for directory in (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":") {
+            let candidate = URL(fileURLWithPath: String(directory), isDirectory: true).appendingPathComponent("codex")
+            if fileManager.isExecutableFile(atPath: candidate.path) { return candidate }
+        }
+        return nil
+    }
+
+    private static func readUsageBlocking(executable: URL, timeout: TimeInterval) throws -> AIUsageSnapshot {
+        let process = Process()
+        let input = Pipe()
+        let output = Pipe()
+        let accumulator = CodexResponseAccumulator()
+        process.executableURL = executable
+        process.arguments = ["app-server", "--stdio"]
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+
+        output.fileHandleForReading.readabilityHandler = { handle in
+            accumulator.consume(handle.availableData)
+        }
+
+        do {
+            try process.run()
+        } catch {
+            output.fileHandleForReading.readabilityHandler = nil
+            throw CodexAppServerError.launchFailed(error.localizedDescription)
+        }
+
+        let request = """
+        {"method":"initialize","id":1,"params":{"clientInfo":{"name":"liquidbar","title":"LiquidBar","version":"1"}}}
+        {"method":"initialized"}
+        {"method":"account/rateLimits/read","id":2}
+
+        """
+        input.fileHandleForWriting.write(Data(request.utf8))
+
+        let waitResult = accumulator.wait(timeout: timeout)
+        output.fileHandleForReading.readabilityHandler = nil
+        input.fileHandleForWriting.closeFile()
+        if process.isRunning {
+            process.terminate()
+            let deadline = Date().addingTimeInterval(1)
+            while process.isRunning, Date() < deadline {
+                Thread.sleep(forTimeInterval: 0.01)
+            }
+            if process.isRunning {
+                Darwin.kill(process.processIdentifier, SIGKILL)
+            }
+            process.waitUntilExit()
+        }
+
+        guard waitResult else { throw CodexAppServerError.timedOut }
+        guard let response = accumulator.response,
+              let snapshot = try CodexRateLimitUsageParser.parseResponseLine(response) else {
+            throw CodexAppServerError.invalidResponse
+        }
+        return snapshot
+    }
+}
+
+private final class CodexResponseAccumulator: @unchecked Sendable {
+    private let lock = NSLock()
+    private let semaphore = DispatchSemaphore(value: 0)
+    private var buffer = Data()
+    private var storedResponse: Data?
+
+    var response: Data? {
+        lock.withLock { storedResponse }
+    }
+
+    func wait(timeout: TimeInterval) -> Bool {
+        semaphore.wait(timeout: .now() + timeout) == .success
+    }
+
+    func consume(_ data: Data) {
+        guard !data.isEmpty else { return }
+        lock.withLock {
+            guard storedResponse == nil else { return }
+            buffer.append(data)
+            while let newline = buffer.firstIndex(of: 0x0A) {
+                let line = Data(buffer[..<newline])
+                buffer.removeSubrange(...newline)
+                guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+                      (object["id"] as? NSNumber)?.intValue == 2 else {
+                    continue
+                }
+                storedResponse = line
+                semaphore.signal()
+                return
+            }
+        }
+    }
+}
+
+@MainActor
+final class AIUsageIndicatorProvider {
+    private static let codexRefreshInterval: UInt64 = 10 * 60 * 1_000_000_000
+    private static let codexRetryInterval: UInt64 = 2 * 60 * 1_000_000_000
+    private static let cacheMaxAge: TimeInterval = 30 * 60
+
+    private let codexClient: CodexAppServerClient
+    private var snapshots: [AIUsageService: AIUsageSnapshot] = [:]
+    private var codexRefreshTask: Task<Void, Never>?
+    private var cacheObserver: NSObjectProtocol?
+    var onChange: (() -> Void)?
+
+    init(codexClient: CodexAppServerClient = CodexAppServerClient()) {
+        self.codexClient = codexClient
+    }
+
+    func start(config: Config) {
+        if cacheObserver == nil {
+            cacheObserver = DistributedNotificationCenter.default().addObserver(
+                forName: AIUsageCache.didChangeNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.reloadCachedSnapshot(for: .claude)
+                }
+            }
+        }
+        apply(config: config)
+    }
+
+    func stop() {
+        codexRefreshTask?.cancel()
+        codexRefreshTask = nil
+        if let cacheObserver {
+            DistributedNotificationCenter.default().removeObserver(cacheObserver)
+            self.cacheObserver = nil
+        }
+        onChange = nil
+    }
+
+    func apply(config: Config) {
+        if config.systemIndicatorCodexEnabled {
+            reloadCachedSnapshot(for: .codex, notify: false)
+            startCodexRefreshLoopIfNeeded()
+        } else {
+            codexRefreshTask?.cancel()
+            codexRefreshTask = nil
+            snapshots.removeValue(forKey: .codex)
+        }
+
+        if config.systemIndicatorClaudeEnabled {
+            reloadCachedSnapshot(for: .claude, notify: false)
+        } else {
+            snapshots.removeValue(forKey: .claude)
+        }
+    }
+
+    func payload(config: Config, screenId: UInt32?) -> SystemIndicatorPayload {
+        Self.makePayload(config: config, snapshots: snapshots, screenId: screenId)
+    }
+
+    static func makePayload(
+        config: Config,
+        snapshots: [AIUsageService: AIUsageSnapshot],
+        screenId: UInt32?
+    ) -> SystemIndicatorPayload {
+        guard config.systemIndicatorsEnabled else { return SystemIndicatorPayload(items: [], visuals: [:]) }
+        let enabled: [AIUsageService] = [
+            config.systemIndicatorCodexEnabled ? .codex : nil,
+            config.systemIndicatorClaudeEnabled ? .claude : nil,
+        ].compactMap { $0 }
+
+        var items: [TaskbarItem] = []
+        var visuals: [String: SystemIndicatorVisual] = [:]
+        for service in enabled {
+            let snapshot = snapshots[service].flatMap { $0.isUsable(at: Date()) ? $0 : nil }
+            let remaining = snapshot?.displayWindow?.remainingPercent
+            let text = config.systemIndicatorChipPreset == .micro ? "" : Self.formattedPercent(remaining)
+            items.append(.customText(id: service.metric.id, text: text, screenId: screenId))
+            visuals[service.metric.id] = SystemIndicatorVisual(
+                metric: service.metric,
+                mode: .percentage,
+                label: service.displayName,
+                valueText: Self.formattedPercent(remaining),
+                valuePercent: remaining.map(Float.init),
+                history: [],
+                severity: Float(1 - (remaining ?? 100) / 100),
+                iconKey: service.appBundleIdentifier,
+                iconPresentation: .watermark,
+                toolTipOverride: Self.toolTip(service: service, snapshot: snapshot)
+            )
+        }
+        return SystemIndicatorPayload(items: items, visuals: visuals)
+    }
+
+    private func startCodexRefreshLoopIfNeeded() {
+        guard codexRefreshTask == nil else { return }
+        codexRefreshTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                let succeeded = await self.refreshCodex()
+                let interval = succeeded ? Self.codexRefreshInterval : Self.codexRetryInterval
+                try? await Task.sleep(nanoseconds: interval)
+            }
+        }
+    }
+
+    private func refreshCodex() async -> Bool {
+        do {
+            let snapshot = try await codexClient.readUsage()
+            snapshots[.codex] = snapshot
+            try? AIUsageCache.write(snapshot)
+            onChange?()
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private func reloadCachedSnapshot(for service: AIUsageService, notify: Bool = true) {
+        let previous = snapshots[service]
+        snapshots[service] = AIUsageCache.read(service: service, maxAge: Self.cacheMaxAge)
+        if notify, previous != snapshots[service] {
+            onChange?()
+        }
+    }
+
+    private static func formattedPercent(_ value: Double?) -> String {
+        guard let value else { return "--" }
+        return "\(Int(value.rounded()).clamped(to: 0...100))%"
+    }
+
+    private static func toolTip(service: AIUsageService, snapshot: AIUsageSnapshot?) -> String {
+        guard let snapshot else {
+            return L10n.tr("%@ usage is unavailable. Click to open %@.", service.displayName, service.displayName)
+        }
+
+        var lines = [service.displayName]
+        if let weekly = snapshot.weekly {
+            lines.append(windowToolTip(label: L10n.tr("Weekly"), window: weekly))
+        }
+        if let fiveHour = snapshot.fiveHour, fiveHour != snapshot.weekly {
+            lines.append(windowToolTip(label: L10n.tr("5 hours"), window: fiveHour))
+        }
+        if let other = snapshot.other {
+            lines.append(windowToolTip(label: durationLabel(minutes: other.durationMinutes), window: other))
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private static func durationLabel(minutes: Int) -> String {
+        if minutes.isMultiple(of: 1_440) {
+            return L10n.tr("%d days", minutes / 1_440)
+        }
+        if minutes.isMultiple(of: 60) {
+            return L10n.tr("%d hours", minutes / 60)
+        }
+        return L10n.tr("%d minutes", minutes)
+    }
+
+    private static func windowToolTip(label: String, window: AIUsageWindow) -> String {
+        let remaining = formattedPercent(window.remainingPercent)
+        guard let reset = window.resetsAt else {
+            return L10n.tr("%@: %@ left", label, remaining)
+        }
+        let resetText = DateFormatter.localizedString(from: reset, dateStyle: .short, timeStyle: .short)
+        return L10n.tr("%@: %@ left · resets %@", label, remaining, resetText)
+    }
+}

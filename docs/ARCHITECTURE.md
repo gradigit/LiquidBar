@@ -129,7 +129,10 @@ A unique bundle-and-title match may bridge an app process restart only during
 the first 30 minutes; the stricter original-process matches and the pending
 topology baseline remain eligible across longer disconnects. Restored frames
 are translated relative to the target display and clamped to its current
-bounds.
+bounds. A physical user window drag cancels an active recovery sequence so
+stale frames cannot override the new placement. A submitted frame mutation is
+also not repeated solely because immediate Accessibility verification was
+unavailable or the target app applied the frame asynchronously.
 
 The baseline is not written to disk. It cannot survive a LiquidBar relaunch,
 recreate closed windows, or restore a window whose original display is still

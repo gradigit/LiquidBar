@@ -81,6 +81,8 @@ enum SystemIndicatorColorPalette {
             return config.systemIndicatorRamColorHex
         case .thermal:
             return config.systemIndicatorThermalColorHex
+        case .codex, .claude:
+            return nil
         }
     }
 
@@ -111,6 +113,10 @@ enum SystemIndicatorColorPalette {
                 blue: 0.32 - 0.16 * heat,
                 alpha: 1
             )
+        case .codex:
+            return NSColor(calibratedRed: 0.42, green: 0.72, blue: 1.0, alpha: 1)
+        case .claude:
+            return NSColor(calibratedRed: 0.86, green: 0.55, blue: 0.38, alpha: 1)
         }
     }
 }

@@ -194,6 +194,17 @@ final class AccessibilityService {
         WindowNumber.appKitWindowNumber(windowNumber)
     }
 
+    static func closeOwnAppWindow(windowId: UInt32) -> Bool {
+        guard let app = NSApp,
+              let window = app.windows.first(where: {
+            ownAppWindowId(windowNumber: $0.windowNumber) == windowId
+        }) else {
+            return false
+        }
+        window.performClose(nil)
+        return true
+    }
+
     private static func ownAppSwitcherWindowIds() -> Set<UInt32> {
         guard let app = NSApp else { return [] }
         return Set(app.windows.compactMap { window in
@@ -230,16 +241,16 @@ final class AccessibilityService {
     /// Close a window without focusing it. Uses Cmd+W via CGEvent to avoid the
     /// focus flash that AX close button press causes on background windows.
     /// Falls back to AX close button + re-focus if CGEvent approach fails.
-    static func closeWindow(windowId: UInt32) {
-        guard let (pid, bounds, title) = findCGWindow(windowId: windowId) else { return }
+    @discardableResult
+    nonisolated static func closeWindow(windowId: UInt32) -> Bool {
+        guard let (pid, bounds, title) = findCGWindow(windowId: windowId) else { return false }
 
         // Use AX close button — this closes the window without focusing the app.
         // Cmd+W (sendCmdW) causes macOS to bring the app to the foreground.
         let appEl = AXUIElementCreateApplication(pid)
         guard let axWindows = copyAXWindows(appEl) else {
             // AX unavailable — fall back to Cmd+W
-            _ = sendCmdW(to: pid)
-            return
+            return sendCmdW(to: pid)
         }
 
         if let axWin = matchAXWindow(
@@ -251,20 +262,19 @@ final class AccessibilityService {
             var closeButton: CFTypeRef?
             AXUIElementCopyAttributeValue(axWin, kAXCloseButtonAttribute as CFString, &closeButton)
             if let btn = axElement(from: closeButton) {
-                AXUIElementPerformAction(btn, kAXPressAction as CFString)
+                return AXUIElementPerformAction(btn, kAXPressAction as CFString) == .success
             } else {
                 // No close button (e.g. dialog) — fall back to Cmd+W
-                _ = sendCmdW(to: pid)
+                return sendCmdW(to: pid)
             }
-            return
         }
 
         // Window not found via deterministic AX matching — fall back to Cmd+W
-        _ = sendCmdW(to: pid)
+        return sendCmdW(to: pid)
     }
 
     /// Send Cmd+W keypress to a specific process. Returns true if the event was posted.
-    private static func sendCmdW(to pid: pid_t) -> Bool {
+    nonisolated private static func sendCmdW(to pid: pid_t) -> Bool {
         // Key code 13 = W on US keyboard layout
         guard let keyDown = CGEvent(keyboardEventSource: nil, virtualKey: 13, keyDown: true),
               let keyUp = CGEvent(keyboardEventSource: nil, virtualKey: 13, keyDown: false) else {
@@ -493,7 +503,7 @@ final class AccessibilityService {
     }
 
     static func adjustWindowsForTaskbar(panels: [PanelInfo]) {
-        guard !MouseTracker.isDragging else { return }
+        guard !MouseTracker.isUserDragActive else { return }
         guard !panels.isEmpty else { return }
 
         guard let windowList = CGWindowListCopyWindowInfo(
@@ -749,11 +759,22 @@ final class AccessibilityService {
         let outcome: WindowFrameRestoreOutcome
 
         var completed: Bool {
-            outcome == .alreadyAtTarget || outcome == .restored
+            AccessibilityService.shouldCompleteWindowLayoutRestoreAttempt(outcome)
         }
 
         var restored: Bool {
             outcome == .restored
+        }
+    }
+
+    nonisolated static func shouldCompleteWindowLayoutRestoreAttempt(
+        _ outcome: WindowFrameRestoreOutcome
+    ) -> Bool {
+        switch outcome {
+        case .alreadyAtTarget, .restored, .verificationUnavailable, .verificationFailed:
+            true
+        default:
+            false
         }
     }
 
@@ -764,7 +785,7 @@ final class AccessibilityService {
         axWindowsByPID: inout [pid_t: CFArray],
         allowCrossProcessFallback: Bool
     ) -> WindowFrameRestoreResult {
-        guard !MouseTracker.isDragging else {
+        guard !MouseTracker.isUserDragActive else {
             return WindowFrameRestoreResult(outcome: .dragInProgress)
         }
         guard let targetFrame = windowLayoutRestoreTargetFrame(
@@ -1075,7 +1096,7 @@ final class AccessibilityService {
         )
     }
 
-    private static func findCGWindow(windowId: UInt32) -> (pid_t, CGRect, String)? {
+    nonisolated private static func findCGWindow(windowId: UInt32) -> (pid_t, CGRect, String)? {
         guard let windowList = CGWindowListCopyWindowInfo(
             [.optionOnScreenOnly, .excludeDesktopElements],
             kCGNullWindowID
@@ -1442,13 +1463,13 @@ final class AccessibilityService {
         return false
     }
 
-    private static func getAXString(_ element: AXUIElement, attribute: CFString) -> String? {
+    nonisolated private static func getAXString(_ element: AXUIElement, attribute: CFString) -> String? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, attribute, &value) == .success else { return nil }
         return value as? String
     }
 
-    private static func getAXBool(_ element: AXUIElement, attribute: CFString) -> Bool? {
+    nonisolated private static func getAXBool(_ element: AXUIElement, attribute: CFString) -> Bool? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, attribute, &value) == .success else { return nil }
         if let b = value as? Bool { return b }
@@ -1456,7 +1477,7 @@ final class AccessibilityService {
         return nil
     }
 
-    private static func matchAXWindow(
+    nonisolated private static func matchAXWindow(
         in axWindows: CFArray,
         targetWindowId _: UInt32,
         targetBounds: CGRect,
@@ -1562,7 +1583,7 @@ final class AccessibilityService {
         return centerDx <= 60 && centerDy <= 90 && widthDelta <= 220 && heightDelta <= 220
     }
 
-    private static func copyAXWindows(_ app: AXUIElement) -> CFArray? {
+    nonisolated private static func copyAXWindows(_ app: AXUIElement) -> CFArray? {
         var value: AnyObject?
         AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value)
         return cfArray(from: value)
@@ -1581,7 +1602,7 @@ final class AccessibilityService {
         return windows
     }
 
-    private static func getAXPosition(_ element: AXUIElement) -> CGPoint? {
+    nonisolated private static func getAXPosition(_ element: AXUIElement) -> CGPoint? {
         var value: CFTypeRef?
         AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &value)
         guard let val = axValue(from: value) else { return nil }
@@ -1590,7 +1611,7 @@ final class AccessibilityService {
         return point
     }
 
-    private static func getAXSize(_ element: AXUIElement) -> CGSize? {
+    nonisolated private static func getAXSize(_ element: AXUIElement) -> CGSize? {
         var value: CFTypeRef?
         AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &value)
         guard let val = axValue(from: value) else { return nil }
@@ -1599,7 +1620,7 @@ final class AccessibilityService {
         return size
     }
 
-    private static func cfArray(from value: AnyObject?) -> CFArray? {
+    nonisolated private static func cfArray(from value: AnyObject?) -> CFArray? {
         guard let value,
               CFGetTypeID(value as CFTypeRef) == CFArrayGetTypeID() else {
             return nil
@@ -1607,7 +1628,7 @@ final class AccessibilityService {
         return unsafeDowncast(value, to: CFArray.self)
     }
 
-    private static func axElement(from value: CFTypeRef?) -> AXUIElement? {
+    nonisolated private static func axElement(from value: CFTypeRef?) -> AXUIElement? {
         guard let value,
               CFGetTypeID(value) == AXUIElementGetTypeID() else {
             return nil
@@ -1615,7 +1636,7 @@ final class AccessibilityService {
         return unsafeDowncast(value, to: AXUIElement.self)
     }
 
-    private static func axElement(at index: CFIndex, in array: CFArray) -> AXUIElement? {
+    nonisolated private static func axElement(at index: CFIndex, in array: CFArray) -> AXUIElement? {
         guard index >= 0, index < CFArrayGetCount(array),
               let raw = CFArrayGetValueAtIndex(array, index) else {
             return nil
@@ -1625,7 +1646,7 @@ final class AccessibilityService {
         return element
     }
 
-    private static func axValue(from value: CFTypeRef?) -> AXValue? {
+    nonisolated private static func axValue(from value: CFTypeRef?) -> AXValue? {
         guard let value,
               CFGetTypeID(value) == AXValueGetTypeID() else {
             return nil

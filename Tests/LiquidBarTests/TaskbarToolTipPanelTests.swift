@@ -38,6 +38,18 @@ struct TaskbarToolTipPanelTests {
         #expect(top.minX >= screen.minX + 6)
     }
 
+    @MainActor
+    @Test func providerUsageDetailsFitOnMultipleLines() {
+        let panel = TaskbarToolTipPanel(theme: .system, glassStyle: .publicRegular)
+        let text = "Claude\nWeekly: 59% left · resets 7/31/26, 2:00 PM\n5 hours: 77% left · resets 7/24/26, 9:00 AM"
+
+        let layout = panel.textLayout(for: text)
+
+        #expect(layout.panelSize.height > 28)
+        #expect(layout.labelFrame.width >= layout.fittingSize.width)
+        #expect(layout.labelFrame.height >= layout.fittingSize.height)
+    }
+
     @Test func verticalPlacementTracksTaskbarEdge() {
         let screen = NSRect(x: 0, y: 0, width: 1000, height: 700)
         let size = NSSize(width: 140, height: 28)

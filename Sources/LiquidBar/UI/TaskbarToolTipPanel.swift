@@ -66,9 +66,9 @@ final class TaskbarToolTipPanel: NSPanel {
         textLabel.font = NSFont.systemFont(ofSize: 12, weight: .medium)
         textLabel.textColor = .labelColor
         textLabel.alignment = .center
-        textLabel.usesSingleLineMode = true
-        textLabel.maximumNumberOfLines = 1
-        textLabel.lineBreakMode = .byTruncatingTail
+        textLabel.usesSingleLineMode = false
+        textLabel.maximumNumberOfLines = 3
+        textLabel.lineBreakMode = .byWordWrapping
         textLabel.setAccessibilityElement(false)
         rootView.addSubview(textLabel)
     }
@@ -122,8 +122,13 @@ final class TaskbarToolTipPanel: NSPanel {
 
     func textLayout(for text: String) -> TextLayout {
         textLabel.stringValue = text
-        textLabel.sizeToFit()
-        let fittingSize = textLabel.fittingSize
+        textLabel.alignment = text.contains("\n") ? .left : .center
+        let bounds = (text as NSString).boundingRect(
+            with: NSSize(width: Self.maxTextWidth, height: .greatestFiniteMagnitude),
+            options: [.usesLineFragmentOrigin, .usesFontLeading],
+            attributes: [.font: textLabel.font ?? NSFont.systemFont(ofSize: 12)]
+        )
+        let fittingSize = NSSize(width: ceil(bounds.width), height: ceil(bounds.height))
         let panelSize = NSSize(
             width: min(
                 max(

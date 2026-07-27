@@ -102,6 +102,15 @@ struct AXObserverServiceTests {
         )
         #expect(!geometryOnlyBatch.invalidatesEnumerationCaches)
         #expect(geometryOnlyBatch.triggersWindowAdjustmentCheck)
+        #expect(!geometryOnlyBatch.observedGeometryChangeWhilePrimaryButtonDown)
+
+        let userDragBatch = AXObserverService.EventBatch(
+            reasons: [.windowMoved],
+            sourcePids: [42],
+            notifications: [],
+            observedGeometryChangeWhilePrimaryButtonDown: true
+        )
+        #expect(userDragBatch.observedGeometryChangeWhilePrimaryButtonDown)
 
         let structuralBatch = AXObserverService.EventBatch(
             reasons: [.windowCreated],

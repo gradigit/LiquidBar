@@ -99,6 +99,25 @@ struct WindowStateStoreTests {
         #expect(windows[0].isHidden == true)
     }
 
+    @Test @MainActor func pendingCloseIsNotRetainedAsHidden() {
+        let store = WindowStateStore()
+        var config = Config()
+        config.showHiddenApps = true
+
+        let window = makeTestWindow(id: 1, bundle: "com.test.hidden", title: "Closing")
+        #expect(store.update(windows: [window], config: config))
+
+        let changed = store.update(
+            windows: [],
+            config: config,
+            hiddenBundleIds: ["com.test.hidden"],
+            excludedHiddenWindowIds: [1]
+        )
+
+        #expect(changed)
+        #expect(store.getWindows().isEmpty)
+    }
+
     @Test @MainActor func hiddenRetentionDropsStaleIdWhenReplacementSurfaceIsObserved() {
         let store = WindowStateStore()
         var config = Config()

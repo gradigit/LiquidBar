@@ -6,11 +6,17 @@ final class WindowStateStore {
     private var newApps: [String] = []
 
     /// Update state with new window list. Returns true if anything changed.
-    func update(windows newWindows: [WindowInfo], config: Config, hiddenBundleIds: Set<String> = []) -> Bool {
+    func update(
+        windows newWindows: [WindowInfo],
+        config: Config,
+        hiddenBundleIds: Set<String> = [],
+        excludedHiddenWindowIds: Set<UInt32> = []
+    ) -> Bool {
         let nextWindows = windowsRetainingHiddenApps(
             observed: newWindows,
             config: config,
-            hiddenBundleIds: hiddenBundleIds
+            hiddenBundleIds: hiddenBundleIds,
+            excludedWindowIds: excludedHiddenWindowIds
         )
         let oldIds = Set(windows.keys)
         let newIds = Set(nextWindows.map(\.id))
@@ -61,7 +67,8 @@ final class WindowStateStore {
     private func windowsRetainingHiddenApps(
         observed: [WindowInfo],
         config: Config,
-        hiddenBundleIds: Set<String>
+        hiddenBundleIds: Set<String>,
+        excludedWindowIds: Set<UInt32>
     ) -> [WindowInfo] {
         guard config.showHiddenApps, !hiddenBundleIds.isEmpty else {
             return observed
@@ -71,7 +78,7 @@ final class WindowStateStore {
         var merged = observed
         merged.reserveCapacity(observed.count + hiddenBundleIds.count)
 
-        for id in windowOrder where !observedIds.contains(id) {
+        for id in windowOrder where !observedIds.contains(id) && !excludedWindowIds.contains(id.raw) {
             guard let previous = windows[id],
                   hiddenBundleIds.contains(previous.bundleId.raw),
                   !config.isBlacklisted(previous.bundleId.raw) else { continue }

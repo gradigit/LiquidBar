@@ -1,14 +1,23 @@
+import CoreGraphics
 import os
 
 @MainActor
 final class MouseTracker {
     nonisolated(unsafe) static var _isDragging = OSAllocatedUnfairLock(initialState: false)
 
-    static var isDragging: Bool {
+    nonisolated static var isDragging: Bool {
         _isDragging.withLock { $0 }
     }
 
-    static func setDragging(_ dragging: Bool) {
+    nonisolated static var isPrimaryButtonDown: Bool {
+        CGEventSource.buttonState(.combinedSessionState, button: .left)
+    }
+
+    nonisolated static var isUserDragActive: Bool {
+        isDragging || isPrimaryButtonDown
+    }
+
+    nonisolated static func setDragging(_ dragging: Bool) {
         _isDragging.withLock { $0 = dragging }
     }
 

@@ -289,6 +289,15 @@ struct WindowLayoutMemoryServiceTests {
         #expect(summary == "already_at_target:5,restored:3,verification_failed:2")
     }
 
+    @Test func submittedRestoreMutationIsNotRetriedAfterVerificationFailure() {
+        #expect(AccessibilityService.shouldCompleteWindowLayoutRestoreAttempt(.restored))
+        #expect(AccessibilityService.shouldCompleteWindowLayoutRestoreAttempt(.verificationUnavailable))
+        #expect(AccessibilityService.shouldCompleteWindowLayoutRestoreAttempt(.verificationFailed))
+        #expect(!AccessibilityService.shouldCompleteWindowLayoutRestoreAttempt(.dragInProgress))
+        #expect(!AccessibilityService.shouldCompleteWindowLayoutRestoreAttempt(.liveWindowUnavailable))
+        #expect(!AccessibilityService.shouldCompleteWindowLayoutRestoreAttempt(.mutationRejected))
+    }
+
     @Test func partialRestoreKeepsUncompletedSnapshotsPending() {
         let first = makeSnapshot(windowId: 1)
         let second = makeSnapshot(windowId: 2)

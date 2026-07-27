@@ -120,6 +120,28 @@ struct SettingsWindowControllerTests {
     }
 
     @MainActor
+    @Test func appearanceTabShowsIndependentAIUsageToggles() throws {
+        let controller = SettingsWindowController(
+            configOverride: Config(systemIndicatorCodexEnabled: true, systemIndicatorClaudeEnabled: false)
+        )
+        defer { controller.close() }
+
+        let window = try #require(controller.window)
+        let tabController = try #require(window.contentViewController as? NSTabViewController)
+        tabController.selectedTabViewItemIndex = 1
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
+
+        let contentView = try #require(window.contentView)
+        let codex = try findButton(title: L10n.tr("Codex usage left"), in: contentView)
+        let claude = try findButton(title: L10n.tr("Claude usage left"), in: contentView)
+
+        #expect(codex.state == .on)
+        #expect(claude.state == .off)
+        #expect(codex.toolTip == L10n.tr("Shows Codex usage left. Click its taskbar indicator to open Codex."))
+        #expect(claude.toolTip == L10n.tr("Shows usage supplied by the optional Claude Code status-line bridge."))
+    }
+
+    @MainActor
     @Test func changingIconSizeDoesNotMoveConfiguredBarHeightSlider() throws {
         let controller = SettingsWindowController(
             configOverride: Config(taskbarHeight: 32, iconSize: 20)

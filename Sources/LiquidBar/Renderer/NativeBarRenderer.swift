@@ -87,6 +87,7 @@ struct NativeBarItemPresentation {
     var iconRect: NSRect
     var titleRect: NSRect
     var icon: NSImage?
+    var iconOpacity: Float
     var title: String
     var alpha: Float
     var isDimmed: Bool
@@ -697,17 +698,32 @@ final class NativeBarRenderer {
             )
             let title = item.displayTitle(iconsOnly: collapseForIconsOnly || forceIconOnlyForCollapsedPartition || collapseForOverflow)
             let alpha: Float = item.isDimmed ? 0.5 : 1.0
-            let icon: NSImage? = item.iconKey.flatMap { iconCache.getIcon(bundleId: $0) }
-            let iconRect = iconRectForItem(
-                rect: rect,
-                item: item,
-                title: title,
-                iconSize: iconSize,
-                config: config,
-                position: position,
-                sidebarExpanded: sidebarExpanded,
-                isHovered: hoveredItemIndexByDisplay[displayId] == index
-            )
+            let effectiveIconKey = metricVisual?.iconKey ?? item.iconKey
+            let icon: NSImage? = effectiveIconKey.flatMap { iconCache.getIcon(bundleId: $0) }
+            let usesWatermarkIcon = metricVisual?.iconPresentation == .watermark && icon != nil
+            let iconRect: NSRect = {
+                guard metricVisual?.iconKey != nil else {
+                    return iconRectForItem(
+                        rect: rect,
+                        item: item,
+                        title: title,
+                        iconSize: iconSize,
+                        config: config,
+                        position: position,
+                        sidebarExpanded: sidebarExpanded,
+                        isHovered: hoveredItemIndexByDisplay[displayId] == index
+                    )
+                }
+                let size = CGFloat(
+                    usesWatermarkIcon
+                        ? systemIndicatorWatermarkIconSize(config: config)
+                        : systemIndicatorIconSize(config: config)
+                )
+                let x = usesWatermarkIcon || title.isEmpty
+                    ? rect.midX - size / 2
+                    : rect.minX + systemIndicatorTitleInsets(config: config).left
+                return NSRect(x: x, y: rect.midY - size / 2, width: size, height: size)
+            }()
             let titleRect = titleRectForItem(
                 rect: rect,
                 item: item,
@@ -715,7 +731,8 @@ final class NativeBarRenderer {
                 title: title,
                 position: position,
                 config: config,
-                systemIndicatorVisual: metricVisual
+                systemIndicatorVisual: metricVisual,
+                hasInlineIcon: effectiveIconKey != nil && !usesWatermarkIcon
             )
 
             presentations.append(NativeBarItemPresentation(
@@ -725,6 +742,7 @@ final class NativeBarRenderer {
                 iconRect: iconRect,
                 titleRect: titleRect,
                 icon: icon,
+                iconOpacity: usesWatermarkIcon ? (title.isEmpty ? 0.62 : 0.28) : alpha,
                 title: title,
                 alpha: alpha,
                 isDimmed: item.isDimmed,
@@ -1081,6 +1099,7 @@ final class NativeBarRenderer {
         )
 
         if config.systemIndicatorChipPreset == .micro {
+            if metricVisual.iconKey != nil { return }
             appendMicroSystemIndicatorDecorations(
                 metricVisual: metricVisual,
                 rect: rect,
@@ -1573,7 +1592,14 @@ final class NativeBarRenderer {
         let systemIndicatorTileWidth = metricClusterTileWidth(
             items: items,
             config: config,
-            systemIndicatorVisuals: systemIndicatorVisuals
+            systemIndicatorVisuals: systemIndicatorVisuals,
+            includesProviderIcon: false
+        )
+        let inlineBrandedSystemIndicatorTileWidth = metricClusterTileWidth(
+            items: items,
+            config: config,
+            systemIndicatorVisuals: systemIndicatorVisuals,
+            includesProviderIcon: true
         )
         let shouldCollapse: (TaskbarItem) -> Bool = { item in
             (item.isHidden && config.showHiddenApps && config.hiddenWindowMode == .collapsedRight)
@@ -1626,7 +1652,11 @@ final class NativeBarRenderer {
             let title = item.displayTitle(iconsOnly: collapseForIconsOnly || forceIconOnly || tabbedCollapse || alwaysIconOnly)
             let width: Float
             if metricVisual != nil {
-                width = systemIndicatorTileWidth
+                let hasInlineProviderIcon = metricVisual?.iconKey != nil
+                    && metricVisual?.iconPresentation == .inline
+                width = hasInlineProviderIcon
+                    ? inlineBrandedSystemIndicatorTileWidth
+                    : systemIndicatorTileWidth
             } else if forceIconOnly || iconsOnly || tabbedCollapse || alwaysIconOnly {
                 width = iconOnlyWidth(item: item, config: config, iconSize: iconSize)
             } else if uniformSizing {
@@ -2193,10 +2223,11 @@ final class NativeBarRenderer {
         title: String,
         position: Position,
         config: Config,
-        systemIndicatorVisual: SystemIndicatorVisual?
+        systemIndicatorVisual: SystemIndicatorVisual?,
+        hasInlineIcon: Bool
     ) -> NSRect {
         guard !title.isEmpty else { return .zero }
-        if item.iconKey == nil {
+        if !hasInlineIcon {
             let insets = systemIndicatorVisual == nil
                 ? (left: CGFloat(LayoutConstants.iconLeftMargin), right: CGFloat(LayoutConstants.textRightPadding))
                 : systemIndicatorTitleInsets(config: config)
@@ -2206,8 +2237,12 @@ final class NativeBarRenderer {
             let width = max(0, rect.maxX - x - rightInset)
             return NSRect(x: x, y: rect.minY, width: width, height: rect.height)
         }
-        let x: CGFloat = iconRect.maxX + CGFloat(LayoutConstants.iconGap)
-        let width = max(0, rect.maxX - x - CGFloat(LayoutConstants.textRightPadding))
+        let gap = systemIndicatorVisual == nil ? CGFloat(LayoutConstants.iconGap) : 4
+        let rightInset = systemIndicatorVisual == nil
+            ? CGFloat(LayoutConstants.textRightPadding)
+            : systemIndicatorTitleInsets(config: config).right
+        let x: CGFloat = iconRect.maxX + gap
+        let width = max(0, rect.maxX - x - rightInset)
         return NSRect(x: x, y: rect.minY, width: width, height: rect.height)
     }
 
@@ -2313,6 +2348,14 @@ final class NativeBarRenderer {
         return (CGFloat(LayoutConstants.iconLeftMargin), CGFloat(LayoutConstants.textRightPadding))
     }
 
+    private func systemIndicatorIconSize(config: Config) -> Float {
+        min(16, max(12, Float(config.effectiveTaskbarHeight) - 14))
+    }
+
+    private func systemIndicatorWatermarkIconSize(config: Config) -> Float {
+        min(24, max(18, Float(config.effectiveTaskbarHeight) - 8))
+    }
+
     private func systemIndicatorTextFittingWidth(_ text: String, font: NSFont) -> Float {
         let cell = NSTextFieldCell(textCell: text)
         cell.font = font
@@ -2322,10 +2365,25 @@ final class NativeBarRenderer {
         return Float(ceil(cell.cellSize.width))
     }
 
+    private func watermarkIndicatorTextFittingWidth(_ text: String, font: NSFont) -> Float {
+        let label = NSTextField(labelWithString: text)
+        label.font = font
+        label.alignment = .center
+        label.cell?.alignment = .center
+        label.usesSingleLineMode = true
+        label.maximumNumberOfLines = 1
+        label.lineBreakMode = .byTruncatingTail
+        label.cell?.usesSingleLineMode = true
+        label.cell?.lineBreakMode = .byTruncatingTail
+        label.frame = NSRect(x: 0, y: 0, width: 1, height: 18)
+        return Float(ceil(label.cell?.cellSize.width ?? label.fittingSize.width))
+    }
+
     private func metricClusterTileWidth(
         items: [TaskbarItem],
         config: Config,
-        systemIndicatorVisuals: [String: SystemIndicatorVisual]
+        systemIndicatorVisuals: [String: SystemIndicatorVisual],
+        includesProviderIcon: Bool
     ) -> Float {
         let layout = metricChipLayout(for: config.systemIndicatorChipPreset)
         let fallback = min(Float(config.maxItemWidth), layout.tileWidth)
@@ -2339,21 +2397,31 @@ final class NativeBarRenderer {
             guard let visual = systemIndicatorVisual(for: item, visuals: systemIndicatorVisuals) else {
                 return nil
             }
+            let hasInlineProviderIcon = visual.iconKey != nil && visual.iconPresentation == .inline
+            guard hasInlineProviderIcon == includesProviderIcon else { return nil }
             let title = item.displayTitle(iconsOnly: false)
             guard !title.isEmpty else { return nil }
             let referenceTitle = systemIndicatorWidthReferenceTitle(
                 metric: visual.metric,
                 config: config
             )
-            let titleWidth = systemIndicatorTextFittingWidth(title, font: font)
-            let referenceWidth = systemIndicatorTextFittingWidth(referenceTitle, font: font)
+            let usesWatermark = visual.iconPresentation == .watermark
+            let titleWidth = usesWatermark
+                ? watermarkIndicatorTextFittingWidth(title, font: font)
+                : systemIndicatorTextFittingWidth(title, font: font)
+            let referenceWidth = usesWatermark
+                ? watermarkIndicatorTextFittingWidth(referenceTitle, font: font)
+                : systemIndicatorTextFittingWidth(referenceTitle, font: font)
             return min(max(titleWidth, referenceWidth), Float(config.maxTitleWidth))
         }.max() ?? 0
 
         guard textWidth > 0 else { return fallback }
 
         let insets = systemIndicatorTitleInsets(config: config)
-        let contentWidth = ceil(textWidth + Float(insets.left + insets.right))
+        let iconWidth = includesProviderIcon
+            ? systemIndicatorIconSize(config: config) + 4
+            : 0
+        let contentWidth = ceil(textWidth + iconWidth + Float(insets.left + insets.right))
         let minimumWidth: Float = {
             if usesCondensedDenseSystemIndicatorTiles(config: config) {
                 return 20
@@ -2375,6 +2443,9 @@ final class NativeBarRenderer {
             if metric == .thermal {
                 let value = config.systemIndicatorTemperatureUnit == .fahrenheit ? "212°F" : "100°C"
                 return "\(metric.label) \(value)"
+            }
+            if metric == .codex || metric == .claude {
+                return "100%"
             }
             return "\(metric.label) 100%"
         case .dense:
@@ -2616,6 +2687,9 @@ final class NativeBarRenderer {
                 hasher.combine(value)
             }
             hasher.combine(visual.severity)
+            hasher.combine(visual.iconKey)
+            hasher.combine(visual.iconPresentation.rawValue)
+            hasher.combine(visual.toolTipOverride)
         }
         return hasher.finalize()
     }
