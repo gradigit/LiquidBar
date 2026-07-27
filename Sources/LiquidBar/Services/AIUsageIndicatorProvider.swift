@@ -155,6 +155,34 @@ enum CodexRateLimitUsageParser {
     }
 }
 
+enum CodexAccountState: Equatable, Sendable {
+    case signedIn
+    case signedOut
+    case unknown
+}
+
+enum CodexAccountStateParser {
+    private struct Envelope: Decodable {
+        struct Result: Decodable {
+            struct Account: Decodable {
+                let type: String
+            }
+
+            let account: Account?
+        }
+
+        let id: Int?
+        let result: Result?
+    }
+
+    static func parseResponseLine(_ data: Data) throws -> CodexAccountState? {
+        let envelope = try JSONDecoder().decode(Envelope.self, from: data)
+        guard envelope.id == 3 else { return nil }
+        guard let result = envelope.result else { return .unknown }
+        return result.account == nil ? .signedOut : .signedIn
+    }
+}
+
 enum AIUsageCache {
     nonisolated static let didChangeNotification = Notification.Name("com.gradigit.LiquidBar.aiUsageDidChange")
 
@@ -190,12 +218,17 @@ enum AIUsageCache {
         try data.write(to: url, options: .atomic)
         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
+
+    static func remove(service: AIUsageService, directory: URL = Config.configDirectory) {
+        try? FileManager.default.removeItem(at: cacheURL(for: service, directory: directory))
+    }
 }
 
 enum CodexAppServerError: LocalizedError {
     case executableNotFound
     case launchFailed(String)
     case timedOut
+    case notAuthenticated
     case invalidResponse
 
     var errorDescription: String? {
@@ -203,6 +236,7 @@ enum CodexAppServerError: LocalizedError {
         case .executableNotFound: "Codex CLI was not found"
         case .launchFailed(let message): "Codex app-server failed to launch: \(message)"
         case .timedOut: "Codex app-server timed out"
+        case .notAuthenticated: "Codex is not signed in"
         case .invalidResponse: "Codex app-server returned no rate-limit data"
         }
     }
@@ -275,11 +309,19 @@ final class CodexAppServerClient: @unchecked Sendable {
         {"method":"initialize","id":1,"params":{"clientInfo":{"name":"liquidbar","title":"LiquidBar","version":"1"}}}
         {"method":"initialized"}
         {"method":"account/rateLimits/read","id":2}
+        {"method":"account/read","id":3,"params":{"refreshToken":false}}
 
         """
         input.fileHandleForWriting.write(Data(request.utf8))
 
-        let waitResult = accumulator.wait(timeout: timeout)
+        _ = accumulator.wait(for: 3, timeout: min(timeout, 0.5))
+        let initialAccountState = accumulator.response(for: 3)
+            .flatMap { try? CodexAccountStateParser.parseResponseLine($0) } ?? .unknown
+        let waitResult = initialAccountState == .signedOut
+            ? true
+            : accumulator.wait(for: 2, timeout: timeout)
+        let accountState = accumulator.response(for: 3)
+            .flatMap { try? CodexAccountStateParser.parseResponseLine($0) } ?? .unknown
         output.fileHandleForReading.readabilityHandler = nil
         input.fileHandleForWriting.closeFile()
         if process.isRunning {
@@ -294,8 +336,11 @@ final class CodexAppServerClient: @unchecked Sendable {
             process.waitUntilExit()
         }
 
+        guard accountState != .signedOut else {
+            throw CodexAppServerError.notAuthenticated
+        }
         guard waitResult else { throw CodexAppServerError.timedOut }
-        guard let response = accumulator.response,
+        guard let response = accumulator.response(for: 2),
               let snapshot = try CodexRateLimitUsageParser.parseResponseLine(response) else {
             throw CodexAppServerError.invalidResponse
         }
@@ -307,31 +352,35 @@ private final class CodexResponseAccumulator: @unchecked Sendable {
     private let lock = NSLock()
     private let semaphore = DispatchSemaphore(value: 0)
     private var buffer = Data()
-    private var storedResponse: Data?
+    private var storedResponses: [Int: Data] = [:]
 
-    var response: Data? {
-        lock.withLock { storedResponse }
+    func response(for id: Int) -> Data? {
+        lock.withLock { storedResponses[id] }
     }
 
-    func wait(timeout: TimeInterval) -> Bool {
-        semaphore.wait(timeout: .now() + timeout) == .success
+    func wait(for id: Int, timeout: TimeInterval) -> Bool {
+        let deadline = DispatchTime.now() + timeout
+        while response(for: id) == nil {
+            guard semaphore.wait(timeout: deadline) == .success else { return false }
+        }
+        return true
     }
 
     func consume(_ data: Data) {
         guard !data.isEmpty else { return }
         lock.withLock {
-            guard storedResponse == nil else { return }
             buffer.append(data)
             while let newline = buffer.firstIndex(of: 0x0A) {
                 let line = Data(buffer[..<newline])
                 buffer.removeSubrange(...newline)
                 guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
-                      (object["id"] as? NSNumber)?.intValue == 2 else {
+                      let id = (object["id"] as? NSNumber)?.intValue,
+                      id == 2 || id == 3,
+                      storedResponses[id] == nil else {
                     continue
                 }
-                storedResponse = line
+                storedResponses[id] = line
                 semaphore.signal()
-                return
             }
         }
     }
@@ -347,6 +396,13 @@ final class AIUsageIndicatorProvider {
     private let codexClient: CodexAppServerClient
     private var snapshots: [AIUsageService: AIUsageSnapshot] = [:]
     private var codexRefreshTask: Task<Void, Never>?
+    private var codexImmediateRefreshTask: Task<Void, Never>?
+    private var codexAuthFileWatcher: CodexAuthFileWatcher?
+    private var codexAuthRevision: UInt64 = 0
+    private var codexLastSuccessfulAuthRevision: UInt64 = 0
+    private var codexRefreshInFlight = false
+    private var codexRefreshRequested = false
+    private var codexEnabled = false
     private var cacheObserver: NSObjectProtocol?
     var onChange: (() -> Void)?
 
@@ -370,8 +426,14 @@ final class AIUsageIndicatorProvider {
     }
 
     func stop() {
+        codexEnabled = false
         codexRefreshTask?.cancel()
         codexRefreshTask = nil
+        codexImmediateRefreshTask?.cancel()
+        codexImmediateRefreshTask = nil
+        codexAuthFileWatcher?.stop()
+        codexAuthFileWatcher = nil
+        codexRefreshRequested = false
         if let cacheObserver {
             DistributedNotificationCenter.default().removeObserver(cacheObserver)
             self.cacheObserver = nil
@@ -380,12 +442,19 @@ final class AIUsageIndicatorProvider {
     }
 
     func apply(config: Config) {
+        codexEnabled = config.systemIndicatorCodexEnabled
         if config.systemIndicatorCodexEnabled {
             reloadCachedSnapshot(for: .codex, notify: false)
+            startCodexAuthFileWatcherIfNeeded()
             startCodexRefreshLoopIfNeeded()
         } else {
             codexRefreshTask?.cancel()
             codexRefreshTask = nil
+            codexImmediateRefreshTask?.cancel()
+            codexImmediateRefreshTask = nil
+            codexAuthFileWatcher?.stop()
+            codexAuthFileWatcher = nil
+            codexRefreshRequested = false
             snapshots.removeValue(forKey: .codex)
         }
 
@@ -461,15 +530,76 @@ final class AIUsageIndicatorProvider {
         }
     }
 
+    private func startCodexAuthFileWatcherIfNeeded() {
+        guard codexAuthFileWatcher == nil else { return }
+        let watcher = CodexAuthFileWatcher { [weak self] in
+            self?.handleCodexAuthChange()
+        }
+        codexAuthFileWatcher = watcher
+        watcher.start()
+    }
+
+    private func handleCodexAuthChange() {
+        guard codexEnabled else { return }
+        codexAuthRevision &+= 1
+        clearCodexSnapshot()
+        scheduleImmediateCodexRefresh()
+    }
+
+    private func scheduleImmediateCodexRefresh() {
+        guard codexEnabled else { return }
+        codexImmediateRefreshTask?.cancel()
+        codexImmediateRefreshTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled, let self else { return }
+            _ = await self.refreshCodex()
+        }
+    }
+
     private func refreshCodex() async -> Bool {
+        guard codexEnabled, !Task.isCancelled else { return false }
+        guard !codexRefreshInFlight else {
+            codexRefreshRequested = true
+            return true
+        }
+        codexRefreshInFlight = true
+        let authRevision = codexAuthRevision
+        defer {
+            codexRefreshInFlight = false
+            if codexRefreshRequested, codexEnabled {
+                codexRefreshRequested = false
+                scheduleImmediateCodexRefresh()
+            }
+        }
+
         do {
             let snapshot = try await codexClient.readUsage()
+            guard codexEnabled, !Task.isCancelled else { return false }
+            guard authRevision == codexAuthRevision else {
+                codexRefreshRequested = true
+                return false
+            }
             snapshots[.codex] = snapshot
+            codexLastSuccessfulAuthRevision = authRevision
             try? AIUsageCache.write(snapshot)
             onChange?()
             return true
         } catch {
+            guard codexEnabled, !Task.isCancelled else { return false }
+            if case CodexAppServerError.notAuthenticated = error {
+                clearCodexSnapshot()
+            } else if codexLastSuccessfulAuthRevision != codexAuthRevision {
+                clearCodexSnapshot()
+            }
             return false
+        }
+    }
+
+    private func clearCodexSnapshot() {
+        let hadSnapshot = snapshots.removeValue(forKey: .codex) != nil
+        AIUsageCache.remove(service: .codex)
+        if hadSnapshot {
+            onChange?()
         }
     }
 

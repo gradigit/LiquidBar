@@ -67,6 +67,18 @@ struct AIUsageIndicatorProviderTests {
         #expect(try CodexRateLimitUsageParser.parseResponseLine(initialize) == nil)
     }
 
+    @Test func codexAccountParserDistinguishesSignedInSignedOutAndUnknown() throws {
+        let signedIn = Data(#"{"id":3,"result":{"account":{"type":"chatgpt","email":"private@example.com","planType":"pro"},"requiresOpenaiAuth":true}}"#.utf8)
+        let signedOut = Data(#"{"id":3,"result":{"account":null,"requiresOpenaiAuth":true}}"#.utf8)
+        let unavailable = Data(#"{"id":3,"error":{"code":-32601,"message":"unsupported"}}"#.utf8)
+        let otherResponse = Data(#"{"id":2,"result":{"rateLimits":{}}}"#.utf8)
+
+        #expect(try CodexAccountStateParser.parseResponseLine(signedIn) == .signedIn)
+        #expect(try CodexAccountStateParser.parseResponseLine(signedOut) == .signedOut)
+        #expect(try CodexAccountStateParser.parseResponseLine(unavailable) == .unknown)
+        #expect(try CodexAccountStateParser.parseResponseLine(otherResponse) == nil)
+    }
+
     @Test func codexParserDoesNotMislabelUnknownPlanWindow() throws {
         let data = Data(#"""
         {
@@ -129,6 +141,51 @@ struct AIUsageIndicatorProviderTests {
         #expect(AIUsageCache.read(service: .codex, directory: directory, maxAge: 500, now: Date(timeIntervalSince1970: 1_400)) != nil)
         #expect(AIUsageCache.read(service: .codex, directory: directory, maxAge: 500, now: Date(timeIntervalSince1970: 1_600)) == nil)
         #expect(AIUsageCache.read(service: .codex, directory: directory, now: Date(timeIntervalSince1970: 2_001)) == nil)
+    }
+
+    @Test func codexCacheCanBeClearedAfterLogout() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("liquidbar-ai-logout-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let snapshot = AIUsageSnapshot(
+            service: .codex,
+            fiveHour: nil,
+            weekly: AIUsageWindow(
+                usedPercent: 50,
+                durationMinutes: 10_080,
+                resetsAt: Date(timeIntervalSinceNow: 3_600)
+            ),
+            fetchedAt: Date()
+        )
+        try AIUsageCache.write(snapshot, directory: directory)
+
+        AIUsageCache.remove(service: .codex, directory: directory)
+
+        #expect(AIUsageCache.read(service: .codex, directory: directory) == nil)
+    }
+
+    @MainActor
+    @Test func codexAuthWatcherDetectsAtomicAccountReplacement() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("liquidbar-codex-auth-watch-\(UUID().uuidString)", isDirectory: true)
+        let authFile = directory.appendingPathComponent("auth.json")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data("first-account".utf8).write(to: authFile, options: .atomic)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        var changeCount = 0
+        let watcher = CodexAuthFileWatcher(authFileURL: authFile) {
+            changeCount += 1
+        }
+        watcher.start()
+        try Data("second-account-with-different-size".utf8).write(to: authFile, options: .atomic)
+
+        for _ in 0..<40 where changeCount == 0 {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        watcher.stop()
+
+        #expect(changeCount == 1)
     }
 
     @MainActor
