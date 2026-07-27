@@ -167,6 +167,16 @@ struct NativeBarViewContextMenuTests {
         view.otherMouseUp(with: Self.middleClick(type: .otherMouseUp, at: NSPoint(x: 20, y: 15)))
 
         #expect(events == ["hover:nil", "click:0:middle"])
+
+        view.invalidateHover()
+        view.mouseMoved(with: Self.mouseMoved(at: NSPoint(x: 20, y: 15)))
+        #expect(events == ["hover:nil", "click:0:middle"])
+
+        view.otherMouseDown(with: Self.middleClick(type: .otherMouseDown, at: NSPoint(x: 20, y: 15)))
+        #expect(events == ["hover:nil", "click:0:middle", "click:0:middle"])
+
+        view.mouseMoved(with: Self.mouseMoved(at: NSPoint(x: 22, y: 15)))
+        #expect(events == ["hover:nil", "click:0:middle", "click:0:middle", "hover:0"])
     }
 
     private static func rightClick(at point: NSPoint) -> NSEvent {
