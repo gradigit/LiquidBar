@@ -195,6 +195,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private var systemIndicatorThermalColorWell: NSColorWell!
     private var systemIndicatorCodexCheckbox: NSButton!
     private var systemIndicatorClaudeCheckbox: NSButton!
+    private var claudeBridgeButton: NSButton!
+    private var claudeBridgeStatusLabel: NSTextField!
     private var systemIndicatorGraphSamplesSlider: NSSlider!
     private var systemIndicatorGraphSamplesLabel: NSTextField!
 
@@ -228,8 +230,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private var configPathLabel: NSTextField!
 
     private let tabViewController = FocusClearingTabViewController()
+    private let claudeBridgeManager: ClaudeStatusLineBridgeManager
 
-    init(configOverride: Config? = nil) {
+    init(
+        configOverride: Config? = nil,
+        claudeBridgeManager: ClaudeStatusLineBridgeManager = .live()
+    ) {
+        self.claudeBridgeManager = claudeBridgeManager
         let window = NSWindow(
             contentRect: NSRect(
                 x: 0,
@@ -825,7 +832,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     }
 
     private func buildAppearanceTab() -> NSView {
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: 540, height: 1200))
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 540, height: 1244))
         var y: CGFloat = view.bounds.height - 36
         let labelW: CGFloat = 160
         let controlX: CGFloat = 180
@@ -1122,7 +1129,22 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         systemIndicatorClaudeCheckbox.action = #selector(controlChanged(_:))
         view.addSubview(systemIndicatorClaudeCheckbox)
 
-        y -= 36
+        y -= 34
+
+        addLabel(L10n.tr("Claude Bridge:"), at: NSPoint(x: 15, y: y + 2), width: labelW, to: view)
+        claudeBridgeButton = makeActionButton(
+            title: L10n.tr("Connect"),
+            symbolName: "link",
+            frame: NSRect(x: controlX, y: y - 4, width: 132, height: 28),
+            action: #selector(claudeBridgeClicked(_:))
+        )
+        view.addSubview(claudeBridgeButton)
+        claudeBridgeStatusLabel = makeLabel("", at: NSPoint(x: controlX + 142, y: y + 2), width: 170)
+        claudeBridgeStatusLabel.font = NSFont.systemFont(ofSize: 11)
+        claudeBridgeStatusLabel.lineBreakMode = .byTruncatingTail
+        view.addSubview(claudeBridgeStatusLabel)
+
+        y -= 42
 
         addLabel(L10n.tr("Graph Samples:"), at: NSPoint(x: 15, y: y + 2), width: labelW, to: view)
         systemIndicatorGraphSamplesSlider = NSSlider(frame: NSRect(x: controlX, y: y, width: 210, height: 22))
@@ -1731,6 +1753,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         systemIndicatorThermalColorWell.color = systemIndicatorColor(hex: config.systemIndicatorThermalColorHex, metric: .thermal)
         systemIndicatorCodexCheckbox.state = config.systemIndicatorCodexEnabled ? .on : .off
         systemIndicatorClaudeCheckbox.state = config.systemIndicatorClaudeEnabled ? .on : .off
+        refreshClaudeBridgeControls()
         systemIndicatorGraphSamplesSlider.integerValue = config.systemIndicatorGraphSamples
         systemIndicatorGraphSamplesLabel.stringValue = "\(config.systemIndicatorGraphSamples)"
 
@@ -1826,6 +1849,26 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         updateTabGroupControlsEnabledState()
         updateAppearancePreview()
         scheduleAutoApply()
+    }
+
+    @objc private func claudeBridgeClicked(_ sender: Any) {
+        do {
+            switch claudeBridgeManager.status() {
+            case .connected:
+                try claudeBridgeManager.disconnect()
+            case .disconnected, .manuallyConfigured:
+                try claudeBridgeManager.connect()
+                enableClaudeUsageIndicator()
+            case .needsRepair:
+                try claudeBridgeManager.repair()
+                enableClaudeUsageIndicator()
+            }
+            refreshClaudeBridgeControls()
+        } catch {
+            claudeBridgeStatusLabel.stringValue = L10n.tr("Setup failed")
+            claudeBridgeStatusLabel.textColor = .systemRed
+            claudeBridgeStatusLabel.toolTip = error.localizedDescription
+        }
     }
 
     @objc private func liveApplyToggled(_ sender: NSButton) {
@@ -2034,6 +2077,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         systemIndicatorThermalCheckbox?.isEnabled = enabled
         systemIndicatorCodexCheckbox?.isEnabled = enabled
         systemIndicatorClaudeCheckbox?.isEnabled = enabled
+        claudeBridgeButton?.isEnabled = true
         systemIndicatorCpuModePopup?.isEnabled = enabled && systemIndicatorCpuCheckbox.state == .on
         systemIndicatorGpuModePopup?.isEnabled = enabled && systemIndicatorGpuCheckbox.state == .on
         systemIndicatorRamModePopup?.isEnabled = enabled && systemIndicatorRamCheckbox.state == .on
@@ -2043,6 +2087,75 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         systemIndicatorRamColorWell?.isEnabled = enabled && systemIndicatorRamCheckbox.state == .on
         systemIndicatorThermalColorWell?.isEnabled = enabled && systemIndicatorThermalCheckbox.state == .on
         systemIndicatorGraphSamplesSlider?.isEnabled = enabled
+    }
+
+    private func refreshClaudeBridgeControls() {
+        guard claudeBridgeButton != nil, claudeBridgeStatusLabel != nil else { return }
+        let hasUsage = AIUsageIndicatorProvider.readCachedSnapshot(
+            for: .claude,
+            directory: claudeBridgeManager.recordURL.deletingLastPathComponent()
+        ) != nil
+        claudeBridgeStatusLabel.toolTip = nil
+
+        switch claudeBridgeManager.status() {
+        case .connected:
+            claudeBridgeButton.title = L10n.tr("Disconnect")
+            claudeBridgeButton.image = NSImage(
+                systemSymbolName: "link.slash",
+                accessibilityDescription: L10n.tr("Disconnect")
+            )
+            claudeBridgeStatusLabel.stringValue = hasUsage
+                ? L10n.tr("Connected")
+                : L10n.tr("Waiting for Claude")
+            claudeBridgeStatusLabel.textColor = hasUsage ? .systemGreen : .secondaryLabelColor
+        case .manuallyConfigured:
+            claudeBridgeButton.title = L10n.tr("Manage")
+            claudeBridgeButton.image = NSImage(
+                systemSymbolName: "link",
+                accessibilityDescription: L10n.tr("Manage")
+            )
+            claudeBridgeStatusLabel.stringValue = L10n.tr("Connected manually")
+            claudeBridgeStatusLabel.textColor = .secondaryLabelColor
+            claudeBridgeButton.toolTip = L10n.tr("Switches to LiquidBar's reversible bridge.")
+            claudeBridgeButton.isEnabled = true
+            return
+        case .disconnected:
+            claudeBridgeButton.title = L10n.tr("Connect")
+            claudeBridgeButton.image = NSImage(
+                systemSymbolName: "link",
+                accessibilityDescription: L10n.tr("Connect")
+            )
+            claudeBridgeStatusLabel.stringValue = hasUsage
+                ? L10n.tr("Usage received")
+                : L10n.tr("Not connected")
+            claudeBridgeStatusLabel.textColor = .secondaryLabelColor
+        case .needsRepair:
+            claudeBridgeButton.title = L10n.tr("Repair")
+            claudeBridgeButton.image = NSImage(
+                systemSymbolName: "wrench.and.screwdriver",
+                accessibilityDescription: L10n.tr("Repair")
+            )
+            claudeBridgeStatusLabel.stringValue = L10n.tr("Needs attention")
+            claudeBridgeStatusLabel.textColor = .systemRed
+            claudeBridgeButton.isEnabled = claudeBridgeManager.canRepair()
+            claudeBridgeButton.toolTip = claudeBridgeButton.isEnabled
+                ? L10n.tr("Repairs LiquidBar's connection without reading Claude credentials.")
+                : L10n.tr("Claude Code settings must be repaired manually.")
+            return
+        }
+        claudeBridgeButton.isEnabled = true
+        claudeBridgeButton.toolTip = claudeBridgeButton.title
+    }
+
+    private func enableClaudeUsageIndicator() {
+        var config = Config.load()
+        config.systemIndicatorsEnabled = true
+        config.systemIndicatorClaudeEnabled = true
+        config.save()
+        systemIndicatorsCheckbox.state = .on
+        systemIndicatorClaudeCheckbox.state = .on
+        updateSystemIndicatorControlsEnabledState()
+        onConfigChanged?()
     }
 
     private func updateTabGroupControlsEnabledState() {

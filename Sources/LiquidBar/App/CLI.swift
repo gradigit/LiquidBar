@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 enum CLI {
@@ -26,6 +27,21 @@ enum CLI {
 
         if args.contains("--ingest-claude-usage") {
             ingestClaudeUsageFromStandardInput()
+            return true
+        }
+
+        if args.contains(ClaudeStatusLineBridgeManager.proxyFlag) {
+            proxyClaudeStatusLineFromStandardInput()
+            return true
+        }
+
+        if args.contains("--connect-claude-statusline") {
+            updateClaudeStatusLineBridge(connect: true)
+            return true
+        }
+
+        if args.contains("--disconnect-claude-statusline") {
+            updateClaudeStatusLineBridge(connect: false)
             return true
         }
 
@@ -85,24 +101,68 @@ enum CLI {
 
     private static func ingestClaudeUsageFromStandardInput() {
         do {
-            let maximumBytes = 128 * 1024
-            let data = try FileHandle.standardInput.read(upToCount: maximumBytes + 1) ?? Data()
-            guard data.count <= maximumBytes else {
-                throw CocoaError(.fileReadTooLarge)
-            }
+            let data = try readBoundedStandardInput()
             let snapshot = try ingestClaudeUsage(data)
             print(claudeStatusLineText(snapshot))
-            if snapshot != nil {
-                DistributedNotificationCenter.default().postNotificationName(
-                    AIUsageCache.didChangeNotification,
-                    object: nil,
-                    userInfo: nil,
-                    deliverImmediately: true
-                )
-            }
+            postAIUsageChangeIfNeeded(snapshot)
         } catch {
             fputs("LiquidBar Claude usage bridge: \(error.localizedDescription)\n", stderr)
             print("Claude")
         }
+    }
+
+    private static func proxyClaudeStatusLineFromStandardInput() {
+        do {
+            let input = try readBoundedStandardInput()
+            let snapshot = try? ingestClaudeUsage(input)
+            postAIUsageChangeIfNeeded(snapshot)
+            if let command = try ClaudeStatusLineBridgeManager.live().originalCommand() {
+                let exitCode = try ClaudeStatusLineProxy.forwardToOriginalCommand(command, input: input)
+                Darwin.exit(exitCode)
+            }
+            FileHandle.standardOutput.write(Data("\(claudeStatusLineText(snapshot))\n".utf8))
+        } catch {
+            fputs("LiquidBar Claude status-line proxy: \(error.localizedDescription)\n", stderr)
+            print("Claude")
+        }
+    }
+
+    private static func updateClaudeStatusLineBridge(connect: Bool) {
+        do {
+            let manager = ClaudeStatusLineBridgeManager.live()
+            if connect {
+                try manager.connect()
+                var config = Config.load()
+                config.systemIndicatorsEnabled = true
+                config.systemIndicatorClaudeEnabled = true
+                config.save()
+                print("Claude Code status-line bridge connected.")
+            } else {
+                try manager.disconnect()
+                print("Claude Code status-line bridge disconnected.")
+            }
+        } catch {
+            fputs("LiquidBar Claude status-line setup: \(error.localizedDescription)\n", stderr)
+            Darwin.exit(EXIT_FAILURE)
+        }
+    }
+
+    private static func readBoundedStandardInput() throws -> Data {
+        let maximumBytes = 128 * 1024
+        let data = try FileHandle.standardInput.read(upToCount: maximumBytes + 1) ?? Data()
+        guard data.count <= maximumBytes else {
+            throw CocoaError(.fileReadTooLarge)
+        }
+        return data
+    }
+
+    private static func postAIUsageChangeIfNeeded(_ snapshot: AIUsageSnapshot?) {
+        guard snapshot != nil else { return }
+        DistributedNotificationCenter.default().postNotificationName(
+            AIUsageCache.didChangeNotification,
+            object: nil,
+            userInfo: nil,
+            deliverImmediately: true
+        )
     }
 }
