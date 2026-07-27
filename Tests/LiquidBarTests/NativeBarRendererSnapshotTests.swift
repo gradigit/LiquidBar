@@ -748,13 +748,15 @@ struct NativeBarRendererSnapshotTests {
         renderer.shutdown()
     }
 
-    @Test func brandedUsageIndicatorUsesCompactWatermarkAndPercentage() throws {
+    @Test func brandedUsageIndicatorUsesCompactInlineIdentityAndPercentage() throws {
         let renderer = NativeBarRenderer()
         renderer.registerPanel(displayId: 1, barWidth: 240, barHeight: 32, scale: 2)
         var visual = systemVisual(metric: .codex, mode: .percentage, valueText: "100%", value: 100, history: [])
         visual.iconKey = "sf:bolt.fill"
-        visual.iconPresentation = .watermark
-        let config = Config(itemSizing: .auto)
+        visual.iconPresentation = .inline
+        var config = Config(itemSizing: .auto)
+        config.systemIndicatorChipPreset = .dense
+        config.systemIndicatorAppearance = .underline
 
         renderer.updateItems(
             [.customText(id: "system.codex", text: "100%", screenId: 1)],
@@ -767,18 +769,199 @@ struct NativeBarRendererSnapshotTests {
         let snapshot = try #require(renderer.snapshot(displayId: 1))
         let indicator = try #require(snapshot.items.first)
         #expect(indicator.icon != nil)
-        #expect(indicator.iconRect.width >= 18)
-        #expect(indicator.iconRect.width <= 24)
-        #expect(indicator.iconOpacity == 0.28)
+        #expect(indicator.iconRect.width >= 12)
+        #expect(indicator.iconRect.width <= 14)
+        #expect(indicator.iconOpacity == 1)
         #expect(indicator.title == "100%")
-        #expect(
-            indicator.titleRect.width >= CGFloat(
-                nativeSystemIndicatorTextFittingWidth("100%", fontSize: CGFloat(config.fontSize))
-            )
+        #expect(indicator.iconRect.maxX < indicator.titleRect.minX)
+        #expect(indicator.titleRect.minX - indicator.iconRect.maxX == 2)
+        let textInkWidth = ceil(
+            ("100%" as NSString).size(withAttributes: [
+                .font: NSFont.monospacedDigitSystemFont(
+                    ofSize: CGFloat(config.fontSize),
+                    weight: .medium
+                ),
+            ]).width
         )
-        #expect(indicator.titleRect.midX == indicator.rect.midX)
-        #expect(indicator.iconRect.midX == indicator.rect.midX)
-        #expect(indicator.rect.width < 64)
+        #expect(
+            indicator.titleRect.width >= textInkWidth
+        )
+        #expect(snapshot.nativeTextItems.first?.usesCompactHorizontalMetrics == true)
+        #expect(abs(
+            (indicator.iconRect.minX - indicator.rect.minX)
+                - (indicator.rect.maxX - indicator.titleRect.maxX)
+        ) < 0.01)
+        #expect(indicator.rect.width <= 54)
+        renderer.shutdown()
+    }
+
+    @Test func brandedUsageIndicatorGeometryStaysStableAcrossPercentages() throws {
+        let renderer = NativeBarRenderer()
+        renderer.registerPanel(displayId: 1, barWidth: 240, barHeight: 32, scale: 2)
+        let iconCache = IconCache()
+        var config = Config(itemSizing: .auto)
+        config.systemIndicatorChipPreset = .dense
+        config.systemIndicatorAppearance = .underline
+
+        var layouts: [(rect: NSRect, icon: NSRect, title: NSRect)] = []
+        for value in ["9%", "62%", "100%"] {
+            var visual = systemVisual(
+                metric: .codex,
+                mode: .percentage,
+                valueText: value,
+                value: 62,
+                history: []
+            )
+            visual.iconKey = "sf:bolt.fill"
+            visual.iconPresentation = .inline
+            renderer.updateItems(
+                [.customText(id: "system.codex", text: value, screenId: 1)],
+                config: config,
+                iconCache: iconCache,
+                displayId: 1,
+                systemIndicatorVisuals: ["system.codex": visual]
+            )
+            let item = try #require(renderer.snapshot(displayId: 1)?.items.first)
+            layouts.append((item.rect, item.iconRect, item.titleRect))
+        }
+
+        #expect(layouts.dropFirst().allSatisfy { $0.rect == layouts[0].rect })
+        #expect(layouts.dropFirst().allSatisfy { $0.icon == layouts[0].icon })
+        #expect(layouts.dropFirst().allSatisfy { $0.title == layouts[0].title })
+        renderer.shutdown()
+    }
+
+    @Test func pooledNativeTextLabelRestoresOrdinaryTitleBehaviorAfterCompactIndicator() {
+        let view = NativeBarView(frame: NSRect(x: 0, y: 0, width: 240, height: 32))
+        view.configure(scale: 2)
+
+        view.updateNativeTextItems(
+            [
+                NativeTextOverlayItem(
+                    itemIndex: 0,
+                    title: "100%",
+                    x: 18,
+                    maxWidth: 30,
+                    isDimmed: false,
+                    usesTabularDigits: true,
+                    usesCompactHorizontalMetrics: true
+                ),
+            ],
+            fontSize: 11,
+            barHeight: 32
+        )
+        #expect(view.debugNativeTextAlignments == [.center])
+        #expect(view.debugNativeTextLineBreakModes == [.byClipping])
+        #expect(view.debugNativeTextUsesCompactHorizontalMetrics == [true])
+
+        view.updateNativeTextItems(
+            [
+                NativeTextOverlayItem(
+                    itemIndex: 0,
+                    title: "A long ordinary taskbar window title",
+                    x: 18,
+                    maxWidth: 120,
+                    isDimmed: false
+                ),
+            ],
+            fontSize: 11,
+            barHeight: 32
+        )
+        #expect(view.debugNativeTextAlignments == [.natural])
+        #expect(view.debugNativeTextLineBreakModes == [.byTruncatingTail])
+        #expect(view.debugNativeTextUsesCompactHorizontalMetrics == [false])
+    }
+
+    @Test func aiUsageIndicatorInlineSnapshotCanBeExported() throws {
+        guard let outputPath = ProcessInfo.processInfo.environment["LIQUIDBAR_AI_INDICATOR_VISUAL_QA_PATH"],
+              !outputPath.isEmpty else { return }
+
+        let displayId = CGDirectDisplayID(1)
+        let barWidth: CGFloat = 380
+        let barHeight: CGFloat = 32
+        let renderer = NativeBarRenderer()
+        renderer.registerPanel(
+            displayId: displayId,
+            barWidth: Float(barWidth),
+            barHeight: Float(barHeight),
+            scale: 2
+        )
+        let view = NativeBarView(frame: NSRect(x: 0, y: 0, width: barWidth, height: barHeight))
+        view.configure(scale: 2)
+        var config = Config(taskbarHeight: 32, iconSize: 24, itemSizing: .auto)
+        config.systemIndicatorChipPreset = .dense
+        config.systemIndicatorAppearance = .underline
+        config.systemIndicatorPlacement = .rightCorner
+
+        var codex = systemVisual(
+            metric: .codex,
+            mode: .percentage,
+            valueText: "62%",
+            value: 62,
+            history: []
+        )
+        codex.iconKey = "sf:terminal.fill"
+        codex.iconPresentation = .inline
+        var claude = systemVisual(
+            metric: .claude,
+            mode: .percentage,
+            valueText: "91%",
+            value: 91,
+            history: []
+        )
+        claude.iconKey = "sf:sparkles"
+        claude.iconPresentation = .inline
+
+        renderer.updateItems(
+            [
+                .customText(id: "system.cpu", text: "28%", screenId: displayId),
+                .customText(id: "system.ram", text: "61%", screenId: displayId),
+                .customText(id: "system.codex", text: "62%", screenId: displayId),
+                .customText(id: "system.claude", text: "91%", screenId: displayId),
+            ],
+            config: config,
+            iconCache: IconCache(),
+            displayId: displayId,
+            systemIndicatorVisuals: [
+                "system.cpu": systemVisual(
+                    metric: .cpu,
+                    mode: .percentage,
+                    valueText: "28%",
+                    value: 28,
+                    history: []
+                ),
+                "system.ram": systemVisual(
+                    metric: .ram,
+                    mode: .percentage,
+                    valueText: "61%",
+                    value: 61,
+                    history: []
+                ),
+                "system.codex": codex,
+                "system.claude": claude,
+            ]
+        )
+        if let snapshot = renderer.snapshot(displayId: displayId) {
+            view.applySnapshot(
+                snapshot,
+                fontSize: CGFloat(config.fontSize),
+                barHeight: barHeight
+            )
+        }
+
+        let container = NSView(frame: view.frame)
+        container.wantsLayer = true
+        container.layer?.backgroundColor = NSColor(
+            srgbRed: 0.08,
+            green: 0.09,
+            blue: 0.11,
+            alpha: 1
+        ).cgColor
+        container.addSubview(view)
+        view.displayIfNeeded()
+        container.displayIfNeeded()
+
+        try writeViewSnapshot(container, to: URL(fileURLWithPath: outputPath))
         renderer.shutdown()
     }
 

@@ -47,6 +47,7 @@ struct NativeTextOverlayItem: Sendable {
     var maxWidth: Float
     var isDimmed: Bool
     var usesTabularDigits: Bool = false
+    var usesCompactHorizontalMetrics: Bool = false
     /// Top-left y-origin of the item slot for vertical sidebars.
     var nativeY: Float?
     /// Slot height used to vertically center text in vertical sidebars.
@@ -719,9 +720,10 @@ final class NativeBarRenderer {
                         ? systemIndicatorWatermarkIconSize(config: config)
                         : systemIndicatorIconSize(config: config)
                 )
+                let inlineInsets = inlineProviderIndicatorInsets(config: config)
                 let x = usesWatermarkIcon || title.isEmpty
                     ? rect.midX - size / 2
-                    : rect.minX + systemIndicatorTitleInsets(config: config).left
+                    : rect.minX + inlineInsets.left
                 return NSRect(x: x, y: rect.midY - size / 2, width: size, height: size)
             }()
             let titleRect = titleRectForItem(
@@ -758,6 +760,9 @@ final class NativeBarRenderer {
                     maxWidth: Float(titleRect.width),
                     isDimmed: item.isDimmed,
                     usesTabularDigits: metricVisual != nil,
+                    usesCompactHorizontalMetrics:
+                        metricVisual?.iconKey != nil
+                        && metricVisual?.iconPresentation == .inline,
                     nativeY: position.isVertical ? Float(rect.minY) : nil,
                     slotHeight: position.isVertical ? Float(rect.height) : nil
                 ))
@@ -2237,10 +2242,21 @@ final class NativeBarRenderer {
             let width = max(0, rect.maxX - x - rightInset)
             return NSRect(x: x, y: rect.minY, width: width, height: rect.height)
         }
-        let gap = systemIndicatorVisual == nil ? CGFloat(LayoutConstants.iconGap) : 4
-        let rightInset = systemIndicatorVisual == nil
-            ? CGFloat(LayoutConstants.textRightPadding)
-            : systemIndicatorTitleInsets(config: config).right
+        let usesInlineProviderLayout = systemIndicatorVisual?.iconPresentation == .inline
+        let gap = systemIndicatorVisual == nil
+            ? CGFloat(LayoutConstants.iconGap)
+            : usesInlineProviderLayout
+                ? inlineProviderIndicatorGap(config: config)
+                : 4
+        let rightInset: CGFloat = {
+            if systemIndicatorVisual == nil {
+                return CGFloat(LayoutConstants.textRightPadding)
+            }
+            if usesInlineProviderLayout {
+                return inlineProviderIndicatorInsets(config: config).right
+            }
+            return systemIndicatorTitleInsets(config: config).right
+        }()
         let x: CGFloat = iconRect.maxX + gap
         let width = max(0, rect.maxX - x - rightInset)
         return NSRect(x: x, y: rect.minY, width: width, height: rect.height)
@@ -2349,7 +2365,33 @@ final class NativeBarRenderer {
     }
 
     private func systemIndicatorIconSize(config: Config) -> Float {
-        min(16, max(12, Float(config.effectiveTaskbarHeight) - 14))
+        let available = max(12, Float(config.effectiveTaskbarHeight) - 14)
+        switch config.systemIndicatorChipPreset {
+        case .dense, .micro:
+            return min(13, available)
+        case .full, .compact:
+            return min(16, available)
+        }
+    }
+
+    private func inlineProviderIndicatorInsets(config: Config) -> (left: CGFloat, right: CGFloat) {
+        switch config.systemIndicatorChipPreset {
+        case .dense, .micro:
+            return (2, 2)
+        case .compact:
+            return (4, 4)
+        case .full:
+            return (6, 6)
+        }
+    }
+
+    private func inlineProviderIndicatorGap(config: Config) -> CGFloat {
+        switch config.systemIndicatorChipPreset {
+        case .dense, .micro:
+            return 2
+        case .full, .compact:
+            return 3
+        }
     }
 
     private func systemIndicatorWatermarkIconSize(config: Config) -> Float {
@@ -2363,6 +2405,10 @@ final class NativeBarRenderer {
         cell.usesSingleLineMode = true
         cell.lineBreakMode = .byTruncatingTail
         return Float(ceil(cell.cellSize.width))
+    }
+
+    private func compactSystemIndicatorTextFittingWidth(_ text: String, font: NSFont) -> Float {
+        Float(ceil((text as NSString).size(withAttributes: [.font: font]).width) + 1)
     }
 
     private func watermarkIndicatorTextFittingWidth(_ text: String, font: NSFont) -> Float {
@@ -2406,20 +2452,31 @@ final class NativeBarRenderer {
                 config: config
             )
             let usesWatermark = visual.iconPresentation == .watermark
-            let titleWidth = usesWatermark
-                ? watermarkIndicatorTextFittingWidth(title, font: font)
-                : systemIndicatorTextFittingWidth(title, font: font)
-            let referenceWidth = usesWatermark
-                ? watermarkIndicatorTextFittingWidth(referenceTitle, font: font)
-                : systemIndicatorTextFittingWidth(referenceTitle, font: font)
+            let usesCompactTextMetrics =
+                visual.iconKey != nil
+                && visual.iconPresentation == .inline
+            let titleWidth: Float
+            let referenceWidth: Float
+            if usesCompactTextMetrics {
+                titleWidth = compactSystemIndicatorTextFittingWidth(title, font: font)
+                referenceWidth = compactSystemIndicatorTextFittingWidth(referenceTitle, font: font)
+            } else if usesWatermark {
+                titleWidth = watermarkIndicatorTextFittingWidth(title, font: font)
+                referenceWidth = watermarkIndicatorTextFittingWidth(referenceTitle, font: font)
+            } else {
+                titleWidth = systemIndicatorTextFittingWidth(title, font: font)
+                referenceWidth = systemIndicatorTextFittingWidth(referenceTitle, font: font)
+            }
             return min(max(titleWidth, referenceWidth), Float(config.maxTitleWidth))
         }.max() ?? 0
 
         guard textWidth > 0 else { return fallback }
 
-        let insets = systemIndicatorTitleInsets(config: config)
+        let insets = includesProviderIcon
+            ? inlineProviderIndicatorInsets(config: config)
+            : systemIndicatorTitleInsets(config: config)
         let iconWidth = includesProviderIcon
-            ? systemIndicatorIconSize(config: config) + 4
+            ? systemIndicatorIconSize(config: config) + Float(inlineProviderIndicatorGap(config: config))
             : 0
         let contentWidth = ceil(textWidth + iconWidth + Float(insets.left + insets.right))
         let minimumWidth: Float = {

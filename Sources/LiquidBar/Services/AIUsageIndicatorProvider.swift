@@ -426,7 +426,7 @@ final class AIUsageIndicatorProvider {
                 history: [],
                 severity: Float(1 - (remaining ?? 100) / 100),
                 iconKey: service.appBundleIdentifier,
-                iconPresentation: .watermark,
+                iconPresentation: .inline,
                 toolTipOverride: Self.toolTip(service: service, snapshot: snapshot)
             )
         }

@@ -162,6 +162,7 @@ struct AIUsageIndicatorProviderTests {
 
         #expect(codexOnly.items.map(\.bundleId) == ["custom:text:system.codex"])
         #expect(codexOnly.visuals["system.codex"]?.iconKey == "com.openai.codex")
+        #expect(codexOnly.visuals["system.codex"]?.iconPresentation == .inline)
         #expect(codexOnly.visuals["system.codex"]?.valueText == "25%")
         #expect(both.items.map(\.bundleId) == ["custom:text:system.codex", "custom:text:system.claude"])
         #expect(both.visuals["system.claude"]?.valueText == "60%")
