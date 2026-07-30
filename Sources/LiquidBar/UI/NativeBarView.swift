@@ -896,7 +896,14 @@ final class NativeBarView: NSView {
         guard let laneRect = dragLaneRect() else { return false }
         let flippedY = bounds.height - point.y
         let testPoint = NSPoint(x: point.x, y: flippedY)
-        return laneRect.contains(testPoint)
+        // The reorder lane is intentionally unbounded along the bar's primary
+        // axis. This lets a release beyond either screen edge commit to the
+        // first/last slot while a perpendicular drag away from the bar still
+        // cancels the reorder.
+        if orientation.isVertical {
+            return (laneRect.minX...laneRect.maxX).contains(testPoint.x)
+        }
+        return (laneRect.minY...laneRect.maxY).contains(testPoint.y)
     }
 
     nonisolated static func shouldBeginDrag(
