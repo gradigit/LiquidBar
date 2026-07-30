@@ -124,6 +124,20 @@ struct EventLoopBarViewSyncPolicyTests {
                 lastScreenChangeAt: 0
             ) == false
         )
+        #expect(
+            EventLoop.shouldSuppressWindowAdjustmentForScreenChange(
+                now: 500,
+                lastScreenChangeAt: 0,
+                displayReconfigurationPending: true
+            )
+        )
+    }
+
+    @Test func delayedDisplayBeginUsesStableSnapshotInsteadOfLateLiveCapture() {
+        #expect(EventLoop.shouldCaptureLayoutAtDisplayBegin(callbackDelay: 0))
+        #expect(EventLoop.shouldCaptureLayoutAtDisplayBegin(callbackDelay: 0.25))
+        #expect(!EventLoop.shouldCaptureLayoutAtDisplayBegin(callbackDelay: 0.251))
+        #expect(!EventLoop.shouldCaptureLayoutAtDisplayBegin(callbackDelay: -0.001))
     }
 
     @Test func userWindowDragCancelsOnlyActiveLayoutRestore() {

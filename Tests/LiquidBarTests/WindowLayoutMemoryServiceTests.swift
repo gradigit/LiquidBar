@@ -313,6 +313,44 @@ struct WindowLayoutMemoryServiceTests {
         ) == [first, second])
     }
 
+    @Test func partialRestoreDoesNotDiscardReusableBaseline() {
+        let first = makeSnapshot(windowId: 1)
+        let second = makeSnapshot(windowId: 2)
+        let third = makeSnapshot(windowId: 3)
+        var tracker = WindowLayoutMemoryService.RestoreTracker(
+            baselineWindows: [first, second, third],
+            recoveryPending: true
+        )
+
+        tracker.complete([first, second])
+        #expect(tracker.pendingWindows == [third])
+        #expect(tracker.baselineWindows == [first, second, third])
+        #expect(tracker.recoveryPending)
+
+        tracker.finishRecovery()
+        #expect(tracker.pendingWindows == [first, second, third])
+        #expect(!tracker.recoveryPending)
+
+        tracker.beginRecovery()
+        #expect(tracker.pendingWindows == [first, second, third])
+        #expect(tracker.recoveryPending)
+    }
+
+    @Test func completeRestoreKeepsBaselineReadyForNextReconnect() {
+        let first = makeSnapshot(windowId: 1)
+        let second = makeSnapshot(windowId: 2)
+        var tracker = WindowLayoutMemoryService.RestoreTracker(
+            baselineWindows: [first, second],
+            recoveryPending: true
+        )
+
+        tracker.complete([first, second])
+
+        #expect(tracker.baselineWindows == [first, second])
+        #expect(tracker.pendingWindows == [first, second])
+        #expect(!tracker.recoveryPending)
+    }
+
     @Test func restoreTopologyStabilityRequiresRepeatedMatchingTopology() {
         let builtIn = WindowLayoutMemoryService.DisplaySignature(
             uuid: "built-in",

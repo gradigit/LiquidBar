@@ -409,19 +409,26 @@ final class EventLoop {
     }
 
     nonisolated static let screenChangeRecoveryDelays: [TimeInterval] = [0.05, 0.18, 0.40, 0.85, 1.60, 3.20, 6.40, 10.0, 16.0, 24.0]
-    nonisolated static let screenChangeAdjustmentSuppression: CFTimeInterval = 30.0
+    nonisolated static let screenChangeAdjustmentSuppression = DisplayReconfigurationGate.defaultSuppressionDuration
     nonisolated static let windowLayoutMemoryRestoreDelays: [TimeInterval] = [6.0, 10.0, 16.0, 24.0, 36.0]
     nonisolated static let windowLayoutMemoryTopologyStableDuration: CFTimeInterval = 2.0
     nonisolated static let windowLayoutMemoryStableCaptureInterval: CFTimeInterval = 20.0
     nonisolated static let windowLayoutMemoryStableAfterScreenChangeDelay: CFTimeInterval = 12.0
+    nonisolated static let displayBeginLiveCaptureMaxDelay: CFTimeInterval = 0.25
     nonisolated static let spaceChangeRecoveryDelays: [TimeInterval] = [0.15, 0.45, 1.00]
 
     nonisolated static func shouldSuppressWindowAdjustmentForScreenChange(
         now: CFAbsoluteTime,
-        lastScreenChangeAt: CFAbsoluteTime
+        lastScreenChangeAt: CFAbsoluteTime,
+        displayReconfigurationPending: Bool = false
     ) -> Bool {
-        lastScreenChangeAt > 0
-            && now - lastScreenChangeAt < screenChangeAdjustmentSuppression
+        displayReconfigurationPending
+            || (lastScreenChangeAt > 0
+                && now - lastScreenChangeAt < screenChangeAdjustmentSuppression)
+    }
+
+    nonisolated static func shouldCaptureLayoutAtDisplayBegin(callbackDelay: CFTimeInterval) -> Bool {
+        callbackDelay >= 0 && callbackDelay <= displayBeginLiveCaptureMaxDelay
     }
 
     nonisolated static func shouldCancelWindowLayoutMemoryRestoreForUserDrag(
@@ -883,7 +890,8 @@ final class EventLoop {
                 let isUserDragActive = MouseTracker.isUserDragActive
                 let suppressForScreenChange = Self.shouldSuppressWindowAdjustmentForScreenChange(
                     now: now,
-                    lastScreenChangeAt: lastScreenParametersChangeAt
+                    lastScreenChangeAt: lastScreenParametersChangeAt,
+                    displayReconfigurationPending: DisplayReconfigurationGate.shared.isSuppressed()
                 )
                 if suppressForScreenChange {
                     pendingAXWindowAdjustmentCheck = false
@@ -4807,12 +4815,9 @@ final class EventLoop {
     }
 
     private func configureDisplayReconfigurationObserver() {
-        guard config.experimentalWindowLayoutMemoryEnabled else {
-            displayReconfigurationObserver?.stop()
-            displayReconfigurationObserver = nil
+        if !config.experimentalWindowLayoutMemoryEnabled {
             cancelWindowLayoutMemoryRestoreWorkItems()
             windowLayoutMemoryService.clear()
-            return
         }
 
         if displayReconfigurationObserver == nil {
@@ -4826,14 +4831,21 @@ final class EventLoop {
     }
 
     private func handleDisplayReconfiguration(_ event: DisplayReconfigurationObserver.Event) {
-        guard config.experimentalWindowLayoutMemoryEnabled else { return }
         guard event.isBeginConfiguration else { return }
-        let summary = windowLayoutMemoryService.captureBeforeDisplayChange()
+        let now = CFAbsoluteTimeGetCurrent()
+        lastScreenParametersChangeAt = max(lastScreenParametersChangeAt, event.observedAt)
+        pendingAXWindowAdjustmentCheck = false
+        guard config.experimentalWindowLayoutMemoryEnabled else { return }
+        let callbackDelay = max(0, now - event.observedAt)
+        let allowsLiveCapture = Self.shouldCaptureLayoutAtDisplayBegin(callbackDelay: callbackDelay)
+        let summary = windowLayoutMemoryService.captureBeforeDisplayChange(
+            allowLiveCapture: allowsLiveCapture
+        )
         PerformanceMonitor.shared.recordDiagnosticSnapshot(
             "window_layout_memory_display_change_capture",
             minIntervalSeconds: 0.25
         ) {
-            "reason=\(summary.reason) id=\(summary.snapshotID ?? 0) recovery_pending=\(summary.recoveryPending) windows=\(summary.capturedWindowCount) replaced=\(summary.replacedExistingSnapshot)"
+            "reason=\(summary.reason) id=\(summary.snapshotID ?? 0) recovery_pending=\(summary.recoveryPending) windows=\(summary.capturedWindowCount) replaced=\(summary.replacedExistingSnapshot) callback_delay_ms=\(Self.fmt2(callbackDelay * 1000)) live_capture=\(allowsLiveCapture ? 1 : 0)"
         }
     }
 
@@ -5104,6 +5116,8 @@ final class EventLoop {
                 } else if isFinalPass {
                     if WindowLayoutMemoryService.shouldDiscardSnapshotAfterFinalAttempt(reason: summary.reason) {
                         self.windowLayoutMemoryService.clear()
+                    } else if summary.reason == "partial" || summary.reason == "attempted" {
+                        self.windowLayoutMemoryService.finishRestoreSequence()
                     }
                     self.isWindowLayoutMemoryRestoreActive = false
                     self.windowLayoutMemoryRestoreWorkItems.removeAll()
