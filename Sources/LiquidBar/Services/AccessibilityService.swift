@@ -504,6 +504,7 @@ final class AccessibilityService {
 
     static func adjustWindowsForTaskbar(panels: [PanelInfo]) {
         guard !MouseTracker.isUserDragActive else { return }
+        guard !DisplayReconfigurationGate.shared.isSuppressed() else { return }
         guard !panels.isEmpty else { return }
 
         guard let windowList = CGWindowListCopyWindowInfo(
@@ -540,6 +541,7 @@ final class AccessibilityService {
         )
 
         for candidate in candidates {
+            guard !DisplayReconfigurationGate.shared.isSuppressed() else { return }
             guard isMutableWindowSurfaceCandidate(candidate, among: candidates) else { continue }
 
             let pid = candidate.pid
@@ -594,6 +596,7 @@ final class AccessibilityService {
                 targetBounds: wr,
                 targetTitle: candidate.title
             ) {
+                guard !DisplayReconfigurationGate.shared.isSuppressed() else { return }
                 // Apply size first, then position to keep the final rect deterministic.
                 if needsResize {
                     setAXSize(axWin, size: CGSize(width: newW, height: newH))
@@ -618,6 +621,7 @@ final class AccessibilityService {
                 if abs(axPos.x - wr.origin.x) < 5,
                    abs(axPos.y - wr.origin.y) < 5,
                    isPlausibleAXSurfaceMatch(targetBounds: wr, axBounds: axRect) {
+                    guard !DisplayReconfigurationGate.shared.isSuppressed() else { return }
                     if needsResize {
                         setAXSize(axWin, size: CGSize(width: newW, height: newH))
                     }

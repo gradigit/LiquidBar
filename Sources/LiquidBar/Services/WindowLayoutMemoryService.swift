@@ -62,13 +62,50 @@ final class WindowLayoutMemoryService {
         let boundsByUUID: [String: CGRect]
     }
 
+    struct RestoreTracker: Equatable {
+        let baselineWindows: [AccessibilityService.RestorableWindowSnapshot]
+        private(set) var pendingWindows: [AccessibilityService.RestorableWindowSnapshot]
+        private(set) var recoveryPending: Bool
+
+        init(
+            baselineWindows: [AccessibilityService.RestorableWindowSnapshot],
+            recoveryPending: Bool
+        ) {
+            self.baselineWindows = baselineWindows
+            pendingWindows = baselineWindows
+            self.recoveryPending = recoveryPending
+        }
+
+        mutating func beginRecovery() {
+            pendingWindows = baselineWindows
+            recoveryPending = true
+        }
+
+        mutating func complete(
+            _ snapshots: [AccessibilityService.RestorableWindowSnapshot]
+        ) {
+            pendingWindows = WindowLayoutMemoryService.remainingSnapshots(
+                pendingWindows,
+                afterCompleting: snapshots
+            )
+            if pendingWindows.isEmpty {
+                finishRecovery()
+            }
+        }
+
+        mutating func finishRecovery() {
+            pendingWindows = baselineWindows
+            recoveryPending = false
+        }
+    }
+
     private struct SnapshotBatch {
         let id: UInt64
         let topology: DisplayTopology
-        let totalWindowCount: Int
-        var pendingWindows: [AccessibilityService.RestorableWindowSnapshot]
+        var tracker: RestoreTracker
         let capturedAt: CFAbsoluteTime
-        var recoveryPending: Bool
+
+        var totalWindowCount: Int { tracker.baselineWindows.count }
     }
 
     private enum CaptureMode {
@@ -94,15 +131,26 @@ final class WindowLayoutMemoryService {
     }
 
     @discardableResult
-    func captureBeforeDisplayChange() -> CaptureSummary {
-        let summary = captureCurrentLayout(mode: .displayChange)
+    func captureBeforeDisplayChange(allowLiveCapture: Bool = true) -> CaptureSummary {
+        let summary: CaptureSummary
+        if allowLiveCapture {
+            summary = captureCurrentLayout(mode: .displayChange)
+        } else {
+            summary = CaptureSummary(
+                reason: snapshotBatch == nil ? "delayed_without_snapshot" : "delayed_kept_existing",
+                snapshotID: snapshotBatch?.id,
+                capturedWindowCount: 0,
+                replacedExistingSnapshot: false,
+                recoveryPending: snapshotBatch?.tracker.recoveryPending ?? false
+            )
+        }
         noteDisplayChangeStarted()
         return CaptureSummary(
             reason: summary.reason,
             snapshotID: summary.snapshotID,
             capturedWindowCount: summary.capturedWindowCount,
             replacedExistingSnapshot: summary.replacedExistingSnapshot,
-            recoveryPending: snapshotBatch?.recoveryPending ?? summary.recoveryPending
+            recoveryPending: snapshotBatch?.tracker.recoveryPending ?? summary.recoveryPending
         )
     }
 
@@ -114,16 +162,25 @@ final class WindowLayoutMemoryService {
     func noteDisplayChangeStarted() {
         lastRestoreTopology = nil
         lastRestoreTopologyObservedAt = 0
-        snapshotBatch?.recoveryPending = true
+        guard var batch = snapshotBatch else { return }
+        batch.tracker.beginRecovery()
+        snapshotBatch = batch
+    }
+
+    @discardableResult
+    func finishRestoreSequence() -> Bool {
+        guard var batch = snapshotBatch else { return false }
+        batch.tracker.finishRecovery()
+        snapshotBatch = batch
+        return true
     }
 
     private func captureCurrentLayout(mode: CaptureMode) -> CaptureSummary {
         let now = CFAbsoluteTimeGetCurrent()
-        if case .stableRefresh = mode,
-           let batch = snapshotBatch,
-           batch.recoveryPending {
-            // Keep the pre-change baseline intact and avoid another WindowServer
-            // enumeration while a disconnected topology is waiting to return.
+        if let batch = snapshotBatch,
+           batch.tracker.recoveryPending {
+            // Keep the pre-change baseline intact and avoid repeated WindowServer
+            // enumeration for the per-display begin callbacks in one transition.
             return CaptureSummary(
                 reason: "recovery_pending",
                 snapshotID: batch.id,
@@ -142,7 +199,7 @@ final class WindowLayoutMemoryService {
                 snapshotID: snapshotBatch?.id,
                 capturedWindowCount: 0,
                 replacedExistingSnapshot: false,
-                recoveryPending: snapshotBatch?.recoveryPending ?? false
+                recoveryPending: snapshotBatch?.tracker.recoveryPending ?? false
             )
         }
 
@@ -156,7 +213,7 @@ final class WindowLayoutMemoryService {
                 snapshotID: snapshotBatch?.id,
                 capturedWindowCount: 0,
                 replacedExistingSnapshot: false,
-                recoveryPending: snapshotBatch?.recoveryPending ?? false
+                recoveryPending: snapshotBatch?.tracker.recoveryPending ?? false
             )
         }
 
@@ -164,19 +221,19 @@ final class WindowLayoutMemoryService {
         guard Self.shouldReplaceSnapshot(
             existingTopology: snapshotBatch?.topology,
             existingCapturedAt: snapshotBatch?.capturedAt,
-            existingRecoveryPending: snapshotBatch?.recoveryPending ?? false,
+            existingRecoveryPending: snapshotBatch?.tracker.recoveryPending ?? false,
             newTopology: context.topology,
             now: now,
             maxAge: crossProcessFallbackMaxAge,
             allowsSameDisplaySetReplacement: true
         ) else {
-            Log.event.debug("Window layout memory kept existing snapshot id=\(self.snapshotBatch?.id ?? 0) recovery_pending=\(self.snapshotBatch?.recoveryPending ?? false) new_windows=\(windows.count) displays=\(context.topology.displayCount)")
+            Log.event.debug("Window layout memory kept existing snapshot id=\(self.snapshotBatch?.id ?? 0) recovery_pending=\(self.snapshotBatch?.tracker.recoveryPending ?? false) new_windows=\(windows.count) displays=\(context.topology.displayCount)")
             return CaptureSummary(
                 reason: "kept_existing",
                 snapshotID: snapshotBatch?.id,
                 capturedWindowCount: windows.count,
                 replacedExistingSnapshot: false,
-                recoveryPending: snapshotBatch?.recoveryPending ?? false
+                recoveryPending: snapshotBatch?.tracker.recoveryPending ?? false
             )
         }
 
@@ -186,10 +243,11 @@ final class WindowLayoutMemoryService {
         snapshotBatch = SnapshotBatch(
             id: snapshotID,
             topology: context.topology,
-            totalWindowCount: windows.count,
-            pendingWindows: windows,
-            capturedAt: now,
-            recoveryPending: recoveryPending
+            tracker: RestoreTracker(
+                baselineWindows: windows,
+                recoveryPending: recoveryPending
+            ),
+            capturedAt: now
         )
         Log.event.info("Window layout memory captured id=\(snapshotID) mode=\(mode.diagnosticName) recovery_pending=\(recoveryPending) windows=\(windows.count) displays=\(context.topology.displayCount)")
         PerformanceMonitor.shared.recordDiagnosticSnapshot(
@@ -251,7 +309,7 @@ final class WindowLayoutMemoryService {
                     capturedWindowCount: batch.totalWindowCount,
                     completedWindowCount: 0,
                     restoredWindowCount: 0,
-                    remainingWindowCount: batch.pendingWindows.count,
+                    remainingWindowCount: batch.tracker.pendingWindows.count,
                     outcomeCounts: [:]
                 )
             }
@@ -273,7 +331,7 @@ final class WindowLayoutMemoryService {
                 capturedWindowCount: batch.totalWindowCount,
                 completedWindowCount: 0,
                 restoredWindowCount: 0,
-                remainingWindowCount: batch.pendingWindows.count,
+                remainingWindowCount: batch.tracker.pendingWindows.count,
                 outcomeCounts: [:]
             )
         }
@@ -287,7 +345,7 @@ final class WindowLayoutMemoryService {
                 capturedWindowCount: batch.totalWindowCount,
                 completedWindowCount: 0,
                 restoredWindowCount: 0,
-                remainingWindowCount: batch.pendingWindows.count,
+                remainingWindowCount: batch.tracker.pendingWindows.count,
                 outcomeCounts: [:]
             )
         }
@@ -299,28 +357,19 @@ final class WindowLayoutMemoryService {
         )
         PerformanceMonitor.shared.measureSegment("window_layout_memory_restore", thresholdMs: 120.0) {
             result = AccessibilityService.restoreWindowFrames(
-                batch.pendingWindows,
+                batch.tracker.pendingWindows,
                 activeDisplayBoundsByUUID: context.boundsByUUID,
                 allowCrossProcessFallback: allowsCrossProcessFallback
             )
         }
 
-        let remaining = Self.remainingSnapshots(
-            batch.pendingWindows,
-            afterCompleting: result.completedSnapshots
-        )
-
-        if remaining.isEmpty {
-            snapshotBatch = nil
-        } else if result.completedWindowCount > 0 {
-            snapshotBatch = SnapshotBatch(
-                id: batch.id,
-                topology: batch.topology,
-                totalWindowCount: batch.totalWindowCount,
-                pendingWindows: remaining,
-                capturedAt: batch.capturedAt,
-                recoveryPending: true
-            )
+        var updatedBatch = batch
+        updatedBatch.tracker.complete(result.completedSnapshots)
+        let remaining = updatedBatch.tracker.recoveryPending
+            ? updatedBatch.tracker.pendingWindows
+            : []
+        if result.completedWindowCount > 0 || remaining.isEmpty {
+            snapshotBatch = updatedBatch
         }
 
         let outcomeSummary = Self.restoreOutcomeSummary(result.outcomeCounts)

@@ -1,11 +1,37 @@
 import CoreGraphics
 import Foundation
+import QuartzCore
+import Synchronization
+
+final class DisplayReconfigurationGate: Sendable {
+    static let shared = DisplayReconfigurationGate()
+    static let defaultSuppressionDuration: CFTimeInterval = 30
+
+    private let suppressUntil = Mutex<CFTimeInterval>(0)
+
+    func noteDisplayChange(
+        now: CFTimeInterval = CACurrentMediaTime(),
+        duration: CFTimeInterval = defaultSuppressionDuration
+    ) {
+        suppressUntil.withLock { deadline in
+            deadline = max(deadline, now + max(0, duration))
+        }
+    }
+
+    func isSuppressed(now: CFTimeInterval = CACurrentMediaTime()) -> Bool {
+        suppressUntil.withLock { now < $0 }
+    }
+}
 
 private let liquidBarDisplayReconfigurationCallback: CGDisplayReconfigurationCallBack = { displayId, flags, userInfo in
     guard let userInfo else { return }
     let observer = Unmanaged<DisplayReconfigurationObserver>.fromOpaque(userInfo).takeUnretainedValue()
+    let observedAt = CFAbsoluteTimeGetCurrent()
+    if flags.contains(.beginConfigurationFlag) {
+        DisplayReconfigurationGate.shared.noteDisplayChange()
+    }
     Task { @MainActor [weak observer] in
-        observer?.handle(displayId: displayId, flags: flags)
+        observer?.handle(displayId: displayId, flags: flags, observedAt: observedAt)
     }
 }
 
@@ -14,6 +40,7 @@ final class DisplayReconfigurationObserver {
     struct Event: Equatable {
         let displayId: CGDirectDisplayID
         let flags: CGDisplayChangeSummaryFlags
+        let observedAt: CFAbsoluteTime
 
         var isBeginConfiguration: Bool {
             flags.contains(.beginConfigurationFlag)
@@ -49,9 +76,13 @@ final class DisplayReconfigurationObserver {
         isStarted = false
     }
 
-    fileprivate func handle(displayId: CGDirectDisplayID, flags: CGDisplayChangeSummaryFlags) {
+    fileprivate func handle(
+        displayId: CGDirectDisplayID,
+        flags: CGDisplayChangeSummaryFlags,
+        observedAt: CFAbsoluteTime
+    ) {
         guard isStarted else { return }
-        onEvent(Event(displayId: displayId, flags: flags))
+        onEvent(Event(displayId: displayId, flags: flags, observedAt: observedAt))
     }
 
 }
