@@ -150,6 +150,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private var centerItemsCheckbox: NSButton!
     private var multiMonitorPopup: NSPopUpButton!
     private var windowDisplayPopup: NSPopUpButton!
+    private var showBarInFullscreenCheckbox: NSButton!
     private var scrollWheelPopup: NSPopUpButton!
     private var launcherEnabledCheckbox: NSButton!
     private var launcherActionPopup: NSPopUpButton!
@@ -482,7 +483,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     // MARK: - Tab Builders
 
     private func buildGeneralTab() -> NSView {
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: 540, height: 1200))
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 540, height: 1232))
         var y: CGFloat = view.bounds.height - 30
         let labelW: CGFloat = 160
         let controlX: CGFloat = 180
@@ -583,6 +584,17 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         windowDisplayPopup.target = self
         windowDisplayPopup.action = #selector(controlChanged(_:))
         view.addSubview(windowDisplayPopup)
+
+        y -= 32
+
+        showBarInFullscreenCheckbox = makeCheckbox(
+            L10n.tr("Show bar in full screen"),
+            at: NSPoint(x: 15, y: y)
+        )
+        showBarInFullscreenCheckbox.toolTip = L10n.tr("Applies to app and video full-screen modes.")
+        showBarInFullscreenCheckbox.target = self
+        showBarInFullscreenCheckbox.action = #selector(controlChanged(_:))
+        view.addSubview(showBarInFullscreenCheckbox)
 
         y -= 36
 
@@ -1594,6 +1606,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         case .perDisplay: windowDisplayPopup.selectItem(at: 0)
         case .allWindows: windowDisplayPopup.selectItem(at: 1)
         }
+        showBarInFullscreenCheckbox.state = config.showBarInFullscreen ? .on : .off
 
         sidebarModeCheckbox.state = config.sidebarModeEnabled ? .on : .off
         switch config.sidebarStateDefault {
@@ -1905,6 +1918,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             config.centerItems = defaults.centerItems
             config.multiMonitorMode = defaults.multiMonitorMode
             config.windowDisplayMode = defaults.windowDisplayMode
+            config.showBarInFullscreen = defaults.showBarInFullscreen
             config.sidebarModeEnabled = defaults.sidebarModeEnabled
             config.sidebarStateDefault = defaults.sidebarStateDefault
             config.sidebarExpandTrigger = defaults.sidebarExpandTrigger
@@ -2387,6 +2401,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
         config.hideDock = hideDockCheckbox.state == .on
         config.showMenuBarIcon = showMenuBarIconCheckbox.state == .on
+        config.showBarInFullscreen = showBarInFullscreenCheckbox.state == .on
         switch appLanguagePopup.indexOfSelectedItem {
         case 0: config.appLanguage = .system
         case 1: config.appLanguage = .english

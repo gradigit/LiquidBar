@@ -108,7 +108,7 @@ struct AIUsageIndicatorProviderTests {
         {
           "session_id": "private-session",
           "transcript_path": "/private/transcript.jsonl",
-          "rate_limits": {"seven_day":{"used_percentage":41.2,"resets_at":1785500000}}
+          "rate_limits": {"seven_day":{"used_percentage":41.2,"resets_at":4102444800}}
         }
         """#.utf8)
 

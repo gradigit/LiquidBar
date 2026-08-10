@@ -21,6 +21,15 @@ struct PanelManagerSpaceVisibilityTests {
         )
     }
 
+    @Test func fullscreenVisibilityPolicyBypassesSpaceSuppression() {
+        #expect(
+            PanelManager.shouldSuppressTaskbar(
+                currentSpace: .init(key: "456", type: 4),
+                showInFullscreen: true
+            ) == false
+        )
+    }
+
     @Test func taskbarSpaceTransitionTracksSuppressedAndRestoredDisplays() {
         let display1: CGDirectDisplayID = 1
         let display2: CGDirectDisplayID = 2
@@ -34,6 +43,22 @@ struct PanelManagerSpaceVisibilityTests {
 
         #expect(transition.suppressed == [display1])
         #expect(transition.restored == [display2])
+    }
+
+    @Test func fullscreenVisibilityPolicyRestoresEverySuppressedDisplay() {
+        let display1: CGDirectDisplayID = 1
+        let display2: CGDirectDisplayID = 2
+        let transition = PanelManager.taskbarSpaceTransition(
+            currentSpaceInfoByDisplay: [
+                display1: .init(key: "111", type: 4),
+                display2: .init(key: "222", type: 4)
+            ],
+            previousSuppressed: [display1, display2],
+            showInFullscreen: true
+        )
+
+        #expect(transition.suppressed.isEmpty)
+        #expect(transition.restored == [display1, display2])
     }
 
     @Test func fullscreenWindowCoverSuppressesOnlyCoveredDisplay() {

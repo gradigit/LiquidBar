@@ -20,6 +20,7 @@
 "Appearance:" = "표시 방식:";
 "Animation Profile:" = "애니메이션 프로필:";
 "App Rules" = "앱 규칙";
+"Applies to app and video full-screen modes." = "앱 및 비디오 전체 화면 모드에 모두 적용됩니다.";
 "Apply" = "적용";
 "Apps" = "앱";
 "Auto Apply" = "자동 적용";
@@ -240,6 +241,7 @@
 "Settings" = "설정";
 "Show Hidden Apps" = "숨겨진 앱 표시";
 "Show Minimized Windows" = "최소화된 윈도우 표시";
+"Show bar in full screen" = "전체 화면에서 막대 표시";
 "Show group count badge" = "그룹 개수 배지 표시";
 "Show hidden apps (dimmed)" = "숨겨진 앱 표시(흐리게)";
 "Show in Finder" = "Finder에서 보기";

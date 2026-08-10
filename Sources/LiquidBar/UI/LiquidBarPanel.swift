@@ -24,6 +24,7 @@ final class LiquidBarPanel: NSPanel {
     private(set) var barStyle: BarStyle = .flush
     private(set) var theme: Theme = .system
     private(set) var glassStyle: GlassStyle = .publicRegular
+    private(set) var showInFullscreen = false
 
     private var backgroundView: NSView?
     /// Temporary bootstrap surface to avoid opaque/dark flashes before glass is warmed up.
@@ -57,7 +58,8 @@ final class LiquidBarPanel: NSPanel {
         position: Position,
         barStyle: BarStyle,
         theme: Theme,
-        glassStyle: GlassStyle
+        glassStyle: GlassStyle,
+        showInFullscreen: Bool = false
     ) {
         let geometry = Self.computeGeometry(screen: screen, barHeight: barHeight, position: position, barStyle: barStyle)
         let frame = geometry.frame
@@ -82,12 +84,13 @@ final class LiquidBarPanel: NSPanel {
         self.barStyle = barStyle
         self.theme = theme
         self.glassStyle = glassStyle
+        self.showInFullscreen = showInFullscreen
         self.barView = NativeBarView(frame: NSRect(origin: .zero, size: frame.size))
         self.barView.displayId = displayId
         self.barView.orientation = position
         self.barView.configureToolTipAppearance(theme: theme, glassStyle: glassStyle)
 
-        configurePanel()
+        configurePanel(showInFullscreen: showInFullscreen)
         applyCornerRadius()
 
         // Configure barView without glass — glass is deferred to showPanelsAfterDelay()
@@ -165,7 +168,14 @@ final class LiquidBarPanel: NSPanel {
         return [.titled, .fullSizeContentView, .nonactivatingPanel]
     }
 
-    private static func panelWindowLevel(for position: Position) -> NSWindow.Level {
+    nonisolated static func panelWindowLevel(
+        for position: Position,
+        showInFullscreen: Bool = false
+    ) -> NSWindow.Level {
+        if showInFullscreen {
+            return .screenSaver
+        }
+
         // Keep taskbar above app windows by default.
         let defaultLevel = Int(CGWindowLevelForKey(.statusWindow)) - 1
         // Right sidebar can intersect Notification Center banners; lower it to dock level
@@ -176,20 +186,29 @@ final class LiquidBarPanel: NSPanel {
         return NSWindow.Level(rawValue: defaultLevel)
     }
 
-    nonisolated static func taskbarCollectionBehavior() -> NSWindow.CollectionBehavior {
-        [.canJoinAllSpaces, .stationary, .ignoresCycle]
+    nonisolated static func taskbarCollectionBehavior(
+        showInFullscreen: Bool = false
+    ) -> NSWindow.CollectionBehavior {
+        var behavior: NSWindow.CollectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
+        if showInFullscreen {
+            behavior.insert(.canJoinAllApplications)
+            behavior.insert(.fullScreenAuxiliary)
+        }
+        return behavior
     }
 
-    nonisolated static func cornerFillCollectionBehavior() -> NSWindow.CollectionBehavior {
-        taskbarCollectionBehavior()
+    nonisolated static func cornerFillCollectionBehavior(
+        showInFullscreen: Bool = false
+    ) -> NSWindow.CollectionBehavior {
+        taskbarCollectionBehavior(showInFullscreen: showInFullscreen)
     }
 
-    private func configurePanel() {
+    private func configurePanel(showInFullscreen: Bool) {
         isFloatingPanel = true
         becomesKeyOnlyIfNeeded = true
         hidesOnDeactivate = false
-        level = Self.panelWindowLevel(for: position)
-        collectionBehavior = Self.taskbarCollectionBehavior()
+        level = Self.panelWindowLevel(for: position, showInFullscreen: showInFullscreen)
+        collectionBehavior = Self.taskbarCollectionBehavior(showInFullscreen: showInFullscreen)
         isMovable = false
         isOpaque = false
         // Near-transparent white, not .clear — CABackdropLayer (used by NSGlassEffectView)
@@ -573,7 +592,7 @@ final class LiquidBarPanel: NSPanel {
         contentInsetRight = geometry.contentInsetRight
         contentInsetTop = geometry.contentInsetTop
         contentInsetBottom = geometry.contentInsetBottom
-        level = Self.panelWindowLevel(for: position)
+        level = Self.panelWindowLevel(for: position, showInFullscreen: showInFullscreen)
         let frame = geometry.frame
         setFrame(frame, display: true)
         barView?.orientation = position

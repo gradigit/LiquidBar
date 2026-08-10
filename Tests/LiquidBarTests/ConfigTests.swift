@@ -38,6 +38,7 @@ struct ConfigTests {
         #expect(config.performanceLogIntervalMs == 1000)
         #expect(config.multiMonitorMode == .allDisplays)
         #expect(config.windowDisplayMode == .perDisplay)
+        #expect(config.showBarInFullscreen == false)
         #expect(config.blacklistedApps.isEmpty)
         #expect(config.pinnedApps.isEmpty)
         #expect(config.pinnedAppsScope == .global)
@@ -119,6 +120,7 @@ struct ConfigTests {
             showHiddenApps: false,
             multiMonitorMode: .mainOnly,
             windowDisplayMode: .allWindows,
+            showBarInFullscreen: true,
             blacklistedApps: ["com.test.blocked"],
             pinnedApps: ["com.test.pinned"],
             pinnedAppsScope: .global,
@@ -176,6 +178,7 @@ struct ConfigTests {
         #expect(json.contains("tabbed_taskbar_enabled"))
         #expect(json.contains("multi_monitor_mode"))
         #expect(json.contains("window_display_mode"))
+        #expect(json.contains("show_bar_in_fullscreen"))
         #expect(json.contains("blacklisted_apps"))
         #expect(json.contains("pinned_apps"))
         #expect(json.contains("pinned_apps_scope"))
@@ -280,6 +283,7 @@ struct ConfigTests {
         #expect(config.switcherLayoutStyle == .heroCarousel)
         #expect(config.switcherWindowScope == .allDisplays)
         #expect(config.providerRuntimeEnabled == true)
+        #expect(config.showBarInFullscreen == false)
         #expect(config.showMenuBarIcon == true)
         #expect(config.appLanguage == .system)
     }
@@ -357,6 +361,10 @@ struct ConfigTests {
         var changedMultiMonitor = base
         changedMultiMonitor.multiMonitorMode = .mainOnly
         #expect(changedMultiMonitor.requiresPanelRebuild(comparedTo: base) == true)
+
+        var changedFullscreenPolicy = base
+        changedFullscreenPolicy.showBarInFullscreen = true
+        #expect(changedFullscreenPolicy.requiresPanelRebuild(comparedTo: base) == true)
     }
 
     @Test func testRequiresPanelRebuildTracksEffectiveHeightNotRawIconSize() {
