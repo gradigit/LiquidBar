@@ -4909,7 +4909,10 @@ final class EventLoop {
 
         let previousSuppressedDisplays = Set(
             cachedCurrentSpaceInfoByDisplay.compactMap { displayId, info in
-                PanelManager.shouldSuppressTaskbar(currentSpace: info) ? displayId : nil
+                PanelManager.shouldSuppressTaskbar(
+                    currentSpace: info,
+                    showInFullscreen: config.showBarInFullscreen
+                ) ? displayId : nil
             }
         )
 
@@ -4934,7 +4937,10 @@ final class EventLoop {
 
             let currentSuppressedDisplays = Set(
                 self.cachedCurrentSpaceInfoByDisplay.compactMap { displayId, info in
-                    PanelManager.shouldSuppressTaskbar(currentSpace: info) ? displayId : nil
+                    PanelManager.shouldSuppressTaskbar(
+                        currentSpace: info,
+                        showInFullscreen: self.config.showBarInFullscreen
+                    ) ? displayId : nil
                 }
             )
 

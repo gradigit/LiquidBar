@@ -85,11 +85,12 @@ final class PanelManager {
             position: config.taskbarPosition,
             barStyle: config.barStyle,
             theme: config.theme,
-            glassStyle: config.glassStyle
+            glassStyle: config.glassStyle,
+            showInFullscreen: config.showBarInFullscreen
         )
 
         panels[displayId] = panel
-        if suppressedDisplayIds.contains(displayId) {
+        if !config.showBarInFullscreen, suppressedDisplayIds.contains(displayId) {
             panel.setSpaceSuppressed(true)
         }
 
@@ -379,18 +380,26 @@ final class PanelManager {
         }
     }
 
-    nonisolated static func shouldSuppressTaskbar(currentSpace: SpacesService.CurrentSpaceInfo?) -> Bool {
+    nonisolated static func shouldSuppressTaskbar(
+        currentSpace: SpacesService.CurrentSpaceInfo?,
+        showInFullscreen: Bool = false
+    ) -> Bool {
+        guard !showInFullscreen else { return false }
         guard let currentSpace else { return false }
         return currentSpace.type != SpacesService.CurrentSpaceInfo.desktopType
     }
 
     nonisolated static func taskbarSpaceTransition(
         currentSpaceInfoByDisplay: [CGDirectDisplayID: SpacesService.CurrentSpaceInfo],
-        previousSuppressed: Set<CGDirectDisplayID>
+        previousSuppressed: Set<CGDirectDisplayID>,
+        showInFullscreen: Bool = false
     ) -> (suppressed: Set<CGDirectDisplayID>, restored: Set<CGDirectDisplayID>) {
         let suppressed = Set(
             currentSpaceInfoByDisplay.compactMap { displayId, info in
-                shouldSuppressTaskbar(currentSpace: info) ? displayId : nil
+                shouldSuppressTaskbar(
+                    currentSpace: info,
+                    showInFullscreen: showInFullscreen
+                ) ? displayId : nil
             }
         )
         return (suppressed, previousSuppressed.subtracting(suppressed))
@@ -891,7 +900,8 @@ final class PanelManager {
         let previousSuppressed = spaceSuppressedDisplayIds
         let transition = Self.taskbarSpaceTransition(
             currentSpaceInfoByDisplay: currentSpaceInfoByDisplay,
-            previousSuppressed: spaceSuppressedDisplayIds
+            previousSuppressed: spaceSuppressedDisplayIds,
+            showInFullscreen: config.showBarInFullscreen
         )
         spaceSuppressedDisplayIds = transition.suppressed
         applyTaskbarSuppression(config: config, renderer: renderer)
@@ -914,6 +924,20 @@ final class PanelManager {
         config: Config,
         renderer: NativeBarRenderer
     ) {
+        if config.showBarInFullscreen {
+            guard !fullscreenSuppressedDisplayIds.isEmpty else { return }
+            let previousSuppressed = fullscreenSuppressedDisplayIds
+            fullscreenSuppressedDisplayIds.removeAll(keepingCapacity: true)
+            applyTaskbarSuppression(config: config, renderer: renderer)
+            PerformanceMonitor.shared.recordDiagnosticSnapshot(
+                "panel_visibility_transition",
+                minIntervalSeconds: 0
+            ) {
+                "source=fullscreen_policy previous=\(Self.diagnosticDisplayIds(previousSuppressed)) current=[] show_in_fullscreen=1 \(self.visibilityDiagnosticSummary())"
+            }
+            return
+        }
+
         let displayBoundsById = Self.activeDisplayBoundsById()
         let trackedCoveredDisplays = Self.fullscreenCoveredDisplayIds(
             windows: windows,

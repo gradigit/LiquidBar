@@ -298,6 +298,8 @@ struct Config: Codable, Sendable, Equatable {
     var adjustWindowsForTaskbar: Bool
     var multiMonitorMode: MultiMonitorMode
     var windowDisplayMode: WindowDisplayMode
+    /// Keep LiquidBar visible in macOS full-screen Spaces, including full-screen video.
+    var showBarInFullscreen: Bool
     var blacklistedApps: [String]
     var pinnedApps: [String]
     var pinnedAppsScope: PinnedAppsScope
@@ -426,6 +428,7 @@ struct Config: Codable, Sendable, Equatable {
         adjustWindowsForTaskbar: Bool = false,
         multiMonitorMode: MultiMonitorMode = .allDisplays,
         windowDisplayMode: WindowDisplayMode = .perDisplay,
+        showBarInFullscreen: Bool = false,
         blacklistedApps: [String] = [],
         pinnedApps: [String] = [],
         pinnedAppsScope: PinnedAppsScope = .global,
@@ -520,6 +523,7 @@ struct Config: Codable, Sendable, Equatable {
         self.adjustWindowsForTaskbar = adjustWindowsForTaskbar
         self.multiMonitorMode = multiMonitorMode
         self.windowDisplayMode = windowDisplayMode
+        self.showBarInFullscreen = showBarInFullscreen
         self.blacklistedApps = blacklistedApps
         self.pinnedApps = pinnedApps
         self.pinnedAppsScope = pinnedAppsScope
@@ -619,6 +623,7 @@ struct Config: Codable, Sendable, Equatable {
         adjustWindowsForTaskbar = try c.decodeIfPresent(Bool.self, forKey: .adjustWindowsForTaskbar) ?? false
         multiMonitorMode = try c.decode(MultiMonitorMode.self, forKey: .multiMonitorMode)
         windowDisplayMode = try c.decode(WindowDisplayMode.self, forKey: .windowDisplayMode)
+        showBarInFullscreen = try c.decodeIfPresent(Bool.self, forKey: .showBarInFullscreen) ?? false
         blacklistedApps = try c.decode([String].self, forKey: .blacklistedApps)
         pinnedApps = try c.decode([String].self, forKey: .pinnedApps)
         pinnedAppsScope = try c.decodeIfPresent(PinnedAppsScope.self, forKey: .pinnedAppsScope) ?? .global
@@ -845,6 +850,7 @@ struct Config: Codable, Sendable, Equatable {
         theme != previous.theme ||
         glassStyle != previous.glassStyle ||
         multiMonitorMode != previous.multiMonitorMode ||
+        showBarInFullscreen != previous.showBarInFullscreen ||
         sidebarModeEnabled != previous.sidebarModeEnabled ||
         sidebarStateDefault != previous.sidebarStateDefault
     }

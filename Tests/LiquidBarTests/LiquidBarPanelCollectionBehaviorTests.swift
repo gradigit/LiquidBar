@@ -11,8 +11,70 @@ struct LiquidBarPanelCollectionBehaviorTests {
         #expect(taskbar.contains(.canJoinAllSpaces))
         #expect(taskbar.contains(.stationary))
         #expect(taskbar.contains(.ignoresCycle))
+        #expect(!taskbar.contains(.canJoinAllApplications))
         #expect(!taskbar.contains(.fullScreenAuxiliary))
         #expect(cornerFill == taskbar)
+    }
+
+    @Test func taskbarCanOptIntoFullscreenAuxiliarySpaces() {
+        let taskbar = LiquidBarPanel.taskbarCollectionBehavior(showInFullscreen: true)
+        let cornerFill = LiquidBarPanel.cornerFillCollectionBehavior(showInFullscreen: true)
+
+        #expect(taskbar.contains(.canJoinAllSpaces))
+        #expect(taskbar.contains(.stationary))
+        #expect(taskbar.contains(.ignoresCycle))
+        #expect(taskbar.contains(.canJoinAllApplications))
+        #expect(taskbar.contains(.fullScreenAuxiliary))
+        #expect(cornerFill == taskbar)
+    }
+
+    @Test func fullscreenVisibleBarsUseScreenSaverLevelAtEveryPosition() {
+        for position in [Position.top, .bottom, .left, .right] {
+            #expect(
+                LiquidBarPanel.panelWindowLevel(for: position, showInFullscreen: true) == .screenSaver
+            )
+        }
+    }
+
+    @Test func defaultBarsKeepExistingPositionSpecificLevels() {
+        let defaultLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)) - 1)
+        let rightLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.dockWindow)))
+
+        #expect(LiquidBarPanel.panelWindowLevel(for: .top) == defaultLevel)
+        #expect(LiquidBarPanel.panelWindowLevel(for: .bottom) == defaultLevel)
+        #expect(LiquidBarPanel.panelWindowLevel(for: .left) == defaultLevel)
+        #expect(LiquidBarPanel.panelWindowLevel(for: .right) == rightLevel)
+    }
+
+    @MainActor
+    @Test func fullscreenPolicySurvivesPanelPositionUpdates() throws {
+        let screen = try #require(NSScreen.main ?? NSScreen.screens.first)
+        let panel = LiquidBarPanel(
+            screen: screen,
+            displayId: 1,
+            barHeight: 32,
+            position: .bottom,
+            barStyle: .flush,
+            theme: .system,
+            glassStyle: .publicRegular,
+            showInFullscreen: true
+        )
+        defer {
+            panel.cleanup()
+            panel.close()
+        }
+
+        panel.updatePosition(
+            screen: screen,
+            barHeight: 32,
+            position: .right,
+            barStyle: .flush,
+            theme: .system
+        )
+
+        #expect(panel.level == .screenSaver)
+        #expect(panel.collectionBehavior.contains(.canJoinAllApplications))
+        #expect(panel.collectionBehavior.contains(.fullScreenAuxiliary))
     }
 
     @Test func flushBarsUseBorderlessHostForEveryPosition() {

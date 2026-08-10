@@ -159,7 +159,10 @@ deduplication, and retained state.
 Some correctness paths add more system work around that inventory:
 
 - fullscreen suppression performs a raw on-screen WindowServer pass so
-  untracked full-display surfaces can still hide the bar;
+  untracked full-display surfaces can still hide the bar. When
+  `show_bar_in_fullscreen` is enabled, nonactivating panels use cross-app
+  fullscreen collection behavior and screen-saver window level, then bypass
+  both Space and full-display-surface suppression;
 - taskbar window adjustment can perform another WindowServer/AX scan when the
   feature is enabled and its trigger interval is due;
 - switcher prewarm is considered after each inventory, although a content

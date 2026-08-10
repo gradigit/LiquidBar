@@ -90,6 +90,8 @@ multi-monitor behavior, language, previews, permissions, diagnostics, and plugin
   Codex and Claude Code usage-left tiles with compact presentation modes.
 - **Multi-monitor support:** choose all displays, main display only, or
   per-display window behavior.
+- **Optional fullscreen visibility:** keep the bar available in app and video
+  full-screen modes when that workflow is preferred.
 - **Custom items:** pinned apps, files, folders, URLs, spacers, launcher items,
   and user-defined tab groups.
 - **Stable pinned apps:** global pinned apps are the v1 default. Per-Space

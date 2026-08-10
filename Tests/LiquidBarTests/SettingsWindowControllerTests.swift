@@ -7,7 +7,7 @@ struct SettingsWindowControllerTests {
     @MainActor
     @Test func generalTabShowsMenuBarIconToggle() throws {
         let controller = SettingsWindowController(
-            configOverride: Config(showMenuBarIcon: false)
+            configOverride: Config(showBarInFullscreen: true, showMenuBarIcon: false)
         )
         defer { controller.close() }
 
@@ -18,8 +18,11 @@ struct SettingsWindowControllerTests {
 
         let contentView = try #require(window.contentView)
         let checkbox = try findButton(title: L10n.tr("Show menu bar icon"), in: contentView)
+        let fullscreenCheckbox = try findButton(title: L10n.tr("Show bar in full screen"), in: contentView)
 
         #expect(checkbox.state == .off)
+        #expect(fullscreenCheckbox.state == .on)
+        #expect(fullscreenCheckbox.toolTip == L10n.tr("Applies to app and video full-screen modes."))
 
         let labels = recursiveSubviews(of: contentView).compactMap { ($0 as? NSTextField)?.stringValue }
         #expect(labels.contains(L10n.tr("System")))
@@ -33,6 +36,11 @@ struct SettingsWindowControllerTests {
 
         let languagePopup = try findPopup(withItems: localized(["System", "English", "Korean"]), in: contentView)
         #expect(languagePopup.indexOfSelectedItem == 0)
+
+        if let outputPath = ProcessInfo.processInfo.environment["LIQUIDBAR_SETTINGS_GENERAL_VISUAL_QA_PATH"],
+           !outputPath.isEmpty {
+            try writeWindowContentSnapshot(contentView, to: URL(fileURLWithPath: outputPath))
+        }
     }
 
     @MainActor
