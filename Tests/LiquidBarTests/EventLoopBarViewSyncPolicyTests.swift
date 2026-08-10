@@ -218,21 +218,38 @@ struct EventLoopBarViewSyncPolicyTests {
         #expect(delays.count == 3)
     }
 
-    @Test func pendingWindowCloseHidesUntilClosedOrTimedOut() {
+    @Test func pendingWindowCloseSurvivesTransientAbsenceUntilTimedOut() {
         var state = PendingWindowCloseState()
-        state.begin(windowId: 42, now: 10, timeout: 2)
+        state.begin(windowId: 42, timeout: 2, now: 10)
 
         #expect(state.windowIds == [42])
-        #expect(state.reconcile(retainedWindowIds: [42], now: 11) == false)
+        #expect(state.expire(now: 11) == false)
         #expect(state.windowIds == [42])
 
-        let closedReconciliationChanged = state.reconcile(retainedWindowIds: [], now: 11.5)
-        #expect(closedReconciliationChanged)
+        // A first missing observation is not enough to clear the tombstone:
+        // WindowServer can briefly return the same closing surface afterward.
+        #expect(state.expire(now: 11.5) == false)
+        #expect(state.windowIds == [42])
+
+        let timeoutChanged = state.expire(now: 12.01)
+        #expect(timeoutChanged)
         #expect(state.windowIds.isEmpty)
+    }
 
-        state.begin(windowId: 43, now: 20, timeout: 2)
-        let timeoutReconciliationChanged = state.reconcile(retainedWindowIds: [43], now: 22.01)
-        #expect(timeoutReconciliationChanged)
+    @Test func pendingWindowCloseProductionClockDoesNotExpireImmediately() {
+        var state = PendingWindowCloseState()
+        state.begin(windowId: 42, timeout: 2)
+
+        #expect(state.expire() == false)
+        #expect(state.windowIds == [42])
+    }
+
+    @Test func failedWindowCloseCanCancelTombstoneImmediately() {
+        var state = PendingWindowCloseState()
+        state.begin(windowId: 42, timeout: 2, now: 10)
+
+        let cancelled = state.cancel(windowId: 42)
+        #expect(cancelled)
         #expect(state.windowIds.isEmpty)
     }
 

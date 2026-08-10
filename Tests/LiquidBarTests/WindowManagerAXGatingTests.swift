@@ -4,6 +4,15 @@ import Testing
 
 @Suite("WindowManager AX Gating")
 struct WindowManagerAXGatingTests {
+    @Test @MainActor func submittedCloseInvalidationForcesFreshOffscreenInventory() {
+        let manager = WindowManager()
+        manager.setLastOffscreenRefreshForTesting(100)
+
+        manager.invalidateWindow(windowId: 42)
+
+        #expect(manager.lastOffscreenRefreshForTesting == 0)
+    }
+
     @Test func distinctMultiWindowAppsDoNotNeedAXGhostCollapse() {
         let entries = [
             entry(id: 1, pid: 42, title: "Document A", bounds: WindowBounds(x: 0, y: 0, width: 500, height: 400)),
