@@ -21,7 +21,11 @@ struct PendingWindowCloseState: Equatable {
         Set(deadlinesByWindowId.keys)
     }
 
-    mutating func begin(windowId: UInt32, now: CFTimeInterval, timeout: CFTimeInterval) {
+    mutating func begin(
+        windowId: UInt32,
+        timeout: CFTimeInterval,
+        now: CFTimeInterval = CACurrentMediaTime()
+    ) {
         deadlinesByWindowId[windowId] = now + timeout
     }
 
@@ -31,10 +35,10 @@ struct PendingWindowCloseState: Equatable {
     }
 
     @discardableResult
-    mutating func reconcile(retainedWindowIds: Set<UInt32>, now: CFTimeInterval) -> Bool {
+    mutating func expire(now: CFTimeInterval = CACurrentMediaTime()) -> Bool {
         let previous = deadlinesByWindowId
-        deadlinesByWindowId = deadlinesByWindowId.filter { windowId, deadline in
-            retainedWindowIds.contains(windowId) && deadline > now
+        deadlinesByWindowId = deadlinesByWindowId.filter { _, deadline in
+            deadline > now
         }
         return previous != deadlinesByWindowId
     }
@@ -853,13 +857,10 @@ final class EventLoop {
                 return (changed, restoredOrderChanged)
             }
             let liveWindowIds = Set(windowStateStore.getWindows().map { $0.id.raw })
-            // Hidden-window retention can carry a temporarily missing window
-            // forward. Keep optimistic suppression until retained state agrees
-            // the window is gone, otherwise the tile can flash back for one render.
-            let pendingWindowClosesChanged = pendingWindowCloses.reconcile(
-                retainedWindowIds: liveWindowIds,
-                now: now
-            )
+            // WindowServer can report a closing surface as absent and then briefly
+            // return it on a later poll. Keep the close tombstone through the settle
+            // window so that stale surface cannot animate back into the bar.
+            let pendingWindowClosesChanged = pendingWindowCloses.expire()
             recordWindowIdentityDiagnostics(
                 observed: observedWindowsForDiagnostics,
                 state: windowStateStore.getWindows()
@@ -1993,7 +1994,7 @@ final class EventLoop {
 
     private func closeWindowOptimistically(windowId: UInt32) {
         let startedAt = CACurrentMediaTime()
-        pendingWindowCloses.begin(windowId: windowId, now: startedAt, timeout: 2.0)
+        pendingWindowCloses.begin(windowId: windowId, timeout: 2.0, now: startedAt)
         // NativeBarView clears hover before this callback, which already cancels
         // the active preview. Render first so thumbnail teardown and AX work can
         // never delay the visible removal.

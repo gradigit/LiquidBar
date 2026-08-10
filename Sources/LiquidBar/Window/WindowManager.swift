@@ -271,6 +271,10 @@ final class WindowManager {
         for pid in affectedPids {
             axSnapshotCacheByPid.removeValue(forKey: pid)
         }
+        // AX action success confirms submission, not that an app accepted the
+        // close. Force the next optional off-screen pass so a hidden/minimized
+        // window can return promptly if its delegate refused the request.
+        lastOffscreenRefresh = 0
     }
 
     // MARK: - Private
@@ -754,6 +758,14 @@ final class WindowManager {
     }
 
     #if DEBUG
+    var lastOffscreenRefreshForTesting: CFAbsoluteTime {
+        lastOffscreenRefresh
+    }
+
+    func setLastOffscreenRefreshForTesting(_ value: CFAbsoluteTime) {
+        lastOffscreenRefresh = value
+    }
+
     deinit {
         Log.window.debug("WindowManager deinit")
     }
