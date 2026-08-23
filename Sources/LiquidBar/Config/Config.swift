@@ -298,7 +298,7 @@ struct Config: Codable, Sendable, Equatable {
     var adjustWindowsForTaskbar: Bool
     var multiMonitorMode: MultiMonitorMode
     var windowDisplayMode: WindowDisplayMode
-    /// Keep LiquidBar visible in macOS full-screen Spaces, including full-screen video.
+    /// Keep LiquidBar edge-accessible in app full-screen Spaces while suppressing media fullscreen.
     var showBarInFullscreen: Bool
     var blacklistedApps: [String]
     var pinnedApps: [String]

@@ -1,4 +1,6 @@
 import Darwin
+import CoreGraphics
+import Foundation
 import Testing
 @testable import LiquidBar
 
@@ -11,6 +13,63 @@ struct WindowManagerAXGatingTests {
         manager.invalidateWindow(windowId: 42)
 
         #expect(manager.lastOffscreenRefreshForTesting == 0)
+    }
+
+    @Test @MainActor func refusedCloseRevalidatesRetainedFullscreenWindow() {
+        var providerCalls = 0
+        let manager = WindowManager {
+            providerCalls += 1
+            return [
+                [kCGWindowNumber as CFString: NSNumber(value: UInt32(42))],
+            ]
+        }
+
+        #expect(manager.existingWindowIds(in: [42]) == [42])
+        #expect(providerCalls == 1)
+
+        manager.invalidateWindow(windowId: 42)
+
+        // The provider still returning 42 models an app refusing the close.
+        #expect(manager.existingWindowIds(in: [42]) == [42])
+        #expect(providerCalls == 2)
+    }
+
+    @Test @MainActor func fullscreenValidationUsesAllSpaceWindowInventory() {
+        var providerCalls = 0
+        let manager = WindowManager {
+            providerCalls += 1
+            return [
+                [kCGWindowNumber as CFString: NSNumber(value: UInt32(10))],
+                [kCGWindowNumber as CFString: NSNumber(value: UInt32(20))],
+                [kCGWindowNumber as CFString: NSNumber(value: UInt32(30))],
+            ]
+        }
+
+        #expect(manager.existingWindowIds(in: [10, 20, 99]) == [10, 20])
+        #expect(providerCalls == 1)
+
+        // Candidate changes reuse the all-window snapshot instead of adding a
+        // WindowServer query to every fullscreen inventory validation.
+        #expect(manager.existingWindowIds(in: [20, 30]) == [20, 30])
+        #expect(providerCalls == 1)
+    }
+
+    @Test func allSpaceWindowIdsIncludeOffscreenSurfaces() {
+        let windowList: [[CFString: Any]] = [
+            [kCGWindowNumber as CFString: NSNumber(value: UInt32(10))],
+            [
+                kCGWindowNumber as CFString: NSNumber(value: UInt32(20)),
+                kCGWindowIsOnscreen as CFString: NSNumber(value: false),
+            ],
+        ]
+
+        #expect(WindowManager.windowIds(in: windowList) == [10, 20])
+    }
+
+    @Test @MainActor func emptyAllSpaceSnapshotFailsOpen() {
+        let manager = WindowManager { [] }
+
+        #expect(manager.existingWindowIds(in: [10, 20]) == nil)
     }
 
     @Test func distinctMultiWindowAppsDoNotNeedAXGhostCollapse() {

@@ -27,6 +27,119 @@ struct WindowStateStoreTests {
         #expect(store.update(windows: same, config: config) == false)
     }
 
+    @Test @MainActor func geometryChangeThatSeparatesChromeAppRequestsRender() {
+        let store = WindowStateStore()
+        let config = Config(groupByApp: false)
+        let overlappingBounds = WindowBounds(x: 0, y: 30, width: 1280, height: 1378)
+
+        let chromeWindow = WindowInfo(
+            id: WindowId(10),
+            bundleId: BundleId("com.google.Chrome"),
+            appName: "Google Chrome",
+            title: "Axis | Transparency",
+            isHidden: false,
+            isMinimized: false,
+            monitorId: MonitorId(3),
+            bounds: overlappingBounds
+        )
+        let chromeAppWindow = WindowInfo(
+            id: WindowId(20),
+            bundleId: BundleId("com.google.Chrome.app.example"),
+            appName: "v2 axis terminal",
+            title: "v2 axis terminal",
+            isHidden: false,
+            isMinimized: false,
+            monitorId: MonitorId(3),
+            bounds: overlappingBounds
+        )
+
+        #expect(store.update(windows: [chromeWindow, chromeAppWindow], config: config))
+        #expect(UIRenderer.render(from: store, config: config).count == 1)
+
+        let separatedChromeAppWindow = WindowInfo(
+            id: chromeAppWindow.id,
+            bundleId: chromeAppWindow.bundleId,
+            appName: chromeAppWindow.appName,
+            title: chromeAppWindow.title,
+            isHidden: chromeAppWindow.isHidden,
+            isMinimized: chromeAppWindow.isMinimized,
+            monitorId: chromeAppWindow.monitorId,
+            bounds: WindowBounds(x: 1280, y: 30, width: 1280, height: 1378)
+        )
+
+        #expect(store.update(windows: [chromeWindow, separatedChromeAppWindow], config: config))
+        #expect(UIRenderer.render(from: store, config: config).count == 2)
+        #expect(store.getWindows().first { $0.id == chromeAppWindow.id }?.bounds.x == 1280)
+
+        #expect(store.update(windows: [chromeWindow, chromeAppWindow], config: config))
+        #expect(UIRenderer.render(from: store, config: config).count == 1)
+        #expect(store.getWindows().first { $0.id == chromeAppWindow.id }?.bounds.x == 0)
+    }
+
+    @Test @MainActor func subpointGeometryChangeCanCrossLogicalIdentityBoundary() {
+        let store = WindowStateStore()
+        let config = Config(groupByApp: false)
+        let first = makeTestWindow(
+            id: 1,
+            bundle: "com.example.editor",
+            title: "Document",
+            bounds: WindowBounds(x: 0, y: 30, width: 100, height: 600)
+        )
+        let overlappingSecond = makeTestWindow(
+            id: 2,
+            bundle: "com.example.editor",
+            title: "Document",
+            bounds: WindowBounds(x: 7.8, y: 30, width: 100, height: 600)
+        )
+
+        #expect(store.update(windows: [first, overlappingSecond], config: config))
+        #expect(UIRenderer.render(from: store, config: config).count == 1)
+
+        let separatedSecond = makeTestWindow(
+            id: 2,
+            bundle: "com.example.editor",
+            title: "Document",
+            bounds: WindowBounds(x: 8.2, y: 30, width: 100, height: 600)
+        )
+        #expect(store.update(windows: [first, separatedSecond], config: config))
+        #expect(UIRenderer.render(from: store, config: config).count == 2)
+        #expect(store.getWindows().first { $0.id.raw == 2 }?.bounds.x == 8.2)
+    }
+
+    @Test @MainActor func ordinaryGeometryChangeRefreshesBoundsWithoutRequestingRender() {
+        let store = WindowStateStore()
+        let config = Config(groupByApp: false)
+        let original = makeTestWindow(
+            id: 1,
+            bundle: "com.example.editor",
+            title: "Document",
+            bounds: WindowBounds(x: 0, y: 30, width: 900, height: 700)
+        )
+        let moved = makeTestWindow(
+            id: 1,
+            bundle: "com.example.editor",
+            title: "Document",
+            bounds: WindowBounds(x: 320, y: 80, width: 1100, height: 760)
+        )
+
+        #expect(store.update(windows: [original], config: config))
+        #expect(!store.update(windows: [moved], config: config))
+        #expect(store.getWindows().first?.bounds.x == 320)
+        #expect(store.getWindows().first?.bounds.width == 1100)
+    }
+
+    @Test @MainActor func blacklistChangeAppliesWithoutAWindowServerChange() {
+        let store = WindowStateStore()
+        let window = makeTestWindow(id: 1, bundle: "com.example.blocked", title: "Blocked")
+
+        #expect(store.update(windows: [window], config: Config()))
+        #expect(store.update(
+            windows: [window],
+            config: Config(blacklistedApps: ["com.example.blocked"])
+        ))
+        #expect(store.getWindows().isEmpty)
+    }
+
     @Test @MainActor func testBlacklist() {
         let store = WindowStateStore()
         let config = Config(blacklistedApps: ["com.blocked.app"])

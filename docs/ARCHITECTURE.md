@@ -158,11 +158,18 @@ deduplication, and retained state.
 
 Some correctness paths add more system work around that inventory:
 
-- fullscreen suppression performs a raw on-screen WindowServer pass so
-  untracked full-display surfaces can still hide the bar. When
+- fullscreen suppression reuses the raw on-screen WindowServer snapshot from
+  normal enumeration so untracked full-display surfaces can still hide the bar
+  without issuing the same system query twice. When
   `show_bar_in_fullscreen` is enabled, nonactivating panels use cross-app
-  fullscreen collection behavior and screen-saver window level, then bypass
-  both Space and full-display-surface suppression;
+  fullscreen collection behavior and screen-saver window level. Regular app
+  fullscreen uses a transient edge reveal, while elevated, composite, or
+  compositor-ambiguous browser media surfaces and known native media players
+  remain suppressed. Browser media classification is necessarily best effort
+  because macOS does not expose a public semantic video-fullscreen flag. The last
+  desktop inventory is retained for the affected display and validated against a
+  cached all-Spaces WindowServer ID inventory because the on-screen list exposes
+  only the active window in that fullscreen Space;
 - taskbar window adjustment can perform another WindowServer/AX scan when the
   feature is enabled and its trigger interval is due;
 - switcher prewarm is considered after each inventory, although a content
