@@ -20,7 +20,7 @@
 "Appearance:" = "Appearance:";
 "Animation Profile:" = "Animation Profile:";
 "App Rules" = "App Rules";
-"Applies to app and video full-screen modes." = "Applies to app and video full-screen modes.";
+"Reveal the bar from the screen edge in app full screen. Full-screen video stays unobstructed." = "Reveal the bar from the screen edge in app full screen. Full-screen video stays unobstructed.";
 "Apply" = "Apply";
 "Apps" = "Apps";
 "Auto Apply" = "Auto Apply";
@@ -241,7 +241,7 @@
 "Settings" = "Settings";
 "Show Hidden Apps" = "Show Hidden Apps";
 "Show Minimized Windows" = "Show Minimized Windows";
-"Show bar in full screen" = "Show bar in full screen";
+"Reveal bar in app full screen" = "Reveal bar in app full screen";
 "Show group count badge" = "Show group count badge";
 "Show hidden apps (dimmed)" = "Show hidden apps (dimmed)";
 "Show in Finder" = "Show in Finder";

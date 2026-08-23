@@ -1,6 +1,6 @@
 import Foundation
 
-/// Stabilizes transient empty window lists during Space transitions.
+/// Stabilizes transient empty or partial window lists during Space transitions.
 ///
 /// Problem: During a three-finger swipe / Mission Control transition, macOS may
 /// briefly report an empty on-screen window list. If we immediately commit that
@@ -13,8 +13,8 @@ import Foundation
 @MainActor
 final class WindowListStabilizer {
     struct Config: Sendable {
-        /// During this window after a space change, an empty list will return the
-        /// last non-empty list (if any).
+        /// During this window after a space change, an empty list or a strict
+        /// subset of the previous list will retain the last non-empty inventory.
         var holdLastNonEmptyAfterSpaceChange: TimeInterval = 0.20
     }
 
@@ -30,7 +30,31 @@ final class WindowListStabilizer {
         spaceChangeAt = now
     }
 
-    func stabilize(observed: [WindowInfo], now: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()) -> [WindowInfo] {
+    func stabilize(
+        observed: [WindowInfo],
+        retainingInventoryOnDisplayIds: Set<UInt32> = [],
+        existingWindowIds: Set<UInt32>? = nil,
+        now: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()
+    ) -> [WindowInfo] {
+        if !retainingInventoryOnDisplayIds.isEmpty, !lastNonEmpty.isEmpty {
+            let merged = mergingRetainedInventory(
+                observed: observed,
+                displayIds: retainingInventoryOnDisplayIds,
+                existingWindowIds: existingWindowIds
+            )
+            if !merged.isEmpty {
+                // Keep learning about windows opened or closed while the app is
+                // fullscreen instead of freezing the pre-fullscreen snapshot.
+                lastNonEmpty = merged
+            }
+            return merged
+        }
+
+        if shouldHoldPartialSpaceTransition(observed: observed, now: now) {
+            let observedById = Dictionary(uniqueKeysWithValues: observed.map { ($0.id.raw, $0) })
+            return lastNonEmpty.map { observedById[$0.id.raw] ?? $0 }
+        }
+
         if !observed.isEmpty {
             lastNonEmpty = observed
             return observed
@@ -46,5 +70,44 @@ final class WindowListStabilizer {
 
         return observed
     }
-}
 
+    private func shouldHoldPartialSpaceTransition(
+        observed: [WindowInfo],
+        now: CFAbsoluteTime
+    ) -> Bool {
+        guard !observed.isEmpty,
+              !lastNonEmpty.isEmpty,
+              observed.count < lastNonEmpty.count,
+              let spaceChangeAt,
+              now - spaceChangeAt <= config.holdLastNonEmptyAfterSpaceChange else {
+            return false
+        }
+
+        let previousIds = Set(lastNonEmpty.map(\.id.raw))
+        return observed.allSatisfy { previousIds.contains($0.id.raw) }
+    }
+
+    private func mergingRetainedInventory(
+        observed: [WindowInfo],
+        displayIds: Set<UInt32>,
+        existingWindowIds: Set<UInt32>?
+    ) -> [WindowInfo] {
+        let observedById = Dictionary(uniqueKeysWithValues: observed.map { ($0.id.raw, $0) })
+        var merged: [WindowInfo] = []
+        merged.reserveCapacity(lastNonEmpty.count + observed.count)
+        var includedIds = Set<UInt32>()
+
+        for previous in lastNonEmpty where displayIds.contains(previous.monitorId.raw) {
+            let id = previous.id.raw
+            guard existingWindowIds?.contains(id) != false else { continue }
+            merged.append(observedById[id] ?? previous)
+            includedIds.insert(id)
+        }
+
+        for window in observed where includedIds.insert(window.id.raw).inserted {
+            merged.append(window)
+        }
+
+        return merged
+    }
+}

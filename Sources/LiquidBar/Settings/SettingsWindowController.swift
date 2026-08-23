@@ -588,10 +588,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         y -= 32
 
         showBarInFullscreenCheckbox = makeCheckbox(
-            L10n.tr("Show bar in full screen"),
+            L10n.tr("Reveal bar in app full screen"),
             at: NSPoint(x: 15, y: y)
         )
-        showBarInFullscreenCheckbox.toolTip = L10n.tr("Applies to app and video full-screen modes.")
+        showBarInFullscreenCheckbox.toolTip = L10n.tr(
+            "Reveal the bar from the screen edge in app full screen. Full-screen video stays unobstructed."
+        )
         showBarInFullscreenCheckbox.target = self
         showBarInFullscreenCheckbox.action = #selector(controlChanged(_:))
         view.addSubview(showBarInFullscreenCheckbox)

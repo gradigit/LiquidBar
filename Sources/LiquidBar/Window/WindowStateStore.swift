@@ -19,18 +19,42 @@ final class WindowStateStore {
             excludedWindowIds: excludedHiddenWindowIds
         )
         let oldIds = Set(windows.keys)
-        let newIds = Set(nextWindows.map(\.id))
+        let newIds = Set(nextWindows.lazy.compactMap { window in
+            config.isBlacklisted(window.bundleId.raw) ? nil : window.id
+        })
 
-        let changed = oldIds != newIds || nextWindows.contains { w in
-            windows[w.id].map { old in
-                old.title != w.title
+        let itemStateChanged = oldIds != newIds || nextWindows.contains { w in
+            guard !config.isBlacklisted(w.bundleId.raw) else { return false }
+            return windows[w.id].map { old in
+                old.bundleId != w.bundleId
+                    || old.appName != w.appName
+                    || old.title != w.title
                     || old.isHidden != w.isHidden
                     || old.isMinimized != w.isMinimized
                     || old.monitorId != w.monitorId
             } ?? true
         }
+        let geometryChanged = !itemStateChanged && nextWindows.contains { window in
+            guard !config.isBlacklisted(window.bundleId.raw) else { return false }
+            guard let previous = windows[window.id] else { return false }
+            return !Self.hasSameBounds(previous.bounds, window.bounds)
+        }
+        guard itemStateChanged || geometryChanged else { return false }
 
-        guard changed else { return false }
+        let filteredNextWindows = nextWindows.filter { !config.isBlacklisted($0.bundleId.raw) }
+        let nextOrder = Self.updatedWindowOrder(
+            previous: windowOrder,
+            windows: filteredNextWindows
+        )
+        var nextById: [WindowId: WindowInfo] = [:]
+        nextById.reserveCapacity(filteredNextWindows.count)
+        for window in filteredNextWindows {
+            nextById[window.id] = window
+        }
+        let logicalPresentationChanged = geometryChanged &&
+            Self.logicalPresentationWindowIds(windowOrder.compactMap { windows[$0] }) !=
+            Self.logicalPresentationWindowIds(nextOrder.compactMap { nextById[$0] })
+        let changed = itemStateChanged || logicalPresentationChanged
 
         // Track new apps
         for window in nextWindows {
@@ -44,24 +68,37 @@ final class WindowStateStore {
         }
 
         // Update windows map, filtering blacklisted
-        windows.removeAll()
-        for window in nextWindows {
-            if !config.isBlacklisted(window.bundleId.raw) {
-                windows[window.id] = window
-            }
-        }
+        windows = nextById
 
         // Update order: retain existing, append new (preserving input order)
-        let currentIds = Set(windows.keys)
-        windowOrder.removeAll { !currentIds.contains($0) }
+        windowOrder = nextOrder
 
-        for window in nextWindows where currentIds.contains(window.id) {
-            if !windowOrder.contains(window.id) {
-                windowOrder.append(window.id)
-            }
+        return changed
+    }
+
+    private static func updatedWindowOrder(
+        previous: [WindowId],
+        windows: [WindowInfo]
+    ) -> [WindowId] {
+        let currentIds = Set(windows.map(\.id))
+        var order = previous.filter { currentIds.contains($0) }
+        var orderedIds = Set(order)
+
+        for window in windows where orderedIds.insert(window.id).inserted {
+            order.append(window.id)
         }
+        return order
+    }
 
-        return true
+    private static func logicalPresentationWindowIds(_ windows: [WindowInfo]) -> [WindowId] {
+        WindowLogicalIdentity.deduped(windows).map(\.id)
+    }
+
+    private static func hasSameBounds(_ lhs: WindowBounds, _ rhs: WindowBounds) -> Bool {
+        lhs.x == rhs.x &&
+            lhs.y == rhs.y &&
+            lhs.width == rhs.width &&
+            lhs.height == rhs.height
     }
 
     private func windowsRetainingHiddenApps(

@@ -5,6 +5,7 @@ import ApplicationServices
 @MainActor
 final class WindowManager {
     private(set) var lastFrontmostWindowId: UInt32?
+    private var fullscreenWindowListSnapshot: [[CFString: Any]]?
 
     private struct AXWindowSnapshot {
         var title: String
@@ -39,7 +40,19 @@ final class WindowManager {
     private let offscreenRefreshInterval: CFAbsoluteTime = 30.00
     private var appInfoCacheByPid: [pid_t: AppInfoCacheEntry] = [:]
     private let appInfoCacheTTL: CFAbsoluteTime = 10.00
+    private var existingWindowIdsCache: (ids: Set<UInt32>, capturedAt: CFAbsoluteTime)?
+    private let existingWindowIdsCacheTTL: CFAbsoluteTime = 5.0
+    private let allWindowListProvider: () -> [[CFString: Any]]?
     private let isAXQueriesDisabledByEnv: Bool = ProcessInfo.processInfo.environment["LIQUIDBAR_DISABLE_AX_QUERIES"] == "1"
+
+    init(
+        allWindowListProvider: @escaping () -> [[CFString: Any]]? = {
+            let options: CGWindowListOption = [.optionAll, .excludeDesktopElements]
+            return CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[CFString: Any]]
+        }
+    ) {
+        self.allWindowListProvider = allWindowListProvider
+    }
 
     /// Enumerate windows for the *current Space* (per display), including:
     /// - visible windows (CGWindowList on-screen)
@@ -55,6 +68,7 @@ final class WindowManager {
         spacesService: SpacesService? = nil
     ) -> [WindowInfo] {
         lastFrontmostWindowId = nil
+        fullscreenWindowListSnapshot = nil
 
         #if DEBUG
         if let path = ProcessInfo.processInfo.environment["LIQUIDBAR_TEST_WINDOWS_PATH"],
@@ -116,15 +130,17 @@ final class WindowManager {
         // transiently return an empty list. If that happens, fall back to `.optionAll`
         // and filter on-screen ourselves.
         let onScreenOptions: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
-        let allOptions: CGWindowListOption = [.optionAll, .excludeDesktopElements]
-
         let onScreenList = CGWindowListCopyWindowInfo(onScreenOptions, kCGNullWindowID) as? [[CFString: Any]] ?? []
+        if !onScreenList.isEmpty {
+            fullscreenWindowListSnapshot = onScreenList
+        }
         var windowList = onScreenList
         var usingAllFallback = false
         if windowList.isEmpty {
-            windowList = CGWindowListCopyWindowInfo(allOptions, kCGNullWindowID) as? [[CFString: Any]] ?? []
+            windowList = allWindowListProvider() ?? []
             usingAllFallback = true
             if !windowList.isEmpty {
+                cacheAllWindowIds(from: windowList, capturedAt: now)
                 Log.window.debug("CGWindowList on-screen returned empty; falling back to .optionAll")
             }
         }
@@ -164,7 +180,10 @@ final class WindowManager {
                     }
 
                     if !currentSpaceIdsByDisplay.isEmpty {
-                        let allList = CGWindowListCopyWindowInfo(allOptions, kCGNullWindowID) as? [[CFString: Any]] ?? []
+                        let allList = allWindowListProvider() ?? []
+                        if !allList.isEmpty {
+                            cacheAllWindowIds(from: allList, capturedAt: now)
+                        }
                         for dict in allList {
                             // Skip windows already included from the on-screen pass.
                             if isOnscreen(dict) { continue }
@@ -255,13 +274,27 @@ final class WindowManager {
         axSnapshotCacheByPid.removeAll(keepingCapacity: true)
         appInfoCacheByPid.removeAll(keepingCapacity: true)
         offscreenCacheEntries.removeAll(keepingCapacity: true)
+        existingWindowIdsCache = nil
+        fullscreenWindowListSnapshot = nil
         lastOffscreenRefresh = 0
         lastOffscreenSpaceSignature = ""
+    }
+
+    /// Transfers the on-screen WindowServer snapshot captured by the latest
+    /// enumeration so fullscreen classification does not issue the same query
+    /// twice in one poll.
+    func takeFullscreenWindowListSnapshot() -> [[CFString: Any]]? {
+        defer { fullscreenWindowListSnapshot = nil }
+        return fullscreenWindowListSnapshot
     }
 
     /// Invalidates only cached data that can retain a just-closed window.
     func invalidateWindow(windowId: UInt32) {
         axTitleCache.removeValue(forKey: windowId)
+        // Close submission is not proof of destruction: an app can refuse it
+        // for an unsaved-document prompt. Force an authoritative all-Spaces
+        // refresh while the EventLoop's close tombstone suppresses UI flicker.
+        existingWindowIdsCache = nil
         let affectedPids = Set(
             offscreenCacheEntries.compactMap { entry in
                 entry.info.id.raw == windowId ? entry.pid : nil
@@ -277,7 +310,45 @@ final class WindowManager {
         lastOffscreenRefresh = 0
     }
 
+    /// Checks whether retained window IDs still have WindowServer surfaces across all Spaces.
+    /// `CGWindowListCreateDescriptionFromArray` omits off-screen Space windows, so fullscreen
+    /// retention must intersect against a cached `.optionAll` inventory instead.
+    /// A nil result means WindowServer could not answer, so callers should fail
+    /// open and keep their last known inventory for this pass.
+    func existingWindowIds(in candidateIds: Set<UInt32>) -> Set<UInt32>? {
+        guard !candidateIds.isEmpty else { return [] }
+
+        let now = CFAbsoluteTimeGetCurrent()
+        if let cached = existingWindowIdsCache,
+           now - cached.capturedAt < existingWindowIdsCacheTTL {
+            return candidateIds.intersection(cached.ids)
+        }
+
+        guard let allWindows = allWindowListProvider(), !allWindows.isEmpty else {
+            return nil
+        }
+
+        let existing = cacheAllWindowIds(from: allWindows, capturedAt: now)
+        return candidateIds.intersection(existing)
+    }
+
     // MARK: - Private
+
+    @discardableResult
+    private func cacheAllWindowIds(
+        from windowList: [[CFString: Any]],
+        capturedAt: CFAbsoluteTime
+    ) -> Set<UInt32> {
+        let ids = Self.windowIds(in: windowList)
+        existingWindowIdsCache = (ids: ids, capturedAt: capturedAt)
+        return ids
+    }
+
+    nonisolated static func windowIds(in windowList: [[CFString: Any]]) -> Set<UInt32> {
+        Set(windowList.compactMap { dict in
+            (dict[kCGWindowNumber as CFString] as? NSNumber)?.uint32Value
+        })
+    }
 
     private func getScreenFrames() -> [(displayId: UInt32, bounds: WindowBounds)] {
         var count: UInt32 = 0

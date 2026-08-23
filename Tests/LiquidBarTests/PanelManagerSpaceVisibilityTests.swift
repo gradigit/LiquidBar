@@ -682,6 +682,256 @@ struct PanelManagerSpaceVisibilityTests {
         #expect(pids == [102])
     }
 
+    @Test func layerZeroFullscreenWindowIsClassifiedAsRegularAppFullscreen() {
+        let display: CGDirectDisplayID = 1
+        let observation = PanelManager.fullscreenDisplayObservation(
+            windows: [
+                makeWindow(
+                    id: 501,
+                    bounds: WindowBounds(x: 0, y: 0, width: 1440, height: 900),
+                    monitorId: display
+                )
+            ],
+            candidates: [
+                .init(
+                    pid: 101,
+                    windowId: 501,
+                    ownerName: "Editor",
+                    layer: 0,
+                    bounds: WindowBounds(x: 0, y: 0, width: 1440, height: 900)
+                )
+            ],
+            displayBoundsById: [
+                display: CGRect(x: 0, y: 0, width: 1440, height: 900)
+            ],
+            currentProcessId: 999
+        )
+
+        #expect(observation.coveredDisplayIds == [display])
+        #expect(observation.appDisplayIds == [display])
+        #expect(observation.mediaDisplayIds.isEmpty)
+    }
+
+    @Test func untrackedLayerZeroBrowserSurfaceIsClassifiedAsMedia() {
+        let display: CGDirectDisplayID = 1
+        let observation = PanelManager.fullscreenDisplayObservation(
+            windows: [],
+            candidates: [
+                .init(
+                    pid: 101,
+                    windowId: 502,
+                    ownerName: "Google Chrome",
+                    layer: 0,
+                    bounds: WindowBounds(x: 0, y: 0, width: 1440, height: 900)
+                )
+            ],
+            displayBoundsById: [
+                display: CGRect(x: 0, y: 0, width: 1440, height: 900)
+            ],
+            currentProcessId: 999
+        )
+
+        #expect(observation.mediaDisplayIds == [display])
+        #expect(observation.appDisplayIds.isEmpty)
+    }
+
+    @Test func trackedTitlelessBrowserSurfaceIsClassifiedAsMedia() {
+        let display: CGDirectDisplayID = 1
+        let bounds = WindowBounds(x: 0, y: 0, width: 1440, height: 900)
+        let observation = PanelManager.fullscreenDisplayObservation(
+            windows: [
+                makeWindow(
+                    id: 503,
+                    bundleId: "com.google.Chrome",
+                    bounds: bounds,
+                    monitorId: display
+                )
+            ],
+            candidates: [
+                .init(
+                    pid: 101,
+                    windowId: 503,
+                    ownerName: "Google Chrome",
+                    title: "",
+                    layer: 0,
+                    bounds: bounds
+                )
+            ],
+            displayBoundsById: [
+                display: CGRect(x: 0, y: 0, width: 1440, height: 900)
+            ],
+            currentProcessId: 999
+        )
+
+        #expect(observation.mediaDisplayIds == [display])
+        #expect(observation.appDisplayIds.isEmpty)
+    }
+
+    @Test func trackedTitledBrowserWindowRemainsRegularAppFullscreen() {
+        let display: CGDirectDisplayID = 1
+        let bounds = WindowBounds(x: 0, y: 0, width: 1440, height: 900)
+        let observation = PanelManager.fullscreenDisplayObservation(
+            windows: [
+                makeWindow(
+                    id: 504,
+                    bundleId: "com.apple.Safari",
+                    bounds: bounds,
+                    monitorId: display
+                )
+            ],
+            candidates: [
+                .init(
+                    pid: 102,
+                    windowId: 504,
+                    ownerName: "Safari",
+                    title: "LiquidBar",
+                    layer: 0,
+                    bounds: bounds
+                )
+            ],
+            displayBoundsById: [
+                display: CGRect(x: 0, y: 0, width: 1440, height: 900)
+            ],
+            currentProcessId: 999
+        )
+
+        #expect(observation.appDisplayIds == [display])
+        #expect(observation.mediaDisplayIds.isEmpty)
+    }
+
+    @Test func trackedTitledBrowserPresentationWithContentCompanionIsMedia() {
+        let display: CGDirectDisplayID = 1
+        let bounds = WindowBounds(x: 0, y: 0, width: 1440, height: 900)
+        let observation = PanelManager.fullscreenDisplayObservation(
+            windows: [
+                makeWindow(
+                    id: 505,
+                    bundleId: "org.mozilla.firefox",
+                    bounds: bounds,
+                    monitorId: display
+                )
+            ],
+            candidates: [
+                .init(
+                    pid: 103,
+                    windowId: 505,
+                    ownerName: "Firefox",
+                    title: "Video",
+                    layer: 0,
+                    bounds: bounds
+                ),
+                .init(
+                    pid: 103,
+                    windowId: 506,
+                    ownerName: "Firefox",
+                    title: "Browser",
+                    layer: 0,
+                    bounds: WindowBounds(x: 100, y: 100, width: 1100, height: 700)
+                )
+            ],
+            displayBoundsById: [
+                display: CGRect(x: 0, y: 0, width: 1440, height: 900)
+            ],
+            currentProcessId: 999
+        )
+
+        #expect(observation.mediaDisplayIds == [display])
+        #expect(observation.appDisplayIds.isEmpty)
+    }
+
+    @Test func elevatedBrowserFullscreenSurfaceIsClassifiedAsMedia() {
+        let display: CGDirectDisplayID = 1
+        let observation = PanelManager.fullscreenDisplayObservation(
+            windows: [],
+            candidates: [
+                .init(
+                    pid: 101,
+                    ownerName: "Safari",
+                    layer: 25,
+                    bounds: WindowBounds(x: 0, y: 0, width: 1440, height: 900)
+                )
+            ],
+            displayBoundsById: [
+                display: CGRect(x: 0, y: 0, width: 1440, height: 900)
+            ],
+            currentProcessId: 999
+        )
+
+        #expect(observation.coveredDisplayIds == [display])
+        #expect(observation.mediaDisplayIds == [display])
+        #expect(observation.appDisplayIds.isEmpty)
+    }
+
+    @Test func safariCompositeFullscreenSurfaceIsClassifiedAsMedia() {
+        let display: CGDirectDisplayID = 1
+        let observation = PanelManager.fullscreenDisplayObservation(
+            windows: [],
+            candidates: [
+                .init(
+                    pid: 102,
+                    ownerName: "Safari",
+                    layer: 26,
+                    bounds: WindowBounds(x: 0, y: 0, width: 1710, height: 39),
+                    alpha: 0
+                ),
+                .init(
+                    pid: 102,
+                    ownerName: "Safari",
+                    layer: 0,
+                    bounds: WindowBounds(x: 0, y: 39, width: 1710, height: 1073)
+                )
+            ],
+            displayBoundsById: [
+                display: CGRect(x: 0, y: 0, width: 1710, height: 1112)
+            ],
+            currentProcessId: 999
+        )
+
+        #expect(observation.mediaDisplayIds == [display])
+        #expect(observation.appDisplayIds.isEmpty)
+    }
+
+    @Test func knownNativePlayerFullscreenWindowIsClassifiedAsMedia() {
+        let display: CGDirectDisplayID = 1
+        let observation = PanelManager.fullscreenDisplayObservation(
+            windows: [
+                makeWindow(
+                    bundleId: "com.apple.QuickTimePlayerX",
+                    bounds: WindowBounds(x: 0, y: 0, width: 1440, height: 900),
+                    monitorId: display
+                )
+            ],
+            candidates: [],
+            displayBoundsById: [
+                display: CGRect(x: 0, y: 0, width: 1440, height: 900)
+            ],
+            currentProcessId: 999
+        )
+
+        #expect(observation.mediaDisplayIds == [display])
+        #expect(observation.appDisplayIds.isEmpty)
+    }
+
+    @Test func fullscreenVisibilityKeepsAppsAvailableButSuppressesMedia() {
+        let observation = PanelManager.FullscreenDisplayObservation(
+            coveredDisplayIds: [1, 2],
+            mediaDisplayIds: [2]
+        )
+
+        #expect(
+            PanelManager.fullscreenSuppressedDisplayIds(
+                observation: observation,
+                showBarInFullscreen: true
+            ) == [2]
+        )
+        #expect(
+            PanelManager.fullscreenSuppressedDisplayIds(
+                observation: observation,
+                showBarInFullscreen: false
+            ) == [1, 2]
+        )
+    }
+
     private func makeWindow(
         id: UInt32 = 1,
         bundleId: String = "com.example.app",

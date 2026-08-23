@@ -4,7 +4,12 @@ import Testing
 @Suite
 @MainActor
 struct WindowListStabilizerTests {
-    private func makeWindow(id: UInt32, title: String = "T") -> WindowInfo {
+    private func makeWindow(
+        id: UInt32,
+        title: String = "T",
+        displayId: UInt32 = 0,
+        width: Double = 100
+    ) -> WindowInfo {
         WindowInfo(
             id: WindowId(id),
             bundleId: BundleId("com.example.app"),
@@ -12,8 +17,8 @@ struct WindowListStabilizerTests {
             title: title,
             isHidden: false,
             isMinimized: false,
-            monitorId: MonitorId(0),
-            bounds: WindowBounds(x: 0, y: 0, width: 100, height: 100)
+            monitorId: MonitorId(displayId),
+            bounds: WindowBounds(x: 0, y: 0, width: width, height: 100)
         )
     }
 
@@ -47,5 +52,155 @@ struct WindowListStabilizerTests {
         let out = stabilizer.stabilize(observed: [makeWindow(id: 2)], now: 1.01)
         #expect(out.map(\.id.raw) == [2])
     }
-}
 
+    @Test func holdsStrictSubsetDuringSpaceTransition() {
+        let stabilizer = WindowListStabilizer(config: .init(holdLastNonEmptyAfterSpaceChange: 0.20))
+        _ = stabilizer.stabilize(
+            observed: [
+                makeWindow(id: 1, title: "Old", width: 100),
+                makeWindow(id: 2)
+            ],
+            now: 1.0
+        )
+        stabilizer.noteSpaceChange(now: 2.0)
+
+        let held = stabilizer.stabilize(
+            observed: [makeWindow(id: 1, title: "Fullscreen", width: 1440)],
+            now: 2.10
+        )
+
+        #expect(held.map(\.id.raw) == [1, 2])
+        #expect(held[0].title == "Fullscreen")
+        #expect(held[0].bounds.width == 1440)
+    }
+
+    @Test func differentNonEmptySpaceInventoryStillWinsImmediately() {
+        let stabilizer = WindowListStabilizer(config: .init(holdLastNonEmptyAfterSpaceChange: 0.20))
+        _ = stabilizer.stabilize(
+            observed: [makeWindow(id: 1), makeWindow(id: 2)],
+            now: 1.0
+        )
+        stabilizer.noteSpaceChange(now: 2.0)
+
+        let changed = stabilizer.stabilize(
+            observed: [makeWindow(id: 3)],
+            now: 2.10
+        )
+
+        #expect(changed.map(\.id.raw) == [3])
+    }
+
+    @Test func retainsPriorDisplayInventoryDuringAppFullscreen() {
+        let stabilizer = WindowListStabilizer()
+        let desktop = [
+            makeWindow(id: 1, title: "Editor", displayId: 10),
+            makeWindow(id: 2, title: "Browser", displayId: 10),
+            makeWindow(id: 3, title: "External", displayId: 20)
+        ]
+        _ = stabilizer.stabilize(observed: desktop, now: 1.0)
+
+        let fullscreen = makeWindow(
+            id: 1,
+            title: "Editor Fullscreen",
+            displayId: 10,
+            width: 1440
+        )
+        let retained = stabilizer.stabilize(
+            observed: [fullscreen],
+            retainingInventoryOnDisplayIds: [10],
+            existingWindowIds: [1, 2, 3],
+            now: 2.0
+        )
+
+        #expect(retained.map(\.id.raw) == [1, 2])
+        #expect(retained[0].title == "Editor Fullscreen")
+        #expect(retained[0].bounds.width == 1440)
+    }
+
+    @Test func dropsRetainedFullscreenWindowsThatNoLongerExist() {
+        let stabilizer = WindowListStabilizer()
+        _ = stabilizer.stabilize(
+            observed: [
+                makeWindow(id: 1, displayId: 10),
+                makeWindow(id: 2, displayId: 10)
+            ],
+            now: 1.0
+        )
+
+        let retained = stabilizer.stabilize(
+            observed: [makeWindow(id: 1, displayId: 10, width: 1440)],
+            retainingInventoryOnDisplayIds: [10],
+            existingWindowIds: [1],
+            now: 2.0
+        )
+
+        #expect(retained.map(\.id.raw) == [1])
+    }
+
+    @Test func fullscreenRetentionFailsOpenWhenExistenceCheckIsUnavailable() {
+        let stabilizer = WindowListStabilizer()
+        _ = stabilizer.stabilize(
+            observed: [
+                makeWindow(id: 1, displayId: 10),
+                makeWindow(id: 2, displayId: 10)
+            ],
+            now: 1.0
+        )
+
+        let retained = stabilizer.stabilize(
+            observed: [makeWindow(id: 1, displayId: 10, width: 1440)],
+            retainingInventoryOnDisplayIds: [10],
+            existingWindowIds: nil,
+            now: 2.0
+        )
+
+        #expect(retained.map(\.id.raw) == [1, 2])
+    }
+
+    @Test func leavingFullscreenReturnsToObservedInventory() {
+        let stabilizer = WindowListStabilizer()
+        _ = stabilizer.stabilize(
+            observed: [
+                makeWindow(id: 1, displayId: 10),
+                makeWindow(id: 2, displayId: 10)
+            ],
+            now: 1.0
+        )
+        _ = stabilizer.stabilize(
+            observed: [makeWindow(id: 1, displayId: 10, width: 1440)],
+            retainingInventoryOnDisplayIds: [10],
+            existingWindowIds: [1, 2],
+            now: 2.0
+        )
+
+        let desktop = stabilizer.stabilize(
+            observed: [makeWindow(id: 3, displayId: 10)],
+            now: 3.0
+        )
+
+        #expect(desktop.map(\.id.raw) == [3])
+    }
+
+    @Test func learnsAboutWindowsOpenedDuringAppFullscreen() {
+        let stabilizer = WindowListStabilizer()
+        _ = stabilizer.stabilize(
+            observed: [makeWindow(id: 1, displayId: 10)],
+            now: 1.0
+        )
+
+        _ = stabilizer.stabilize(
+            observed: [makeWindow(id: 2, displayId: 10, width: 1440)],
+            retainingInventoryOnDisplayIds: [10],
+            existingWindowIds: [1, 2],
+            now: 2.0
+        )
+        let switched = stabilizer.stabilize(
+            observed: [makeWindow(id: 1, displayId: 10, width: 1440)],
+            retainingInventoryOnDisplayIds: [10],
+            existingWindowIds: [1, 2],
+            now: 3.0
+        )
+
+        #expect(switched.map(\.id.raw) == [1, 2])
+    }
+}

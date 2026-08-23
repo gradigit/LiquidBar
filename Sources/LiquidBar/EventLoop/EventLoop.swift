@@ -156,6 +156,10 @@ final class EventLoop {
     private var isBarHidden: Bool = false
     private var sidebarRevealUntilByDisplay: [CGDirectDisplayID: CFAbsoluteTime] = [:]
     private var sidebarPresentationByDisplay: [CGDirectDisplayID: SidebarPresentation] = [:]
+    private var fullscreenRevealUntilByDisplay: [CGDirectDisplayID: CFAbsoluteTime] = [:]
+    private var fullscreenManagedDisplayIds: Set<CGDirectDisplayID> = []
+    private var fullscreenRevealedDisplayIds: Set<CGDirectDisplayID> = []
+    private var fullscreenPriorSidebarPresentationByDisplay: [CGDirectDisplayID: SidebarPresentation] = [:]
     private var lastAXObserverStateCheck: CFAbsoluteTime = 0
     private var isAXObserverActive: Bool = false
     private let isAXQueriesDisabledByEnv: Bool = ProcessInfo.processInfo.environment["LIQUIDBAR_DISABLE_AX_QUERIES"] == "1"
@@ -595,6 +599,10 @@ final class EventLoop {
         hideAllPreviews()
         lastBarViewDataSnapshotByDisplay.removeAll()
         lastBarViewIdentityByDisplay.removeAll()
+        fullscreenRevealUntilByDisplay.removeAll()
+        fullscreenManagedDisplayIds.removeAll()
+        fullscreenRevealedDisplayIds.removeAll()
+        fullscreenPriorSidebarPresentationByDisplay.removeAll()
         panelManager.destroyAllPanels()
         renderer.shutdown()
         Log.event.info("EventLoop stopped")
@@ -768,6 +776,7 @@ final class EventLoop {
                 renderUI()
                 panelManager.resumeAllDisplayLinks()
             }
+            updateFullscreenBarVisibility(now: now)
             if now - lastAXObserverStateCheck > axObserverFallbackRefreshInterval {
                 scheduleAXObserverRefresh(delay: 0.20)
                 lastAXObserverStateCheck = now
@@ -812,27 +821,51 @@ final class EventLoop {
             lastWindowEnumerationAt = now
 
             // Enumerate windows
-            let windows = PerformanceMonitor.shared.measureSegment(
+            let observedWindows = PerformanceMonitor.shared.measureSegment(
                 "window_enumeration",
                 thresholdMs: 80.0
             ) {
-                windowListStabilizer.stabilize(observed: windowManager.enumerate(
+                windowManager.enumerate(
                     config: config,
                     currentSpaceKeysByDisplay: cachedSpaceKeyByDisplay,
                     spacesService: spacesService
-                ))
+                )
             }
-            let observedWindowsForDiagnostics = windows
-            PerformanceMonitor.shared.measureSegment(
+            let fullscreenObservation = PerformanceMonitor.shared.measureSegment(
                 "fullscreen_suppression",
                 thresholdMs: 40.0
             ) {
                 panelManager.reconcileFullscreenWindowSuppression(
-                    windows: windows,
+                    windows: observedWindows,
+                    windowServerSnapshot: windowManager.takeFullscreenWindowListSnapshot(),
                     config: config,
                     renderer: renderer
                 )
             }
+            updateFullscreenBarVisibility(now: now)
+
+            let retainedDisplayIds: Set<UInt32> = config.showBarInFullscreen
+                ? fullscreenObservation.coveredDisplayIds
+                : []
+            let retainedCandidateIds = Set(
+                windowStateStore.getWindows().compactMap { window in
+                    retainedDisplayIds.contains(window.monitorId.raw) ? window.id.raw : nil
+                }
+            )
+            let existingRetainedWindowIds: Set<UInt32>? = retainedCandidateIds.isEmpty
+                ? []
+                : PerformanceMonitor.shared.measureSegment(
+                    "fullscreen_inventory_validation",
+                    thresholdMs: 20.0
+                ) {
+                    windowManager.existingWindowIds(in: retainedCandidateIds)
+                }
+            let windows = windowListStabilizer.stabilize(
+                observed: observedWindows,
+                retainingInventoryOnDisplayIds: retainedDisplayIds,
+                existingWindowIds: existingRetainedWindowIds
+            )
+            let observedWindowsForDiagnostics = windows
 
             // Detect new and moved windows
             let observedWindowIds = Set(windows.map { $0.id.raw })
@@ -1594,11 +1627,10 @@ final class EventLoop {
                     presentation == .expanded ? displayId : nil
                 }
             )
-            if !explicit.isEmpty { return explicit }
             if config.sidebarStateDefault == .expanded {
-                return Set(displayIds)
+                return Set(displayIds).union(explicit)
             }
-            return []
+            return explicit
         }()
 
         renderedItemsByDisplay = panelManager.updateItems(
@@ -4606,6 +4638,7 @@ final class EventLoop {
                 panelManager.resumeDisplayLink(for: panel.displayId)
                 panel.animator().alphaValue = 1
             }
+            updateFullscreenBarVisibility(now: CFAbsoluteTimeGetCurrent())
         }
 
         guard previousHidden != hidden else { return }
@@ -4617,14 +4650,172 @@ final class EventLoop {
         }
     }
 
+    private func updateFullscreenBarVisibility(now: CFAbsoluteTime) {
+        guard !isBarHidden else { return }
+
+        let targetDisplayIds = config.showBarInFullscreen
+            ? panelManager.appFullscreenDisplayIds
+            : []
+        let restoredDisplayIds = fullscreenManagedDisplayIds.subtracting(targetDisplayIds)
+        var sidebarGeometryChanged = false
+
+        for displayId in restoredDisplayIds {
+            fullscreenRevealUntilByDisplay.removeValue(forKey: displayId)
+            fullscreenRevealedDisplayIds.remove(displayId)
+            guard let panel = panelManager.panel(for: displayId) else { continue }
+            if panel.position.isVertical,
+               let priorPresentation = fullscreenPriorSidebarPresentationByDisplay.removeValue(forKey: displayId) {
+                sidebarPresentationByDisplay[displayId] = priorPresentation
+                if panelManager.applySidebarPresentation(
+                    for: displayId,
+                    presentation: priorPresentation,
+                    config: config
+                ) {
+                    sidebarGeometryChanged = true
+                }
+                let isHiddenPeek = priorPresentation == .hidden
+                panel.ignoresMouseEvents = isHiddenPeek
+                setPanelAlpha(panel, target: isHiddenPeek ? 0.04 : 1.0, duration: 0.12)
+            } else {
+                panel.ignoresMouseEvents = false
+                setPanelAlpha(panel, target: 1.0, duration: 0.12)
+            }
+        }
+
+        let mouse = NSEvent.mouseLocation
+        for displayId in targetDisplayIds {
+            guard let panel = panelManager.panel(for: displayId),
+                  let screen = panel.screen else { continue }
+
+            if config.sidebarModeEnabled,
+               !fullscreenManagedDisplayIds.contains(displayId),
+               panel.position.isVertical {
+                let priorPresentation = sidebarPresentationByDisplay[displayId]
+                    ?? SidebarRuntimeEvaluator.presentation(
+                        defaultState: config.sidebarStateDefault,
+                        now: now,
+                        revealUntil: sidebarRevealUntilByDisplay[displayId] ?? 0
+                    )
+                fullscreenPriorSidebarPresentationByDisplay[displayId] = priorPresentation
+                sidebarPresentationByDisplay[displayId] = .expanded
+                if panelManager.applySidebarPresentation(
+                    for: displayId,
+                    presentation: .expanded,
+                    config: config
+                ) {
+                    sidebarGeometryChanged = true
+                }
+            }
+
+            let wasRevealed = fullscreenRevealedDisplayIds.contains(displayId)
+            let edgeHover = FullscreenBarRuntimeEvaluator.isPointAtEdge(
+                mouse,
+                screenFrame: screen.frame,
+                position: panel.position
+            )
+            let hoveringRevealedBar = wasRevealed && panel.frame.contains(mouse)
+            let hasAnchoredOverlay = fullscreenBarHasAnchoredOverlay(displayId: displayId)
+            let revealUntil = FullscreenBarRuntimeEvaluator.updatedRevealUntil(
+                currentRevealUntil: fullscreenRevealUntilByDisplay[displayId] ?? 0,
+                now: now,
+                edgeHover: edgeHover,
+                hoveringRevealedBar: hoveringRevealedBar,
+                hasAnchoredOverlay: hasAnchoredOverlay
+            )
+            fullscreenRevealUntilByDisplay[displayId] = revealUntil
+
+            let shouldReveal = FullscreenBarRuntimeEvaluator.isRevealed(
+                now: now,
+                revealUntil: revealUntil
+            )
+            guard shouldReveal != wasRevealed || !fullscreenManagedDisplayIds.contains(displayId) else {
+                continue
+            }
+
+            if shouldReveal {
+                fullscreenRevealedDisplayIds.insert(displayId)
+                panel.ignoresMouseEvents = false
+                panel.refreshRetainedLayers()
+                renderer.forceRedraw(displayId: displayId)
+                panelManager.resumeDisplayLink(for: displayId)
+                setPanelAlpha(panel, target: 1.0, duration: 0.12)
+            } else {
+                fullscreenRevealedDisplayIds.remove(displayId)
+                panel.ignoresMouseEvents = true
+                setPanelAlpha(panel, target: 0, duration: 0.10)
+            }
+
+            PerformanceMonitor.shared.recordDiagnosticSnapshot(
+                "panel_visibility_transition",
+                minIntervalSeconds: 0
+            ) {
+                "source=fullscreen_edge_reveal display=\(displayId) revealed=\(shouldReveal ? 1 : 0) edge=\(edgeHover ? 1 : 0) overlay=\(hasAnchoredOverlay ? 1 : 0) \(self.panelManager.visibilityDiagnosticSummary())"
+            }
+        }
+
+        fullscreenManagedDisplayIds = targetDisplayIds
+        fullscreenRevealUntilByDisplay = fullscreenRevealUntilByDisplay.filter {
+            targetDisplayIds.contains($0.key)
+        }
+        fullscreenRevealedDisplayIds.formIntersection(targetDisplayIds)
+        fullscreenPriorSidebarPresentationByDisplay = fullscreenPriorSidebarPresentationByDisplay.filter {
+            targetDisplayIds.contains($0.key)
+        }
+
+        if sidebarGeometryChanged {
+            renderUI()
+            panelManager.resumeAllDisplayLinks()
+        }
+    }
+
+    private func fullscreenBarHasAnchoredOverlay(displayId: CGDirectDisplayID) -> Bool {
+        if pluginCardDisplayId == displayId, pluginCardPanel?.isVisible == true {
+            return true
+        }
+        if previewPanelByDisplay[displayId]?.isVisible == true ||
+            groupPreviewPanelByDisplay[displayId]?.isVisible == true ||
+            tabGroupOverlayByDisplay[displayId]?.isVisible == true {
+            return true
+        }
+        return false
+    }
+
+    private func setPanelAlpha(
+        _ panel: LiquidBarPanel,
+        target: CGFloat,
+        duration: TimeInterval
+    ) {
+        guard abs(panel.alphaValue - target) > 0.01 else {
+            panel.alphaValue = target
+            return
+        }
+
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = duration
+            context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            panel.animator().alphaValue = target
+        }
+    }
+
     @discardableResult
     private func updateSidebarPeekVisibility(now: CFAbsoluteTime) -> Bool {
         guard !isBarHidden else { return false }
 
-        let verticalPanels = panelManager.allPanels.filter { $0.position.isVertical }
+        let fullscreenVerticalDisplayIds = Set(panelManager.allPanels.compactMap { panel in
+            panel.position.isVertical && panelManager.appFullscreenDisplayIds.contains(panel.displayId)
+                ? panel.displayId
+                : nil
+        })
+        let verticalPanels = panelManager.allPanels.filter {
+            $0.position.isVertical && !panelManager.appFullscreenDisplayIds.contains($0.displayId)
+        }
         guard !verticalPanels.isEmpty else {
-            sidebarRevealUntilByDisplay.removeAll()
-            sidebarPresentationByDisplay.removeAll()
+            sidebarRevealUntilByDisplay = sidebarRevealUntilByDisplay.filter {
+                fullscreenVerticalDisplayIds.contains($0.key)
+            }
+            sidebarPresentationByDisplay = sidebarPresentationByDisplay.filter {
+                fullscreenVerticalDisplayIds.contains($0.key)
+            }
             return false
         }
 
@@ -4699,6 +4890,7 @@ final class EventLoop {
             }
         }
 
+        activeDisplays.formUnion(fullscreenVerticalDisplayIds)
         sidebarRevealUntilByDisplay = sidebarRevealUntilByDisplay.filter { activeDisplays.contains($0.key) }
         sidebarPresentationByDisplay = sidebarPresentationByDisplay.filter { activeDisplays.contains($0.key) }
         return geometryChanged
@@ -4795,6 +4987,10 @@ final class EventLoop {
         aiUsageIndicatorProvider.apply(config: config)
         sidebarRevealUntilByDisplay.removeAll()
         sidebarPresentationByDisplay.removeAll()
+        fullscreenRevealUntilByDisplay.removeAll()
+        fullscreenManagedDisplayIds.removeAll()
+        fullscreenRevealedDisplayIds.removeAll()
+        fullscreenPriorSidebarPresentationByDisplay.removeAll()
         configureSwitcherHotkey()
         configureDisplayReconfigurationObserver()
         scheduleAXObserverRefresh(delay: 0.25)
@@ -4807,6 +5003,7 @@ final class EventLoop {
         }
         refreshSpaceKeyCache(displayIds: panelManager.allDisplayIds)
         renderUI()
+        updateFullscreenBarVisibility(now: CFAbsoluteTimeGetCurrent())
         if requiresPanelRebuild {
             showPanelsAfterDelay()
         } else {
@@ -4987,7 +5184,11 @@ final class EventLoop {
                 ctx.duration = 0.18
                 ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
                 for panel in self.panelManager.allPanels {
-                    panel.animator().alphaValue = 1
+                    let hiddenForFullscreen = self.config.showBarInFullscreen
+                        && self.panelManager.appFullscreenDisplayIds.contains(panel.displayId)
+                        && !self.fullscreenRevealedDisplayIds.contains(panel.displayId)
+                    panel.ignoresMouseEvents = hiddenForFullscreen
+                    panel.animator().alphaValue = hiddenForFullscreen ? 0 : 1
                 }
             }
 
@@ -5239,6 +5440,12 @@ final class EventLoop {
         pinnedBundleIdsByDisplay = pinnedBundleIdsByDisplay.filter { activeDisplayIds.contains($0.key) }
         sidebarRevealUntilByDisplay = sidebarRevealUntilByDisplay.filter { activeDisplayIds.contains($0.key) }
         sidebarPresentationByDisplay = sidebarPresentationByDisplay.filter { activeDisplayIds.contains($0.key) }
+        fullscreenRevealUntilByDisplay = fullscreenRevealUntilByDisplay.filter { activeDisplayIds.contains($0.key) }
+        fullscreenManagedDisplayIds.formIntersection(activeDisplayIds)
+        fullscreenRevealedDisplayIds.formIntersection(activeDisplayIds)
+        fullscreenPriorSidebarPresentationByDisplay = fullscreenPriorSidebarPresentationByDisplay.filter {
+            activeDisplayIds.contains($0.key)
+        }
         lastBarViewDataSnapshotByDisplay = lastBarViewDataSnapshotByDisplay.filter { activeDisplayIds.contains($0.key) }
         lastBarViewIdentityByDisplay = lastBarViewIdentityByDisplay.filter { activeDisplayIds.contains($0.key) }
     }
@@ -5753,8 +5960,11 @@ final class EventLoop {
     // MARK: - Window Adjustment
 
     private func adjustWindows() {
-        let panelInfos = panelManager.allPanels.map { panel in
-            AccessibilityService.PanelInfo(
+        let fullscreenDisplayIds = panelManager.appFullscreenDisplayIds
+            .union(panelManager.mediaFullscreenDisplayIds)
+        let panelInfos = panelManager.allPanels.compactMap { panel -> AccessibilityService.PanelInfo? in
+            guard !fullscreenDisplayIds.contains(panel.displayId) else { return nil }
+            return AccessibilityService.PanelInfo(
                 displayId: panel.displayId,
                 frame: panel.frame,
                 position: panel.position
