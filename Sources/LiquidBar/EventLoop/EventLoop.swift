@@ -217,6 +217,9 @@ final class EventLoop {
     private var switcherPrewarmWorkItem: DispatchWorkItem?
     private var switcherPrewarmSignature: String = ""
     private var switcherPrewarmActivitySignature: String = ""
+    private var lastSystemIndicatorDisplaySignature: Int?
+    private var isPollingPausedWhileInactive = false
+    nonisolated static let pollTimerToleranceFraction: Double = 0.2
     private var lastSwitcherPrewarmAt: CFAbsoluteTime = 0
     /// Focus/order/size churn re-runs prewarm at most this often. New or closed windows
     /// re-run it immediately.
@@ -556,6 +559,7 @@ final class EventLoop {
     func stop() {
         pollTimer?.invalidate()
         pollTimer = nil
+        isPollingPausedWhileInactive = false
         if let obs = spaceChangeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(obs)
             spaceChangeObserver = nil
@@ -706,6 +710,50 @@ final class EventLoop {
             }
             workspaceAppObservers.append(obs)
         }
+
+        // Nothing on the bar is visible while displays sleep or another user session
+        // is active; stop the 5 Hz poll instead of waking the CPU for it.
+        let pauseNames: [NSNotification.Name] = [
+            NSWorkspace.screensDidSleepNotification,
+            NSWorkspace.sessionDidResignActiveNotification,
+        ]
+        let resumeNames: [NSNotification.Name] = [
+            NSWorkspace.screensDidWakeNotification,
+            NSWorkspace.sessionDidBecomeActiveNotification,
+        ]
+        for name in pauseNames {
+            let obs = workspaceNC.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.pausePollingWhileInactive()
+                }
+            }
+            workspaceAppObservers.append(obs)
+        }
+        for name in resumeNames {
+            let obs = workspaceNC.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.resumePollingAfterInactive()
+                }
+            }
+            workspaceAppObservers.append(obs)
+        }
+    }
+
+    private func pausePollingWhileInactive() {
+        guard !isPollingPausedWhileInactive else { return }
+        isPollingPausedWhileInactive = true
+        pollTimer?.invalidate()
+        pollTimer = nil
+        Log.event.info("Paused polling while displays sleep or the session is inactive")
+    }
+
+    private func resumePollingAfterInactive() {
+        guard isPollingPausedWhileInactive else { return }
+        isPollingPausedWhileInactive = false
+        startPollTimer(interval: idlePollInterval)
+        markWindowRefreshNeeded(invalidateCaches: true)
+        pollAndUpdate(forceRender: true)
+        panelManager.resumeAllDisplayLinks()
     }
 
     private func scheduleWorkspaceRefresh() {
@@ -752,11 +800,14 @@ final class EventLoop {
     private func startPollTimer(interval: TimeInterval) {
         pollTimer?.invalidate()
         currentPollInterval = interval
-        pollTimer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
+        let timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.pollAndUpdate(forceRender: false)
             }
         }
+        // Lets macOS coalesce this wakeup with others instead of firing on the exact edge.
+        timer.tolerance = interval * Self.pollTimerToleranceFraction
+        pollTimer = timer
     }
 
     private func pollAndUpdate(forceRender: Bool) {
@@ -1101,18 +1152,21 @@ final class EventLoop {
             guard details != lastTaskbarItemSnapshotDiagnosticSignatureByDisplay[displayId] else { continue }
             lastTaskbarItemSnapshotDiagnosticSignatureByDisplay[displayId] = details
 
+            // Per-item lines share the snapshot's throttle; otherwise every title
+            // change (e.g. a terminal spinner) logs one line per window.
+            let items = currentItems
+            let windowDisplayMode = config.windowDisplayMode
             PerformanceMonitor.shared.recordDiagnosticSnapshot(
                 "taskbar_item_snapshot.\(displayId)",
                 minIntervalSeconds: 2.0
             ) {
-                details
+                Self.logTaskbarItemSnapshotItems(
+                    displayId: displayId,
+                    items: items,
+                    windowDisplayMode: windowDisplayMode
+                )
+                return details
             }
-
-            Self.logTaskbarItemSnapshotItems(
-                displayId: displayId,
-                items: currentItems,
-                windowDisplayMode: config.windowDisplayMode
-            )
         }
     }
 
@@ -1290,11 +1344,21 @@ final class EventLoop {
     }
 
     private static func formatWindowDiagnostic(_ window: WindowInfo) -> String {
-        "id=\(window.id.raw),bundle=\(safeDiagnosticText(window.bundleId.raw)),app=\(safeDiagnosticText(window.appName)),title=\(safeDiagnosticText(window.title)),d=\(window.monitorId.raw),hidden=\(window.isHidden ? 1 : 0),min=\(window.isMinimized ? 1 : 0),bounds=\(formatBounds(window.bounds))"
+        "id=\(window.id.raw),bundle=\(safeDiagnosticText(window.bundleId.raw)),app=\(safeDiagnosticText(window.appName)),\(diagnosticTitleToken(window.title)),d=\(window.monitorId.raw),hidden=\(window.isHidden ? 1 : 0),min=\(window.isMinimized ? 1 : 0),bounds=\(formatBounds(window.bounds))"
     }
 
     private static func formatTaskbarWindowDiagnostic(_ window: TaskbarWindowDiagnostic) -> String {
-        "id=\(window.id),bundle=\(safeDiagnosticText(window.bundleId)),app=\(safeDiagnosticText(window.appName)),title=\(safeDiagnosticText(window.title)),hidden=\(window.isHidden ? 1 : 0),min=\(window.isMinimized ? 1 : 0)"
+        "id=\(window.id),bundle=\(safeDiagnosticText(window.bundleId)),app=\(safeDiagnosticText(window.appName)),\(diagnosticTitleToken(window.title)),hidden=\(window.isHidden ? 1 : 0),min=\(window.isMinimized ? 1 : 0)"
+    }
+
+    /// Window titles can contain private content (documents, terminal commands), and
+    /// diagnostics are logged as public. Record only the length and a hash that is
+    /// stable within this process (Hasher is randomly seeded per launch), which is
+    /// enough to tell duplicate windows apart without revealing the text.
+    nonisolated static func diagnosticTitleToken(_ title: String) -> String {
+        guard !title.isEmpty else { return "title_len=0" }
+        let hash = UInt32(truncatingIfNeeded: title.hashValue)
+        return "title_len=\(title.count),title_h=\(String(hash, radix: 16))"
     }
 
     private static func formatBounds(_ bounds: WindowBounds) -> String {
@@ -1381,12 +1445,45 @@ final class EventLoop {
     }
 
     @discardableResult
+    /// Samples system metrics when due. Returns true only when what the bar displays
+    /// changed, so an unchanged sample does not re-render every display.
     private func refreshSystemMetricsIfNeeded(now: CFAbsoluteTime) -> Bool {
         guard systemMetricsProvider.needsRefresh(now: now, config: config) else { return false }
         PerformanceMonitor.shared.measureSegment("system_metrics_sample", thresholdMs: 25.0) {
             systemMetricsProvider.refreshIfNeeded(config: config, now: now)
         }
+        let visuals = systemMetricsProvider.payload(config: config, now: now, refresh: false).visuals
+        let signature = Self.systemIndicatorDisplaySignature(
+            visuals: visuals,
+            chipPreset: config.systemIndicatorChipPreset
+        )
+        guard signature != lastSystemIndicatorDisplaySignature else { return false }
+        lastSystemIndicatorDisplaySignature = signature
         return true
+    }
+
+    /// What a metrics sample can visibly change: text, the fill (1% steps), severity
+    /// tint, and the history only where it is drawn (graph mode or the micro preset).
+    nonisolated static func systemIndicatorDisplaySignature(
+        visuals: [String: SystemIndicatorVisual],
+        chipPreset: SystemIndicatorChipPreset
+    ) -> Int {
+        var hasher = Hasher()
+        hasher.combine(visuals.count)
+        for (id, visual) in visuals.sorted(by: { $0.key < $1.key }) {
+            hasher.combine(id)
+            hasher.combine(visual.mode.rawValue)
+            hasher.combine(visual.label)
+            hasher.combine(visual.valueText)
+            hasher.combine(visual.valuePercent.map { Int($0.rounded()) })
+            hasher.combine(Int((visual.severity * 100).rounded()))
+            hasher.combine(visual.iconKey)
+            hasher.combine(visual.toolTipOverride)
+            if visual.mode == .graph || chipPreset == .micro {
+                hasher.combine(visual.history.map { Int($0.rounded()) })
+            }
+        }
+        return hasher.finalize()
     }
 
     private static func fmt2(_ value: Double) -> String {

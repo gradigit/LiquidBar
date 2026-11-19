@@ -327,7 +327,7 @@ enum ClaudeStatusLineProxy {
         let standardInput = Pipe()
         let standardOutput = Pipe()
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-lc", command]
+        process.arguments = ["-c", command]
         process.standardInput = standardInput
         process.standardOutput = standardOutput
         process.standardError = FileHandle.standardError
@@ -368,7 +368,9 @@ enum ClaudeStatusLineProxy {
         }
 
         let shell = "/bin/sh"
-        let argumentStrings: [String] = [shell, "-lc", command]
+        // Plain `-c`, as Claude Code runs status-line commands; a login shell adds
+        // profile and path_helper work on every status-line refresh.
+        let argumentStrings: [String] = [shell, "-c", command]
         var arguments: [UnsafeMutablePointer<CChar>?] = argumentStrings.map { strdup($0) }
         arguments.append(nil)
         defer {
