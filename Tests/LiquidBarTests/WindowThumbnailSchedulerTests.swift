@@ -53,7 +53,10 @@ struct WindowThumbnailSchedulerTests {
         _ = scheduler.enqueue(prewarm)
         let result = scheduler.enqueue(switcher)
 
-        #expect(result.droppedQueued == [prewarm])
+        // The superseded request is reported separately so its waiters move to the
+        // replacement instead of being dropped.
+        #expect(result.droppedQueued.isEmpty)
+        #expect(result.replacedQueued == prewarm)
         #expect(result.trackedRequest == switcher)
         #expect(scheduler.finish(active.key) == [switcher])
     }
@@ -175,7 +178,7 @@ struct WindowThumbnailSchedulerTests {
         #expect(scheduler.debugQueuedRequests().map(\.windowId) == [interactive.windowId, switcher.windowId])
     }
 
-    @Test func staleInFlightRequestAllowsFreshFollowUpForSameKey() {
+    @Test func staleInFlightRequestIsJoinedInsteadOfCapturingTwice() {
         var scheduler = WindowThumbnailService.ThumbnailRequestScheduler(
             maxConcurrentCaptures: 1,
             maxQueuedRequests: 8
@@ -188,9 +191,12 @@ struct WindowThumbnailSchedulerTests {
         let refreshed = makeRequest(windowId: 5, producer: .switcher, generation: scheduler.currentGeneration(for: .switcher))
         let result = scheduler.enqueue(refreshed)
 
-        #expect(result.trackedRequest == refreshed)
+        // Waiters are delivered by their own generation, so the in-flight image
+        // serves the refreshed request; a second capture would be redundant.
+        #expect(result.trackedRequest == original)
         #expect(result.dispatch.isEmpty)
-        #expect(scheduler.finish(original.key) == [refreshed])
+        #expect(scheduler.debugQueuedRequests().isEmpty)
+        #expect(scheduler.finish(original.key).isEmpty)
     }
 
     @Test func interactiveInvalidationDropsQueuedHoverWorkBeforeDispatch() {

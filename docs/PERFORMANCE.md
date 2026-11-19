@@ -299,6 +299,18 @@ captures while the modifier is held. They use memory-only cached/prewarmed
 thumbnails during traversal and defer prewarm work after close, so
 ScreenCaptureKit does not compete with the animation.
 
+Because prewarm is the only source of switcher thumbnails, its cadence sets most
+of LiquidBar's background ScreenCaptureKit load (visible as `replayd` CPU). A
+prewarm pass runs immediately when the set of switchable windows changes, and at
+most every 15 seconds when only focus order, selection, or window sizes change;
+it does nothing while the window set is idle. Each pass re-captures a window only
+when its retained image is older than the prewarm reuse age (half the last-good
+retention, capped at 45 seconds). Last-good images of windows that are still open
+are exempt from the age sweep, so the switcher keeps showing a thumbnail after a
+long stretch in one window; closed windows are pruned and the per-preset entry and
+byte budgets still bound memory.
+`LIQUIDBAR_DISABLE_SWITCHER_THUMBNAIL_PREWARM=1` turns prewarm off entirely.
+
 The 8-second settle window gives switcher thumbnail prewarm time to populate
 memory caches before the timed interaction begins; keep it for scroll-only A/B
 unless the change under test is thumbnail loading itself.

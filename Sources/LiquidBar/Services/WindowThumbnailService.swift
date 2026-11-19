@@ -154,6 +154,9 @@ final class WindowThumbnailService {
             let trackedRequest: CaptureRequest?
             let dispatch: [CaptureRequest]
             let droppedQueued: [CaptureRequest]
+            /// A queued request that `trackedRequest` superseded for the same key.
+            /// Its waiters still want this image, so callers move them rather than drop them.
+            var replacedQueued: CaptureRequest? = nil
         }
 
         struct InvalidationResult {
@@ -227,11 +230,12 @@ final class WindowThumbnailService {
                 return EnqueueResult(trackedRequest: nil, dispatch: [], droppedQueued: [])
             }
 
+            // Always join an in-flight capture for the same key, even one whose own
+            // producer has since been invalidated: waiters are delivered by their own
+            // generation, and its fresh image serves them. Queuing behind it would
+            // capture the same window twice.
             if let existingInFlight = inFlightByKey[request.key]?.request {
-                if existingInFlight.identity == request.identity || isCurrent(existingInFlight) {
-                    return EnqueueResult(trackedRequest: existingInFlight, dispatch: [], droppedQueued: [])
-                }
-                return enqueueQueued(request)
+                return EnqueueResult(trackedRequest: existingInFlight, dispatch: [], droppedQueued: [])
             }
 
             if let existingQueued = queuedByKey[request.key]?.request {
@@ -243,7 +247,8 @@ final class WindowThumbnailService {
                     return EnqueueResult(
                         trackedRequest: request,
                         dispatch: [],
-                        droppedQueued: [existingQueued]
+                        droppedQueued: [],
+                        replacedQueued: existingQueued
                     )
                 }
                 return EnqueueResult(trackedRequest: existingQueued, dispatch: [], droppedQueued: [])
@@ -342,8 +347,8 @@ final class WindowThumbnailService {
         private func worstDroppableQueuedKey() -> ThumbnailRequestKey? {
             queuedByKey.values
                 .sorted { lhs, rhs in
-                    let lhsPriority = priority(for: lhs.request.producer)
-                    let rhsPriority = priority(for: rhs.request.producer)
+                    let lhsPriority = Self.priority(for: lhs.request.producer)
+                    let rhsPriority = Self.priority(for: rhs.request.producer)
                     if lhsPriority != rhsPriority {
                         return lhsPriority > rhsPriority
                     }
@@ -358,8 +363,8 @@ final class WindowThumbnailService {
         }
 
         private func compare(_ lhs: RankedRequest, _ rhs: RankedRequest) -> Bool {
-            let lhsPriority = priority(for: lhs.request.producer)
-            let rhsPriority = priority(for: rhs.request.producer)
+            let lhsPriority = Self.priority(for: lhs.request.producer)
+            let rhsPriority = Self.priority(for: rhs.request.producer)
             if lhsPriority != rhsPriority {
                 return lhsPriority < rhsPriority
             }
@@ -369,16 +374,19 @@ final class WindowThumbnailService {
             return lhs.request.windowId < rhs.request.windowId
         }
 
-        private func shouldReplace(_ existing: CaptureRequest, with incoming: CaptureRequest) -> Bool {
-            if incoming.generation != existing.generation {
+        func shouldReplace(_ existing: CaptureRequest, with incoming: CaptureRequest) -> Bool {
+            // Generations are counted per producer, so they are only comparable
+            // within one producer.
+            if incoming.producer == existing.producer {
                 return incoming.generation > existing.generation
             }
-            let existingPriority = priority(for: existing.producer)
-            let incomingPriority = priority(for: incoming.producer)
-            return incomingPriority < existingPriority
+            if !isCurrent(existing) {
+                return true
+            }
+            return Self.priority(for: incoming.producer) < Self.priority(for: existing.producer)
         }
 
-        private func priority(for producer: ThumbnailProducer) -> Int {
+        static func priority(for producer: ThumbnailProducer) -> Int {
             switch producer {
             case .interactive:
                 return 0
@@ -398,15 +406,32 @@ final class WindowThumbnailService {
     // Capture results are noisy if the user hasn't granted Screen Recording. Avoid log spam.
     private var didLogScreenRecordingMissing: Bool = false
     private var didRequestScreenRecordingAccess: Bool = false
+    // Each preflight is a TCC query. Captures arrive in bursts, so reuse a recent answer.
+    private var screenCaptureAccessCheckedAt: CFAbsoluteTime?
+    private var cachedScreenCaptureAccess: Bool = false
+    nonisolated static let screenCaptureAccessRecheckInterval: CFAbsoluteTime = 5.0
 
     // Cache window IDs -> SCWindow. Refresh periodically.
     private var cachedContentAt: CFAbsoluteTime = 0
     private var cachedWindowsById: [CGWindowID: SCWindow] = [:]
     private var isRefreshingContent: Bool = false
+    private var contentFetchFailedAt: CFAbsoluteTime?
+    private var isContentFetchScheduled: Bool = false
+    /// Window IDs from the most recent live-window prune.
+    private var knownLiveWindowIds: Set<CGWindowID> = []
     private var pendingContentCallbacks: [(windowId: CGWindowID, callback: (SCWindow?) -> Void)] = []
 
+    /// A waiter on a capture. Requests from different producers can share one capture,
+    /// so each waiter keeps its own producer/generation and is delivered only while
+    /// that producer has not been invalidated.
+    struct PendingCallback {
+        let producer: ThumbnailProducer
+        let generation: Int
+        let deliver: (NSImage?) -> Void
+    }
+
     private var imageCacheByKey: [ThumbnailRequestKey: CacheEntry] = [:]
-    private var callbacksByIdentity: [CaptureRequestIdentity: [(NSImage?) -> Void]] = [:]
+    private var callbacksByIdentity: [CaptureRequestIdentity: [PendingCallback]] = [:]
     private var scheduler = ThumbnailRequestScheduler()
     /// Last known-good image for a window, kept longer than the short TTL cache.
     /// Used to show previews for hidden/minimized windows when live capture fails.
@@ -551,7 +576,8 @@ final class WindowThumbnailService {
         targetSizePoints: CGSize,
         screenScale: CGFloat,
         producer: ThumbnailProducer = .prewarm,
-        preferCachedImage: Bool = false
+        preferCachedImage: Bool = false,
+        reuseImagesYoungerThan reuseAge: CFAbsoluteTime? = nil
     ) {
         let now = CFAbsoluteTimeGetCurrent()
         performMaintenance(now: now)
@@ -571,20 +597,70 @@ final class WindowThumbnailService {
             return
         }
 
+        let reuseWindow = max(Self.freshCacheTTL(for: producer), reuseAge ?? 0)
         if let entry = bestCachedEntry(windowId: windowId, targetSizePoints: targetSizePoints),
-           (now - entry.capturedAt) < Self.freshCacheTTL(for: producer) {
+           (now - entry.capturedAt) < reuseWindow {
+            return
+        }
+        if reuseAge != nil,
+           let entry = bestLastGoodEntry(windowId: windowId, targetSizePoints: targetSizePoints),
+           (now - entry.capturedAt) < reuseWindow {
             return
         }
 
         scheduleCapture(request)
     }
 
+    /// How old a retained image may be before switcher prewarm re-captures it. Half the
+    /// last-good retention, capped at 45 s, so images are refreshed before they expire.
+    var prewarmReuseAge: CFAbsoluteTime {
+        min(45.0, retentionPolicy.staleLastGoodAge * 0.5)
+    }
+
     func invalidateRequests(for producer: ThumbnailProducer) {
         let result = scheduler.invalidate(producer: producer)
-        dropCallbacks(for: result.droppedQueued)
+        requeueLiveWaiters(of: result.droppedQueued)
+    }
+
+    /// Invalidating one producer drops its queued requests, but waiters from other,
+    /// still-current producers may have attached to them. Re-queue those under a
+    /// request owned by the most important remaining producer instead of dropping them.
+    private func requeueLiveWaiters(of droppedRequests: [CaptureRequest]) {
+        for dropped in droppedRequests {
+            let waiters = callbacksByIdentity.removeValue(forKey: dropped.identity) ?? []
+            let queuedAt = requestQueuedAtByIdentity.removeValue(forKey: dropped.identity)
+            let live = waiters.filter {
+                $0.generation == scheduler.currentGeneration(for: $0.producer)
+            }
+            guard let lead = live.min(by: {
+                ThumbnailRequestScheduler.priority(for: $0.producer) <
+                    ThumbnailRequestScheduler.priority(for: $1.producer)
+            }) else { continue }
+
+            let replacement = CaptureRequest(
+                key: dropped.key,
+                windowId: dropped.windowId,
+                targetSizePoints: dropped.targetSizePoints,
+                screenScale: dropped.screenScale,
+                producer: lead.producer,
+                generation: lead.generation
+            )
+            let result = scheduler.enqueue(replacement)
+            guard let tracked = result.trackedRequest else { continue }
+            if let replaced = result.replacedQueued {
+                transferWaiters(from: replaced.identity, to: tracked.identity)
+            }
+            callbacksByIdentity[tracked.identity, default: []].append(contentsOf: live)
+            if requestQueuedAtByIdentity[tracked.identity] == nil {
+                requestQueuedAtByIdentity[tracked.identity] = queuedAt ?? CACurrentMediaTime()
+            }
+            dropCallbacks(for: result.droppedQueued)
+            dispatchCaptures(result.dispatch)
+        }
     }
 
     func pruneToLiveWindowIds(_ liveWindowIds: Set<CGWindowID>) {
+        knownLiveWindowIds = liveWindowIds
         imageCacheByKey = imageCacheByKey.filter { liveWindowIds.contains($0.key.windowId) }
         lastGoodImageByKey = lastGoodImageByKey.filter { liveWindowIds.contains($0.key.windowId) }
         cachedWindowsById = cachedWindowsById.filter { liveWindowIds.contains($0.key) }
@@ -608,7 +684,7 @@ final class WindowThumbnailService {
 
     func trimForMemoryPressure() -> MemorySummary {
         let result = scheduler.invalidate(producer: .prewarm)
-        dropCallbacks(for: result.droppedQueued)
+        requeueLiveWaiters(of: result.droppedQueued)
         imageCacheByKey = imageCacheByKey.filter { $0.key.tier != .large }
         lastGoodImageByKey.removeAll(keepingCapacity: false)
         enforceRetentionBudgets()
@@ -632,18 +708,45 @@ final class WindowThumbnailService {
     ) {
         let result = scheduler.enqueue(request)
         let now = CACurrentMediaTime()
-        if let completion, let trackedRequest = result.trackedRequest {
-            callbacksByIdentity[trackedRequest.identity, default: []].append(completion)
-            requestQueuedAtByIdentity[trackedRequest.identity, default: now] = now
-        } else if let trackedRequest = result.trackedRequest {
-            requestQueuedAtByIdentity[trackedRequest.identity, default: now] = now
+        if let trackedRequest = result.trackedRequest {
+            if let replaced = result.replacedQueued {
+                transferWaiters(from: replaced.identity, to: trackedRequest.identity)
+            }
+            if let completion {
+                callbacksByIdentity[trackedRequest.identity, default: []].append(
+                    PendingCallback(
+                        producer: request.producer,
+                        generation: request.generation,
+                        deliver: completion
+                    )
+                )
+            }
+            if requestQueuedAtByIdentity[trackedRequest.identity] == nil {
+                requestQueuedAtByIdentity[trackedRequest.identity] = now
+            }
         }
         dropCallbacks(for: result.droppedQueued)
         dispatchCaptures(result.dispatch)
     }
 
+    private func transferWaiters(from old: CaptureRequestIdentity, to new: CaptureRequestIdentity) {
+        guard old != new else { return }
+        if let moved = callbacksByIdentity.removeValue(forKey: old) {
+            callbacksByIdentity[new, default: []].append(contentsOf: moved)
+        }
+        if let queuedAt = requestQueuedAtByIdentity.removeValue(forKey: old) {
+            requestQueuedAtByIdentity[new] = min(queuedAt, requestQueuedAtByIdentity[new] ?? queuedAt)
+        }
+    }
+
     private func dispatchCaptures(_ requests: [CaptureRequest]) {
         for request in requests {
+            #if DEBUG
+            if let debugCaptureHandler {
+                debugCaptureHandler(request)
+                continue
+            }
+            #endif
             performCapture(request)
         }
     }
@@ -659,9 +762,9 @@ final class WindowThumbnailService {
         let captureStart = CACurrentMediaTime()
         let queuedAt = requestQueuedAtByIdentity[request.identity] ?? captureStart
         // Note: macOS typically does not list an app in Screen Recording privacy settings
-        // until it has attempted to request access. We only request when the user has
-        // explicitly enabled previews (this codepath).
-        let screenRecordingMissingAtStart = !CGPreflightScreenCaptureAccess()
+        // until it has attempted to request access. We only reach here when a thumbnail
+        // consumer (hover previews or the switcher) asked for an image.
+        let screenRecordingMissingAtStart = !hasScreenCaptureAccess(now: CFAbsoluteTimeGetCurrent())
         if screenRecordingMissingAtStart {
             if !didLogScreenRecordingMissing {
                 Log.event.warning("Screen Recording permission missing; window previews will be blank until enabled in System Settings -> Privacy & Security -> Screen Recording.")
@@ -669,7 +772,10 @@ final class WindowThumbnailService {
             }
 
             let env = ProcessInfo.processInfo.environment
-            guard Self.shouldAttemptScreenCapturePermissionFlow(environment: env) else {
+            // After the one-time prompt, further attempts cannot succeed until access is
+            // granted; skip them instead of paying for ScreenCaptureKit work each time.
+            guard Self.shouldAttemptScreenCapturePermissionFlow(environment: env),
+                  !didRequestScreenRecordingAccess else {
                 recordThumbnailCaptureEvent(
                     request: request,
                     outcome: "screen_recording_missing",
@@ -785,6 +891,24 @@ final class WindowThumbnailService {
         }
     }
 
+    private func hasScreenCaptureAccess(now: CFAbsoluteTime) -> Bool {
+        if Self.shouldRecheckScreenCaptureAccess(now: now, lastCheckedAt: screenCaptureAccessCheckedAt) {
+            cachedScreenCaptureAccess = CGPreflightScreenCaptureAccess()
+            screenCaptureAccessCheckedAt = now
+        }
+        return cachedScreenCaptureAccess
+    }
+
+    nonisolated static func shouldRecheckScreenCaptureAccess(
+        now: CFAbsoluteTime,
+        lastCheckedAt: CFAbsoluteTime?
+    ) -> Bool {
+        guard let lastCheckedAt else { return true }
+        // A clock step backwards also forces a fresh check.
+        let elapsed = now - lastCheckedAt
+        return elapsed < 0 || elapsed >= screenCaptureAccessRecheckInterval
+    }
+
     nonisolated static func shouldAttemptScreenCapturePermissionFlow(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
@@ -794,15 +918,11 @@ final class WindowThumbnailService {
 
     private func completeCapture(request: CaptureRequest, image: NSImage?) {
         requestQueuedAtByIdentity.removeValue(forKey: request.identity)
-        let shouldDeliver = scheduler.isCurrent(request)
         let callbacks = callbacksByIdentity.removeValue(forKey: request.identity) ?? []
         let nextDispatch = scheduler.finish(request.key)
-        guard shouldDeliver else {
-            dispatchCaptures(nextDispatch)
-            return
-        }
-        for callback in callbacks {
-            callback(image)
+        for callback in callbacks where
+            callback.generation == scheduler.currentGeneration(for: callback.producer) {
+            callback.deliver(image)
         }
         dispatchCaptures(nextDispatch)
     }
@@ -916,7 +1036,14 @@ final class WindowThumbnailService {
 
     private func sweepStaleEntries(now: CFAbsoluteTime) {
         imageCacheByKey = imageCacheByKey.filter { (now - $0.value.capturedAt) <= retentionPolicy.staleCacheAge }
-        lastGoodImageByKey = lastGoodImageByKey.filter { (now - $0.value.capturedAt) <= retentionPolicy.staleLastGoodAge }
+        // Last-good images of windows that are still open are kept past the age limit:
+        // live Cmd-Tab sessions do not capture, so dropping them would leave the switcher
+        // showing icons after the user sits in one window for a while. Closed windows are
+        // pruned in pruneToLiveWindowIds, and the entry/byte budgets still cap memory.
+        lastGoodImageByKey = lastGoodImageByKey.filter {
+            (now - $0.value.capturedAt) <= retentionPolicy.staleLastGoodAge
+                || knownLiveWindowIds.contains($0.key.windowId)
+        }
     }
 
     private func enforceRetentionBudgets() {
@@ -1048,6 +1175,30 @@ final class WindowThumbnailService {
     }
 
     #if DEBUG
+    /// Tests set this to intercept dispatched captures instead of calling ScreenCaptureKit.
+    var debugCaptureHandler: ((CaptureRequest) -> Void)?
+
+    func debugScheduleCapture(
+        windowId: CGWindowID,
+        targetSizePoints: CGSize,
+        producer: ThumbnailProducer,
+        completion: @escaping (NSImage?) -> Void
+    ) {
+        let request = CaptureRequest(
+            key: Self.requestKey(windowId: windowId, targetSizePoints: targetSizePoints),
+            windowId: windowId,
+            targetSizePoints: targetSizePoints,
+            screenScale: 2.0,
+            producer: producer,
+            generation: scheduler.currentGeneration(for: producer)
+        )
+        scheduleCapture(request, completion: completion)
+    }
+
+    func debugCompleteCapture(_ request: CaptureRequest, image: NSImage?) {
+        completeCapture(request: request, image: image)
+    }
+
     func debugStoreCachedThumbnail(
         windowId: CGWindowID,
         targetSizePoints: CGSize,
@@ -1151,15 +1302,70 @@ final class WindowThumbnailService {
     }
     #endif
 
+    enum ShareableContentLookup: Equatable {
+        case useCached
+        case failFast
+        case fetch
+        /// Join the next fetch, which may start no sooner than this many seconds from now.
+        case fetchAfter(CFAbsoluteTime)
+    }
+
+    /// Decides whether resolving a window needs a full SCShareableContent fetch, which
+    /// enumerates every window in replayd/WindowServer.
+    nonisolated static func shareableContentLookup(
+        windowInCache: Bool,
+        contentAge: CFAbsoluteTime,
+        timeSinceFetchFailure: CFAbsoluteTime?,
+        contentTTL: CFAbsoluteTime = 12.0,
+        failureBackoff: CFAbsoluteTime = 10.0,
+        minFetchInterval: CFAbsoluteTime = 1.0
+    ) -> ShareableContentLookup {
+        if windowInCache, contentAge >= 0, contentAge < contentTTL {
+            return .useCached
+        }
+        if let timeSinceFetchFailure, timeSinceFetchFailure >= 0, timeSinceFetchFailure < failureBackoff {
+            // A known window's SCWindow from the last good list is still a usable filter.
+            return windowInCache ? .useCached : .failFast
+        }
+        // A window missing from a list fetched moments ago (e.g. several windows opening
+        // at once): wait for one more fetch instead of starting back-to-back enumerations.
+        if contentAge >= 0, contentAge < minFetchInterval {
+            return .fetchAfter(minFetchInterval - contentAge)
+        }
+        return .fetch
+    }
+
     private func resolveSCWindow(windowId: CGWindowID, completion: @escaping (SCWindow?) -> Void) {
         let now = CFAbsoluteTimeGetCurrent()
-        if let w = cachedWindowsById[windowId], (now - cachedContentAt) < contentCacheTTL {
-            completion(w)
-            return
+        switch Self.shareableContentLookup(
+            windowInCache: cachedWindowsById[windowId] != nil,
+            contentAge: now - cachedContentAt,
+            timeSinceFetchFailure: contentFetchFailedAt.map { now - $0 },
+            contentTTL: contentCacheTTL
+        ) {
+        case .useCached:
+            completion(cachedWindowsById[windowId])
+        case .failFast:
+            completion(nil)
+        case .fetch:
+            pendingContentCallbacks.append((windowId: windowId, callback: completion))
+            startShareableContentFetch()
+        case .fetchAfter(let delay):
+            pendingContentCallbacks.append((windowId: windowId, callback: completion))
+            guard !isRefreshingContent, !isContentFetchScheduled else { return }
+            isContentFetchScheduled = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.isContentFetchScheduled = false
+                    self.startShareableContentFetch()
+                }
+            }
         }
+    }
 
-        pendingContentCallbacks.append((windowId: windowId, callback: completion))
-        guard !isRefreshingContent else { return }
+    private func startShareableContentFetch() {
+        guard !isRefreshingContent, !pendingContentCallbacks.isEmpty else { return }
         isRefreshingContent = true
 
         SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: false) { [weak self] content, error in
@@ -1167,11 +1373,21 @@ final class WindowThumbnailService {
                 guard let self else { return }
                 self.isRefreshingContent = false
 
-                if let error {
+                guard let content else {
+                    // Keep caches intact: an empty list here means "unknown", not
+                    // "every window closed". Back off before trying again.
                     Log.event.debug("SCShareableContent fetch failed: \(String(describing: error))")
+                    self.contentFetchFailedAt = CFAbsoluteTimeGetCurrent()
+                    let callbacks = self.pendingContentCallbacks
+                    self.pendingContentCallbacks.removeAll(keepingCapacity: false)
+                    for entry in callbacks {
+                        entry.callback(nil)
+                    }
+                    return
                 }
+                self.contentFetchFailedAt = nil
 
-                let windows = content?.windows ?? []
+                let windows = content.windows
                 var map: [CGWindowID: SCWindow] = [:]
                 map.reserveCapacity(windows.count)
                 for w in windows {
