@@ -78,13 +78,33 @@ enum CLI {
         print("Wrote default config to: \(path.path)")
     }
 
+    /// Claude Code refreshes its status line many times a minute per session. When the
+    /// usage is unchanged, only rewrite the cache once this much time has passed, so its
+    /// `fetchedAt` stays fresh without a disk write and LiquidBar re-render per refresh.
+    static let claudeCacheRewriteInterval: TimeInterval = 60
+
     static func ingestClaudeUsage(_ data: Data, directory: URL = Config.configDirectory) throws -> AIUsageSnapshot? {
+        try ingestClaudeUsageReportingChange(data, directory: directory).snapshot
+    }
+
+    static func ingestClaudeUsageReportingChange(
+        _ data: Data,
+        directory: URL = Config.configDirectory,
+        now: Date = Date()
+    ) throws -> (snapshot: AIUsageSnapshot?, changed: Bool) {
         guard data.count <= 128 * 1024 else {
             throw CocoaError(.fileReadTooLarge)
         }
-        guard let snapshot = try ClaudeStatusLineUsageParser.parse(data) else { return nil }
+        guard let snapshot = try ClaudeStatusLineUsageParser.parse(data) else { return (nil, false) }
+        if let cached = AIUsageCache.read(service: .claude, directory: directory, now: now),
+           AIUsageSnapshot.sameUsage(cached, snapshot) {
+            let age = now.timeIntervalSince(cached.fetchedAt)
+            if age >= 0, age < claudeCacheRewriteInterval {
+                return (cached, false)
+            }
+        }
         try AIUsageCache.write(snapshot, directory: directory)
-        return snapshot
+        return (snapshot, true)
     }
 
     static func claudeStatusLineText(_ snapshot: AIUsageSnapshot?) -> String {
@@ -102,9 +122,9 @@ enum CLI {
     private static func ingestClaudeUsageFromStandardInput() {
         do {
             let data = try readBoundedStandardInput()
-            let snapshot = try ingestClaudeUsage(data)
-            print(claudeStatusLineText(snapshot))
-            postAIUsageChangeIfNeeded(snapshot)
+            let result = try ingestClaudeUsageReportingChange(data)
+            print(claudeStatusLineText(result.snapshot))
+            postAIUsageChangeIfNeeded(changed: result.changed)
         } catch {
             fputs("LiquidBar Claude usage bridge: \(error.localizedDescription)\n", stderr)
             print("Claude")
@@ -114,8 +134,9 @@ enum CLI {
     private static func proxyClaudeStatusLineFromStandardInput() {
         do {
             let input = try readBoundedStandardInput()
-            let snapshot = try? ingestClaudeUsage(input)
-            postAIUsageChangeIfNeeded(snapshot)
+            let result = try? ingestClaudeUsageReportingChange(input)
+            let snapshot = result?.snapshot
+            postAIUsageChangeIfNeeded(changed: result?.changed == true)
             if let command = try ClaudeStatusLineBridgeManager.live().originalCommand() {
                 let exitCode = try ClaudeStatusLineProxy.forwardToOriginalCommand(command, input: input)
                 Darwin.exit(exitCode)
@@ -156,8 +177,8 @@ enum CLI {
         return data
     }
 
-    private static func postAIUsageChangeIfNeeded(_ snapshot: AIUsageSnapshot?) {
-        guard snapshot != nil else { return }
+    private static func postAIUsageChangeIfNeeded(changed: Bool) {
+        guard changed else { return }
         DistributedNotificationCenter.default().postNotificationName(
             AIUsageCache.didChangeNotification,
             object: nil,

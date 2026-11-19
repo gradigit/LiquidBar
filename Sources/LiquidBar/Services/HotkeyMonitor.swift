@@ -367,9 +367,11 @@ final class HotkeyMonitor {
         _currentShortcutForTap
     }
 
+    /// `shouldHandleMatchedPress` is evaluated only for a press that matches the
+    /// shortcut; the tap sees every keystroke system-wide, and the check is not free.
     static func eventTapDecision(
         context: EventTapContext,
-        shouldHandleMatchedPress: Bool
+        shouldHandleMatchedPress: @autoclosure () -> Bool
     ) -> EventTapDecision {
         guard let shortcut = context.shortcut else { return .passThrough }
 
@@ -389,7 +391,7 @@ final class HotkeyMonitor {
         ) else {
             return .passThrough
         }
-        return shouldHandleMatchedPress ? .swallowMatchedPress(pressContext) : .passThrough
+        return shouldHandleMatchedPress() ? .swallowMatchedPress(pressContext) : .passThrough
     }
 
     private static func shouldReleaseEventTapSession(

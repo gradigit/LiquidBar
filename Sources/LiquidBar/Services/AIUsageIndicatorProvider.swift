@@ -54,6 +54,22 @@ struct AIUsageSnapshot: Codable, Equatable, Sendable {
         guard let reset = displayWindow.resetsAt else { return true }
         return reset > date
     }
+
+    /// Same usage data, ignoring when it was fetched. `fetchedAt` changes on every
+    /// Claude status-line refresh, so plain `==` would treat each refresh as a change.
+    static func sameUsage(_ lhs: AIUsageSnapshot?, _ rhs: AIUsageSnapshot?) -> Bool {
+        switch (lhs, rhs) {
+        case (nil, nil):
+            return true
+        case let (lhs?, rhs?):
+            return lhs.service == rhs.service
+                && lhs.fiveHour == rhs.fiveHour
+                && lhs.weekly == rhs.weekly
+                && lhs.other == rhs.other
+        default:
+            return false
+        }
+    }
 }
 
 enum ClaudeStatusLineUsageParser {
@@ -390,6 +406,9 @@ private final class CodexResponseAccumulator: @unchecked Sendable {
 final class AIUsageIndicatorProvider {
     private static let codexRefreshInterval: UInt64 = 10 * 60 * 1_000_000_000
     private static let codexRetryInterval: UInt64 = 2 * 60 * 1_000_000_000
+    // Signing in rewrites ~/.codex auth, which the auth watcher turns into an immediate
+    // refresh, so polling a signed-out account every 2 minutes only spawns codex for nothing.
+    private static let codexSignedOutRetryInterval: UInt64 = 30 * 60 * 1_000_000_000
     private static let codexCacheMaxAge: TimeInterval = 30 * 60
     private static let claudeFallbackCacheMaxAge: TimeInterval = 6 * 60 * 60
 
@@ -400,6 +419,7 @@ final class AIUsageIndicatorProvider {
     private var codexAuthFileWatcher: CodexAuthFileWatcher?
     private var codexAuthRevision: UInt64 = 0
     private var codexLastSuccessfulAuthRevision: UInt64 = 0
+    private var codexLastFailureWasSignedOut = false
     private var codexRefreshInFlight = false
     private var codexRefreshRequested = false
     private var codexEnabled = false
@@ -524,7 +544,14 @@ final class AIUsageIndicatorProvider {
             while !Task.isCancelled {
                 guard let self else { return }
                 let succeeded = await self.refreshCodex()
-                let interval = succeeded ? Self.codexRefreshInterval : Self.codexRetryInterval
+                let interval: UInt64
+                if succeeded {
+                    interval = Self.codexRefreshInterval
+                } else if self.codexLastFailureWasSignedOut {
+                    interval = Self.codexSignedOutRetryInterval
+                } else {
+                    interval = Self.codexRetryInterval
+                }
                 try? await Task.sleep(nanoseconds: interval)
             }
         }
@@ -581,15 +608,20 @@ final class AIUsageIndicatorProvider {
             }
             snapshots[.codex] = snapshot
             codexLastSuccessfulAuthRevision = authRevision
+            codexLastFailureWasSignedOut = false
             try? AIUsageCache.write(snapshot)
             onChange?()
             return true
         } catch {
             guard codexEnabled, !Task.isCancelled else { return false }
             if case CodexAppServerError.notAuthenticated = error {
+                codexLastFailureWasSignedOut = true
                 clearCodexSnapshot()
-            } else if codexLastSuccessfulAuthRevision != codexAuthRevision {
-                clearCodexSnapshot()
+            } else {
+                codexLastFailureWasSignedOut = false
+                if codexLastSuccessfulAuthRevision != codexAuthRevision {
+                    clearCodexSnapshot()
+                }
             }
             return false
         }
@@ -606,7 +638,7 @@ final class AIUsageIndicatorProvider {
     private func reloadCachedSnapshot(for service: AIUsageService, notify: Bool = true) {
         let previous = snapshots[service]
         snapshots[service] = Self.readCachedSnapshot(for: service)
-        if notify, previous != snapshots[service] {
+        if notify, !AIUsageSnapshot.sameUsage(previous, snapshots[service]) {
             onChange?()
         }
     }
