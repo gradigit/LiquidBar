@@ -216,6 +216,11 @@ final class EventLoop {
     private var switcherThumbnailWorkItem: DispatchWorkItem?
     private var switcherPrewarmWorkItem: DispatchWorkItem?
     private var switcherPrewarmSignature: String = ""
+    private var switcherPrewarmActivitySignature: String = ""
+    private var lastSwitcherPrewarmAt: CFAbsoluteTime = 0
+    /// Focus/order/size churn re-runs prewarm at most this often. New or closed windows
+    /// re-run it immediately.
+    nonisolated static let switcherPrewarmActivityInterval: CFAbsoluteTime = 15.0
     private var switcherSelectionVisualUpdateScheduled = false
     private var pendingSwitcherSelectionVisualUpdate: (index: Int, token: UInt64)?
     private var switcherSession = SwitcherHotkeySession()
@@ -3084,13 +3089,17 @@ final class EventLoop {
         }
     }
 
-    private func makeSwitcherPrewarmSignature(windows: [WindowInfo], selectedIndex: Int) -> String {
-        let ids = windows.map { info in
-            let width = Int(info.bounds.width.rounded())
-            let height = Int(info.bounds.height.rounded())
-            return "\(info.id.raw):\(width)x\(height)"
-        }.joined(separator: ",")
-        return "\(config.switcherLayoutStyle.rawValue)|\(config.glassStyle.rawValue)|\(selectedIndex)|\(ids)"
+    /// Prewarm only needs to re-run when the set of switchable windows (or the panel
+    /// style) changes. MRU order, selection, and window sizes change on nearly every
+    /// focus change or resize; including them made prewarm re-run constantly, and
+    /// each run could start ScreenCaptureKit work in replayd and WindowServer.
+    nonisolated static func switcherPrewarmSignature(
+        layoutStyle: SwitcherLayoutStyle,
+        glassStyle: GlassStyle,
+        windowIds: [UInt32]
+    ) -> String {
+        let ids = windowIds.sorted().map(String.init).joined(separator: ",")
+        return "\(layoutStyle.rawValue)|\(glassStyle.rawValue)|\(ids)"
     }
 
     private func scheduleSwitcherPrewarm() {
@@ -3134,8 +3143,22 @@ final class EventLoop {
             focusedWindowId: focusedId,
             initialDirection: 1
         )
-        let signature = makeSwitcherPrewarmSignature(windows: windows, selectedIndex: selected)
-        guard signature != switcherPrewarmSignature else { return }
+        let signature = Self.switcherPrewarmSignature(
+            layoutStyle: config.switcherLayoutStyle,
+            glassStyle: config.glassStyle,
+            windowIds: windows.map(\.id.raw)
+        )
+        let activitySignature = Self.switcherPrewarmActivitySignature(
+            windows: windows,
+            selectedIndex: selected
+        )
+        let now = CFAbsoluteTimeGetCurrent()
+        guard Self.shouldRunSwitcherPrewarm(
+            windowSetChanged: signature != switcherPrewarmSignature,
+            activityChanged: activitySignature != switcherPrewarmActivitySignature,
+            now: now,
+            lastPrewarmAt: lastSwitcherPrewarmAt
+        ) else { return }
 
         let panel = ensureSwitcherPanel()
         panel.setAnimationProfile(config.animationProfile)
@@ -3147,6 +3170,33 @@ final class EventLoop {
         )
         prefetchSwitcherThumbnails(windows: windows, selectedIndex: selected, targetScreen: targetScreen)
         switcherPrewarmSignature = signature
+        switcherPrewarmActivitySignature = activitySignature
+        lastSwitcherPrewarmAt = now
+    }
+
+    /// Order, selection, and sizes: changes that may leave switcher thumbnails stale
+    /// or mis-sized, but don't need an immediate pass.
+    private nonisolated static func switcherPrewarmActivitySignature(
+        windows: [WindowInfo],
+        selectedIndex: Int
+    ) -> String {
+        let entries = windows.map { info in
+            "\(info.id.raw):\(Int(info.bounds.width.rounded()))x\(Int(info.bounds.height.rounded()))"
+        }
+        return "\(selectedIndex)|\(entries.joined(separator: ","))"
+    }
+
+    nonisolated static func shouldRunSwitcherPrewarm(
+        windowSetChanged: Bool,
+        activityChanged: Bool,
+        now: CFAbsoluteTime,
+        lastPrewarmAt: CFAbsoluteTime,
+        activityInterval: CFAbsoluteTime = switcherPrewarmActivityInterval
+    ) -> Bool {
+        if windowSetChanged { return true }
+        guard activityChanged else { return false }
+        let elapsed = now - lastPrewarmAt
+        return elapsed < 0 || elapsed >= activityInterval
     }
 
     nonisolated static func switcherPrewarmDelay(
@@ -3337,12 +3387,17 @@ final class EventLoop {
                 selected: index == selectedIndex,
                 aspectRatio: WindowSwitcherPanel.aspectRatio(for: info.bounds)
             )
+            // Live Cmd-Tab sessions do not capture (docs/PERFORMANCE.md), so prewarm is
+            // what keeps switcher thumbnails present. Reuse anything younger than the
+            // service's prewarm reuse age (well inside last-good retention) instead of
+            // re-capturing on every pass.
             thumbnailService.prefetchWindowThumbnail(
                 windowId: CGWindowID(info.id.raw),
                 targetSizePoints: targetSize,
                 screenScale: fallbackScale,
                 producer: ThumbnailCaptureContext.prewarm.producer,
-                preferCachedImage: info.isHidden || info.isMinimized
+                preferCachedImage: info.isHidden || info.isMinimized,
+                reuseImagesYoungerThan: thumbnailService.prewarmReuseAge
             )
         }
     }
