@@ -122,6 +122,8 @@ final class AXObserverService {
     private var onEvent: EventHandler?
     private var debounceWorkItem: DispatchWorkItem?
     private let debounceDelay: TimeInterval = 0.02
+    private let minimumFlushInterval: TimeInterval = 0.25
+    private var lastFlushAt: CFAbsoluteTime?
     private var pendingReasons: Set<EventReason> = []
     private var pendingSourcePids: Set<pid_t> = []
     private var pendingNotifications: [String] = []
@@ -413,9 +415,21 @@ final class AXObserverService {
             pendingGeometryChangeWhilePrimaryButtonDown
             || observedGeometryChangeWhilePrimaryButtonDown
 
-        debounceWorkItem?.cancel()
+        // Throttle, not debounce: a flush already scheduled absorbs this event. With a
+        // cancel-and-reschedule debounce, a stream of events spaced just over 20 ms
+        // apart (a terminal title spinner) flushed every event, and each flush runs a
+        // full window inventory and bar update.
+        guard debounceWorkItem == nil else { return }
+        let delay = Self.flushDelay(
+            now: CFAbsoluteTimeGetCurrent(),
+            lastFlushAt: lastFlushAt,
+            minimumDelay: debounceDelay,
+            minimumFlushInterval: minimumFlushInterval
+        )
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
+            self.debounceWorkItem = nil
+            self.lastFlushAt = CFAbsoluteTimeGetCurrent()
             let batch = EventBatch(
                 reasons: self.pendingReasons,
                 sourcePids: self.pendingSourcePids,
@@ -430,7 +444,21 @@ final class AXObserverService {
             self.onEvent?(batch)
         }
         debounceWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + debounceDelay, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    /// The first event after a quiet period flushes after `minimumDelay`; events in a
+    /// busy stream are batched so flushes are at least `minimumFlushInterval` apart.
+    nonisolated static func flushDelay(
+        now: CFAbsoluteTime,
+        lastFlushAt: CFAbsoluteTime?,
+        minimumDelay: TimeInterval,
+        minimumFlushInterval: TimeInterval
+    ) -> TimeInterval {
+        guard let lastFlushAt else { return minimumDelay }
+        let elapsed = now - lastFlushAt
+        guard elapsed >= 0 else { return minimumDelay }
+        return max(minimumDelay, minimumFlushInterval - elapsed)
     }
 }
 

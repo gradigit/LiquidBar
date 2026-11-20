@@ -702,9 +702,13 @@ final class EventLoop {
         }
 
         for name in activityNames {
+            // Activation only moves focus; it does not change per-app info, AX window
+            // snapshots, or off-screen windows, so keep those caches (a single Cmd-Tab
+            // posts both deactivate and activate). Hide/unhide still clears them.
+            let invalidatesCaches = Self.workspaceActivityInvalidatesCaches(name)
             let obs = workspaceNC.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    self?.markWindowRefreshNeeded(invalidateCaches: true)
+                    self?.markWindowRefreshNeeded(invalidateCaches: invalidatesCaches)
                     self?.scheduleWorkspaceRefresh()
                 }
             }
@@ -737,6 +741,18 @@ final class EventLoop {
             }
             workspaceAppObservers.append(obs)
         }
+    }
+
+    /// How long window adjustment may go without a trigger. With AX observers active,
+    /// moves, resizes, and new windows already trigger it; the fallback only catches
+    /// changes no event reported, so it can run much less often.
+    nonisolated static func windowAdjustmentFallbackInterval(axObserverActive: Bool) -> CFAbsoluteTime {
+        axObserverActive ? 10.0 : 2.0
+    }
+
+    nonisolated static func workspaceActivityInvalidatesCaches(_ name: NSNotification.Name) -> Bool {
+        name != NSWorkspace.didActivateApplicationNotification
+            && name != NSWorkspace.didDeactivateApplicationNotification
     }
 
     private func pausePollingWhileInactive() {
@@ -887,13 +903,16 @@ final class EventLoop {
                     spacesService: spacesService
                 )
             }
+            // One on-screen WindowServer list per enumeration, shared by fullscreen
+            // suppression and window adjustment below.
+            let onScreenWindowList = windowManager.takeFullscreenWindowListSnapshot()
             let fullscreenObservation = PerformanceMonitor.shared.measureSegment(
                 "fullscreen_suppression",
                 thresholdMs: 40.0
             ) {
                 panelManager.reconcileFullscreenWindowSuppression(
                     windows: observedWindows,
-                    windowServerSnapshot: windowManager.takeFullscreenWindowListSnapshot(),
+                    windowServerSnapshot: onScreenWindowList,
                     config: config,
                     renderer: renderer
                 )
@@ -995,7 +1014,8 @@ final class EventLoop {
                     && !isWindowLayoutMemoryRestoreActive
                     && !isDragging
                     && !isUserDragActive
-                    && (hasNewWindows || movedTrigger || axEventTrigger || (now - lastAdjustCheck > 2.0))
+                    && (hasNewWindows || movedTrigger || axEventTrigger
+                        || (now - lastAdjustCheck > Self.windowAdjustmentFallbackInterval(axObserverActive: isAXObserverActive)))
                     // Avoid running heavy AX mutations while Spaces are transitioning.
                     && (now - lastSpaceChangeAt > 0.6)
                     && !windows.isEmpty
@@ -1004,7 +1024,7 @@ final class EventLoop {
                         "adjust_windows",
                         thresholdMs: 120.0
                     ) {
-                        adjustWindows()
+                        adjustWindows(onScreenWindowList: onScreenWindowList)
                     }
                     lastAdjustCheck = now
                     pendingAXWindowAdjustmentCheck = false
@@ -6111,7 +6131,7 @@ final class EventLoop {
 
     // MARK: - Window Adjustment
 
-    private func adjustWindows() {
+    private func adjustWindows(onScreenWindowList: [[CFString: Any]]? = nil) {
         let fullscreenDisplayIds = panelManager.appFullscreenDisplayIds
             .union(panelManager.mediaFullscreenDisplayIds)
         let panelInfos = panelManager.allPanels.compactMap { panel -> AccessibilityService.PanelInfo? in
@@ -6122,7 +6142,7 @@ final class EventLoop {
                 position: panel.position
             )
         }
-        AccessibilityService.adjustWindowsForTaskbar(panels: panelInfos)
+        AccessibilityService.adjustWindowsForTaskbar(panels: panelInfos, windowList: onScreenWindowList)
     }
 
     // MARK: - Helpers

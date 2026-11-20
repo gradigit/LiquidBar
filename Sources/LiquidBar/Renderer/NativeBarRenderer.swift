@@ -54,7 +54,7 @@ struct NativeTextOverlayItem: Sendable {
     var slotHeight: Float?
 }
 
-struct NativeDecoration {
+struct NativeDecoration: Equatable {
     enum Kind {
         case hover
         case focus
@@ -343,6 +343,19 @@ final class NativeBarRenderer {
 
     func snapshot(displayId: CGDirectDisplayID) -> NativeBarSnapshot? {
         snapshotsByDisplay[displayId]
+    }
+
+    /// True when the snapshot changed since the view last applied it; clears the flag.
+    /// Unknown displays report true so a caller never skips a needed apply.
+    func takeNeedsLayerSync(displayId: CGDirectDisplayID) -> Bool {
+        guard let needsSync = panelStates[displayId]?.needsLayerSync else { return true }
+        panelStates[displayId]?.needsLayerSync = false
+        return needsSync
+    }
+
+    /// Records that the view now shows the current snapshot.
+    func markLayerSynced(displayId: CGDirectDisplayID) {
+        panelStates[displayId]?.needsLayerSync = false
     }
 
     func nativeTextOverlayItems(displayId: CGDirectDisplayID) -> [NativeTextOverlayItem] {
@@ -818,6 +831,9 @@ final class NativeBarRenderer {
             nativeTextItems: nativeTextOverlayItems(displayId: displayId),
             decorations: decorations
         )
+        // Every snapshot change funnels through here, so this is the one place that
+        // marks the view as needing a re-apply.
+        panelStates[displayId]?.needsLayerSync = true
     }
 
     private func applyDragPresentation(

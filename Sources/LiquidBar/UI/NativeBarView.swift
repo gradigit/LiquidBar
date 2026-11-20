@@ -105,6 +105,11 @@ final class NativeBarView: NSView {
     private var scrollAccumulator: CGFloat = 0
     private var nativeTextOverlayView: PassthroughOverlayView?
     private var nativeTextLabels: [NSTextField] = []
+    /// Decorations currently represented by `decorationContainerLayer.sublayers`, by index.
+    private var appliedDecorations: [NativeDecoration] = []
+    private var appliedDecorationLayoutKey: DecorationLayoutKey?
+    /// Inputs last applied to each label in `nativeTextLabels` (nil = hidden/unset).
+    private var nativeTextLabelKeys: [NativeTextLabelKey?] = []
     private var itemToolTipKeyByIndex: [Int: String] = [:]
     private var itemToolTipTextByKey: [String: String] = [:]
     private var systemIndicatorToolTipKeys: Set<String> = []
@@ -206,6 +211,22 @@ final class NativeBarView: NSView {
         trackingArea = area
     }
 
+    /// Set when the view was re-parented (e.g. glass rebuild) or resized, so the next
+    /// display-link frame re-applies the snapshot even if the renderer's did not change.
+    private(set) var needsSnapshotReapply = true
+
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        needsSnapshotReapply = true
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        if newSize != frame.size {
+            needsSnapshotReapply = true
+        }
+        super.setFrameSize(newSize)
+    }
+
     override func layout() {
         super.layout()
         retainedRootLayer.frame = bounds
@@ -214,10 +235,17 @@ final class NativeBarView: NSView {
         nativeTextOverlayView?.frame = bounds
     }
 
+    /// Recovery hook (Space/occlusion return, unsuppress, reveal). Besides relayout, it
+    /// drops the decoration and label diff caches so the next apply recreates every
+    /// layer and rewrites every label, as every apply did before diffing existed.
     func refreshRetainedLayers() {
         retainedRootLayer.setNeedsLayout()
         itemContainerLayer.setNeedsLayout()
         decorationContainerLayer.setNeedsDisplay()
+        appliedDecorations = []
+        appliedDecorationLayoutKey = nil
+        nativeTextLabelKeys = Array(repeating: nil, count: nativeTextLabelKeys.count)
+        needsSnapshotReapply = true
     }
 
     func applySnapshot(
@@ -228,6 +256,7 @@ final class NativeBarView: NSView {
     ) {
         let backingScale = currentBackingScale()
         synchronizeLayerScale(backingScale)
+        needsSnapshotReapply = false
 
         itemRects = snapshot.hitRects
         visualItemRects = snapshot.visualRects
@@ -281,15 +310,14 @@ final class NativeBarView: NSView {
 
         pruneInactiveItemLayers(activeKeys: activeKeys)
 
-        decorationContainerLayer.sublayers?.forEach { $0.removeFromSuperlayer() }
-        for decoration in snapshot.decorations {
-            decorationContainerLayer.addSublayer(makeDecorationLayer(decoration, scale: backingScale))
-        }
+        applyDecorations(snapshot.decorations, scale: backingScale)
 
         CATransaction.commit()
 
+        // No refreshRetainedLayers() here: frames were just set explicitly, and a
+        // setNeedsDisplay on the empty decoration container only costs a display pass.
+        // Space/occlusion recovery still calls it directly.
         updateNativeTextItems(snapshot.nativeTextItems, fontSize: fontSize, barHeight: barHeight)
-        refreshRetainedLayers()
     }
 
     private func updateItemToolTips(
@@ -473,6 +501,67 @@ final class NativeBarView: NSView {
         (layer.sublayers ?? []).flatMap { sublayer in
             [sublayer.name].compactMap { $0 } + recursiveLayerNames(in: sublayer)
         }
+    }
+
+    /// Rebuilds only decoration layers whose decoration changed. Recreating every
+    /// layer (shadows, gradients) on each apply made WindowServer re-render them all
+    /// and recomposite the full bar width under the glass.
+    private func applyDecorations(_ decorations: [NativeDecoration], scale: CGFloat) {
+        let layoutKey = DecorationLayoutKey(
+            scale: scale,
+            boundsHeight: bounds.height,
+            appearanceName: effectiveAppearance.name,
+            increaseContrast: SystemAccessibilityPreferences.increaseContrast
+        )
+        let existing = decorationContainerLayer.sublayers ?? []
+        let canDiff = Self.canDiffDecorations(
+            previous: appliedDecorations,
+            next: decorations,
+            existingLayerCount: existing.count,
+            sameLayout: layoutKey == appliedDecorationLayoutKey
+        )
+
+        if canDiff {
+            for index in Self.changedDecorationIndices(previous: appliedDecorations, next: decorations) {
+                decorationContainerLayer.replaceSublayer(
+                    existing[index],
+                    with: makeDecorationLayer(decorations[index], scale: scale)
+                )
+            }
+        } else {
+            existing.forEach { $0.removeFromSuperlayer() }
+            for decoration in decorations {
+                decorationContainerLayer.addSublayer(makeDecorationLayer(decoration, scale: scale))
+            }
+        }
+        appliedDecorations = decorations
+        appliedDecorationLayoutKey = layoutKey
+    }
+
+    private struct DecorationLayoutKey: Equatable {
+        let scale: CGFloat
+        let boundsHeight: CGFloat
+        // Dynamic system colors compare equal across light/dark but resolve differently.
+        let appearanceName: NSAppearance.Name
+        // decorationDepthTokens reads Increase Contrast directly.
+        let increaseContrast: Bool
+    }
+
+    nonisolated static func canDiffDecorations(
+        previous: [NativeDecoration],
+        next: [NativeDecoration],
+        existingLayerCount: Int,
+        sameLayout: Bool
+    ) -> Bool {
+        sameLayout && previous.count == next.count && existingLayerCount == next.count
+    }
+
+    nonisolated static func changedDecorationIndices(
+        previous: [NativeDecoration],
+        next: [NativeDecoration]
+    ) -> [Int] {
+        guard previous.count == next.count else { return Array(next.indices) }
+        return next.indices.filter { previous[$0] != next[$0] }
     }
 
     private func makeDecorationLayer(_ decoration: NativeDecoration, scale: CGFloat) -> CALayer {
@@ -771,9 +860,27 @@ final class NativeBarView: NSView {
         let font = NSFont.systemFont(ofSize: fontSize, weight: .medium)
         let tabularDigitFont = NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .medium)
         let backingScale = currentBackingScale()
+        if nativeTextLabelKeys.count < nativeTextLabels.count {
+            nativeTextLabelKeys.append(
+                contentsOf: Array(repeating: nil, count: nativeTextLabels.count - nativeTextLabelKeys.count)
+            )
+        }
 
         for (idx, item) in items.enumerated() {
             let label = nativeTextLabels[idx]
+            // Each NSTextField setter below marks the label for redraw even when the
+            // value is unchanged; skip labels whose inputs are all the same.
+            let key = NativeTextLabelKey(
+                item: item,
+                fontSize: fontSize,
+                barHeight: barHeight,
+                backingScale: backingScale,
+                boundsHeight: bounds.height
+            )
+            if nativeTextLabelKeys[idx] == key, !label.isHidden {
+                continue
+            }
+            nativeTextLabelKeys[idx] = key
             configureTextLabelQuality(label, scale: backingScale)
             label.isHidden = false
             label.font = item.usesTabularDigits ? tabularDigitFont : font
@@ -815,10 +922,48 @@ final class NativeBarView: NSView {
         }
 
         if nativeTextLabels.count > items.count {
-            for idx in items.count..<nativeTextLabels.count {
+            for idx in items.count..<nativeTextLabels.count where !nativeTextLabels[idx].isHidden {
                 nativeTextLabels[idx].isHidden = true
                 nativeTextLabels[idx].stringValue = ""
+                nativeTextLabelKeys[idx] = nil
             }
+        }
+    }
+
+    /// Every input that affects how a native text label is configured.
+    private struct NativeTextLabelKey: Equatable {
+        let title: String
+        let x: Float
+        let maxWidth: Float
+        let isDimmed: Bool
+        let usesTabularDigits: Bool
+        let usesCompactHorizontalMetrics: Bool
+        let nativeY: Float?
+        let slotHeight: Float?
+        let fontSize: CGFloat
+        let barHeight: CGFloat
+        let backingScale: CGFloat
+        let boundsHeight: CGFloat
+
+        init(
+            item: NativeTextOverlayItem,
+            fontSize: CGFloat,
+            barHeight: CGFloat,
+            backingScale: CGFloat,
+            boundsHeight: CGFloat
+        ) {
+            title = item.title
+            x = item.x
+            maxWidth = item.maxWidth
+            isDimmed = item.isDimmed
+            usesTabularDigits = item.usesTabularDigits
+            usesCompactHorizontalMetrics = item.usesCompactHorizontalMetrics
+            nativeY = item.nativeY
+            slotHeight = item.slotHeight
+            self.fontSize = fontSize
+            self.barHeight = barHeight
+            self.backingScale = backingScale
+            self.boundsHeight = boundsHeight
         }
     }
 
