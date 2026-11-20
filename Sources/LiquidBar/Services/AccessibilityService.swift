@@ -502,15 +502,17 @@ final class AccessibilityService {
         }
     }
 
-    static func adjustWindowsForTaskbar(panels: [PanelInfo]) {
+    /// - Parameter windowList: an on-screen WindowServer list captured this poll, if
+    ///   available; otherwise a fresh one is fetched.
+    static func adjustWindowsForTaskbar(panels: [PanelInfo], windowList providedWindowList: [[CFString: Any]]? = nil) {
         guard !MouseTracker.isUserDragActive else { return }
         guard !DisplayReconfigurationGate.shared.isSuppressed() else { return }
         guard !panels.isEmpty else { return }
 
-        guard let windowList = CGWindowListCopyWindowInfo(
+        guard let windowList = providedWindowList ?? (CGWindowListCopyWindowInfo(
             [.optionOnScreenOnly, .excludeDesktopElements],
             kCGNullWindowID
-        ) as? [[CFString: Any]] else { return }
+        ) as? [[CFString: Any]]) else { return }
 
         let now = CFAbsoluteTimeGetCurrent()
         if !recentAdjustments.isEmpty {

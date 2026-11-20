@@ -1031,6 +1031,7 @@ final class PanelManager {
                     barHeight: min(panel.barView.bounds.width, panel.barView.bounds.height),
                     systemIndicatorVisuals: systemIndicatorVisuals
                 )
+                renderer.markLayerSynced(displayId: displayId)
             }
             lastViewSyncSnapshotByDisplay[displayId] = snapshot
 
@@ -1375,7 +1376,13 @@ final class PanelManager {
         let dragAnimating = renderer.tickAndRebuildDragBuffers(displayId: displayId)
 
         let renderStart = CACurrentMediaTime()
-        if let snapshot = renderer.snapshot(displayId: displayId),
+        // Apply only when the snapshot changed since the last apply. updateItems has
+        // usually applied it already; re-applying an identical snapshot still rebuilds
+        // decoration layers and rewrites labels, which WindowServer has to recomposite.
+        let rendererChanged = renderer.takeNeedsLayerSync(displayId: displayId)
+        let needsApply = rendererChanged || dragAnimating || panel.barView.needsSnapshotReapply
+        if needsApply,
+           let snapshot = renderer.snapshot(displayId: displayId),
            let cfg = lastConfig {
             panel.barView.applySnapshot(
                 snapshot,
