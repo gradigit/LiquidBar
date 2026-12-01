@@ -150,43 +150,26 @@ struct WindowThumbnailServicePolicyTests {
         #expect(keys.contains(WindowThumbnailService.requestKey(windowId: 13, targetSizePoints: CGSize(width: 260, height: 160))))
     }
 
-    @Test func switcherCapturesUseNominalResolution() {
-        let largeKey = WindowThumbnailService.requestKey(
-            windowId: 21,
-            targetSizePoints: CGSize(width: 390, height: 220)
+    @Test func oneShotScreenshotFitsWideContentInsideRetinaCard() {
+        let size = CGSize(width: 100, height: 100)
+        let request = WindowThumbnailService.CaptureRequest(
+            key: WindowThumbnailService.requestKey(windowId: 12, targetSizePoints: size),
+            windowId: 12, targetSizePoints: size, screenScale: 2, producer: .prewarm, generation: 0
         )
-        let tinyKey = WindowThumbnailService.requestKey(
-            windowId: 22,
-            targetSizePoints: CGSize(width: 90, height: 90)
-        )
-        let largeSwitcher = WindowThumbnailService.CaptureRequest(
-            key: largeKey,
-            windowId: 21,
-            targetSizePoints: CGSize(width: 390, height: 220),
-            screenScale: 2,
-            producer: .switcher,
-            generation: 0
-        )
-        let tinySwitcher = WindowThumbnailService.CaptureRequest(
-            key: tinyKey,
-            windowId: 22,
-            targetSizePoints: CGSize(width: 90, height: 90),
-            screenScale: 2,
-            producer: .switcher,
-            generation: 0
-        )
-        let largePrewarm = WindowThumbnailService.CaptureRequest(
-            key: largeKey,
-            windowId: 21,
-            targetSizePoints: CGSize(width: 390, height: 220),
-            screenScale: 2,
-            producer: .prewarm,
-            generation: 0
-        )
+        let config = WindowThumbnailService.screenshotConfiguration(for: request, contentSize: CGSize(width: 800, height: 400))
+        #expect(config.width == 200 && config.height == 200)
+        #expect(config.destinationRect == CGRect(x: 0, y: 50, width: 200, height: 100))
+        #expect(config.dynamicRange == .sdr && !config.showsCursor && config.fileURL == nil)
+    }
 
-        #expect(WindowThumbnailService.captureResolution(for: largeSwitcher) == .nominal)
-        #expect(WindowThumbnailService.captureResolution(for: tinySwitcher) == .nominal)
-        #expect(WindowThumbnailService.captureResolution(for: largePrewarm) == .nominal)
+    @MainActor @Test func undersizedSameTierDoesNotMaskUsableLargerImage() {
+        let service = WindowThumbnailService()
+        let narrow = NSImage(size: CGSize(width: 160, height: 40))
+        let large = NSImage(size: CGSize(width: 320, height: 200))
+        for image in [narrow, large] {
+            service.debugStoreCachedThumbnail(windowId: 15, targetSizePoints: image.size, image: image)
+        }
+        #expect(service.cachedThumbnail(windowId: 15, targetSizePoints: CGSize(width: 170, height: 100)) === large)
     }
 
     @Test func switcherAndPrewarmThumbnailsStayFreshLongerThanInteractivePreviews() {

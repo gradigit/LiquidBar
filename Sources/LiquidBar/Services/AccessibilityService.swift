@@ -1710,6 +1710,61 @@ final class AccessibilityService {
     #endif
 }
 
+extension AccessibilityService {
+    struct TerminalTab: @unchecked Sendable {
+        // AX references are immutable handles. Fetch and press happen serially for each menu.
+        let pid: pid_t
+        let window: AXUIElement
+        let button: AXUIElement
+        let title: String
+        let selected: Bool
+    }
+
+    nonisolated static func terminalTabs(windowId: UInt32, bundle: String) -> [TerminalTab] {
+        guard AXIsProcessTrusted(),
+              let (pid, bounds, windowTitle) = findCGWindow(windowId: windowId),
+              NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == bundle else { return [] }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.35)
+        guard let windows = copyAXWindows(app) else { return [] }
+        var matches: [AXUIElement] = []
+        for index in 0..<CFArrayGetCount(windows) {
+            guard let window = axElement(at: index, in: windows),
+                  let point = getAXPosition(window), let size = getAXSize(window),
+                  abs(point.x - bounds.minX) <= 2, abs(point.y - bounds.minY) <= 2,
+                  abs(size.width - bounds.width) <= 2, abs(size.height - bounds.height) <= 2 else { continue }
+            matches.append(window)
+        }
+        if matches.count > 1 && !windowTitle.isEmpty {
+            matches = matches.filter { getAXString($0, attribute: kAXTitleAttribute as CFString) == windowTitle }
+        }
+        guard matches.count == 1, let window = matches.first else { return [] }
+        func children(_ element: AXUIElement) -> [AXUIElement] {
+            var raw: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &raw) == .success,
+                  let array = cfArray(from: raw) else { return [] }
+            return (0..<CFArrayGetCount(array)).compactMap { axElement(at: $0, in: array) }
+        }
+        guard let group = children(window).first(where: {
+            getAXString($0, attribute: kAXRoleAttribute as CFString) == kAXTabGroupRole
+        }) else { return [] }
+        return children(group).compactMap { element in
+            guard getAXString(element, attribute: kAXRoleAttribute as CFString) == kAXRadioButtonRole else { return nil }
+            let title = getAXString(element, attribute: kAXTitleAttribute as CFString)
+                ?? getAXString(element, attribute: kAXDescriptionAttribute as CFString) ?? ""
+            return TerminalTab(pid: pid, window: window, button: element, title: title,
+                               selected: getAXBool(element, attribute: kAXValueAttribute as CFString) == true)
+        }
+    }
+
+    nonisolated static func selectTerminalTab(_ tab: TerminalTab) -> Bool {
+        guard let app = NSRunningApplication(processIdentifier: tab.pid),
+              AXUIElementPerformAction(tab.window, kAXRaiseAction as CFString) == .success,
+              AXUIElementPerformAction(tab.button, kAXPressAction as CFString) == .success else { return false }
+        return app.activate()
+    }
+}
+
 private extension CGRect {
     var area: CGFloat {
         max(0, width) * max(0, height)

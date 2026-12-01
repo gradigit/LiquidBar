@@ -30,6 +30,23 @@ LiquidBar asks for powerful macOS permissions only for features that need them:
   another app.
 
 Update checks are network calls to the canonical GitHub release namespace.
+
+CPU and RAM hover details sample process names, PIDs, parent links, terminal
+devices, CPU and resident memory while the tooltip is open. Session labels
+come from local Claude session metadata and Codex managed-process records.
+Attribution checks process birth times. These details are displayed locally.
+Terminal tab selection uses the existing Accessibility grant to list native
+tab buttons and press the selected button in the requested window.
+
+The Claude bridge caches quota windows and a display label per profile. When a
+status line identifies a transcript under its own settings directory, the
+bridge checks a bounded prefix for a matching session-owner header and hashes
+the account identifier for the cache directory. An alias can supply a label
+with `LIQUIDBAR_USAGE_PROFILE`. For a separate `CLAUDE_CONFIG_DIR`, connect
+the bridge with that environment so it preserves that profile's status line.
+Codex hover queries use the local CLI's account and rate-limit methods with
+each named profile's `CODEX_HOME`. Discovery checks for auth-file existence.
+Credentials are handled by the CLI.
 Launch at Login and Dock auto-hide are user-visible system settings, not TCC
 privacy permissions.
 
