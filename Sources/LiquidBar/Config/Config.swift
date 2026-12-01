@@ -394,6 +394,7 @@ struct Config: Codable, Sendable, Equatable {
     /// Explicitly disabled plugin IDs (even if present on disk).
     var disabledPluginIds: [String]
     var switcherEnabled: Bool
+    var switcherThumbnailsEnabled: Bool
     /// Serialized shortcut (example: "command+tab").
     var switcherHotkey: String
     var switcherLayoutStyle: SwitcherLayoutStyle
@@ -491,6 +492,7 @@ struct Config: Codable, Sendable, Equatable {
         pluginsEnabled: Bool = false,
         disabledPluginIds: [String] = [],
         switcherEnabled: Bool = true,
+        switcherThumbnailsEnabled: Bool = true,
         switcherHotkey: String = "command+tab",
         switcherLayoutStyle: SwitcherLayoutStyle = .heroCarousel,
         switcherWindowScope: SwitcherWindowScope = .allDisplays,
@@ -586,6 +588,7 @@ struct Config: Codable, Sendable, Equatable {
         self.pluginsEnabled = pluginsEnabled
         self.disabledPluginIds = disabledPluginIds
         self.switcherEnabled = switcherEnabled
+        self.switcherThumbnailsEnabled = switcherThumbnailsEnabled
         self.switcherHotkey = switcherHotkey
         self.switcherLayoutStyle = switcherLayoutStyle
         self.switcherWindowScope = switcherWindowScope
@@ -686,6 +689,7 @@ struct Config: Codable, Sendable, Equatable {
         pluginsEnabled = try c.decodeIfPresent(Bool.self, forKey: .pluginsEnabled) ?? false
         disabledPluginIds = try c.decodeIfPresent([String].self, forKey: .disabledPluginIds) ?? []
         switcherEnabled = try c.decodeIfPresent(Bool.self, forKey: .switcherEnabled) ?? false
+        switcherThumbnailsEnabled = try c.decodeIfPresent(Bool.self, forKey: .switcherThumbnailsEnabled) ?? true
         switcherHotkey = try c.decodeIfPresent(String.self, forKey: .switcherHotkey) ?? "option+tab"
         switcherLayoutStyle = try c.decodeIfPresent(SwitcherLayoutStyle.self, forKey: .switcherLayoutStyle) ?? .heroCarousel
         switcherWindowScope = try c.decodeIfPresent(SwitcherWindowScope.self, forKey: .switcherWindowScope) ?? .allDisplays

@@ -6,7 +6,14 @@ enum L10n {
     nonisolated(unsafe) private static var languageOverride = OSAllocatedUnfairLock<String?>(initialState: nil)
 
     #if SWIFT_PACKAGE
-    private static let resourceBundle = Bundle.module
+    private static let resourceBundle: Bundle = {
+        // A packaged AppKit executable carries the SwiftPM bundle under Contents/Resources.
+        if let url = Bundle.main.url(forResource: "LiquidBar_LiquidBar", withExtension: "bundle"),
+           let packaged = Bundle(url: url) {
+            return packaged
+        }
+        return Bundle.module
+    }()
     #else
     private static let resourceBundle = Bundle.main
     #endif

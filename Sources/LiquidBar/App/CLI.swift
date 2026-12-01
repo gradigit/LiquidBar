@@ -95,7 +95,12 @@ enum CLI {
         guard data.count <= 128 * 1024 else {
             throw CocoaError(.fileReadTooLarge)
         }
-        guard let snapshot = try ClaudeStatusLineUsageParser.parse(data) else { return (nil, false) }
+        guard let snapshot = try ClaudeStatusLineUsageParser.parse(data, now: now) else { return (nil, false) }
+        return try storeClaudeUsage(snapshot, directory: directory)
+    }
+
+    private static func storeClaudeUsage(_ snapshot: AIUsageSnapshot, directory: URL) throws -> (snapshot: AIUsageSnapshot?, changed: Bool) {
+        let now = snapshot.fetchedAt
         if let cached = AIUsageCache.read(service: .claude, directory: directory, now: now),
            AIUsageSnapshot.sameUsage(cached, snapshot) {
             let age = now.timeIntervalSince(cached.fetchedAt)
@@ -119,10 +124,27 @@ enum CLI {
         return parts.joined(separator: " · ")
     }
 
+    static func ingestLiveClaudeUsage(_ input: Data, base: URL = Config.configDirectory,
+                                      settings: URL = ClaudeUsageProfile.settingsDirectory,
+                                      label: String? = ProcessInfo.processInfo.environment["LIQUIDBAR_USAGE_PROFILE"]) throws
+        -> (snapshot: AIUsageSnapshot?, changed: Bool) {
+        guard input.count <= 128 * 1024 else { throw CocoaError(.fileReadTooLarge) }
+        guard var snapshot = try ClaudeStatusLineUsageParser.parse(input) else { return (nil, false) }
+        let profile = ClaudeUsageProfile.profile(input: input, settings: settings, label: label, base: base)
+        snapshot.profileLabel = profile.label
+        let result = try storeClaudeUsage(snapshot, directory: profile.directory)
+        // Alternating heartbeats from two unchanged accounts must not continually rewrite the shared tile.
+        if result.changed || AIUsageCache.read(service: .claude, directory: base) == nil {
+            _ = try storeClaudeUsage(snapshot, directory: base)
+            return (snapshot, true)
+        }
+        return result
+    }
+
     private static func ingestClaudeUsageFromStandardInput() {
         do {
             let data = try readBoundedStandardInput()
-            let result = try ingestClaudeUsageReportingChange(data)
+            let result = try ingestLiveClaudeUsage(data)
             print(claudeStatusLineText(result.snapshot))
             postAIUsageChangeIfNeeded(changed: result.changed)
         } catch {
@@ -134,7 +156,7 @@ enum CLI {
     private static func proxyClaudeStatusLineFromStandardInput() {
         do {
             let input = try readBoundedStandardInput()
-            let result = try? ingestClaudeUsageReportingChange(input)
+            let result = try? ingestLiveClaudeUsage(input)
             let snapshot = result?.snapshot
             postAIUsageChangeIfNeeded(changed: result?.changed == true)
             if let command = try ClaudeStatusLineBridgeManager.live().originalCommand() {

@@ -325,3 +325,14 @@
 "Usage received" = "Usage received";
 "Waiting for Claude" = "Waiting for Claude";
 "Weekly" = "Weekly";
+"Choose Terminal Tab…" = "Choose Terminal Tab…";
+"No accessible tabs in this window" = "No accessible tabs in this window";
+"Allow Accessibility to choose tabs" = "Allow Accessibility to choose tabs";
+"Tab %d" = "Tab %d";
+"Signed out" = "Signed out";
+"Claude session" = "Claude session";
+"Usage unavailable" = "Usage unavailable";
+"Show window thumbnails in the switcher" = "Show window thumbnails in the switcher";
+"Top processes · CPU per core" = "Top processes · CPU per core";
+"Top processes · resident memory" = "Top processes · resident memory";
+"Usage remaining" = "Usage remaining";
