@@ -127,6 +127,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private var hoverDelayField: NSTextField!
     private var hoverIntentGuardCheckbox: NSButton!
     private var switcherEnabledCheckbox: NSButton!
+    private var switcherThumbnailsCheckbox: NSButton!
     private var switcherHotkeyField: NSTextField!
     private var switcherScopePopup: NSPopUpButton!
     private var iconsOnlyCheckbox: NSButton!
@@ -483,7 +484,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     // MARK: - Tab Builders
 
     private func buildGeneralTab() -> NSView {
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: 540, height: 1232))
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 540, height: 1264))
         var y: CGFloat = view.bounds.height - 30
         let labelW: CGFloat = 160
         let controlX: CGFloat = 180
@@ -669,6 +670,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         switcherEnabledCheckbox.target = self
         switcherEnabledCheckbox.action = #selector(controlChanged(_:))
         view.addSubview(switcherEnabledCheckbox)
+
+        y -= 32
+        switcherThumbnailsCheckbox = makeCheckbox(L10n.tr("Show window thumbnails in the switcher"), at: NSPoint(x: 15, y: y))
+        switcherThumbnailsCheckbox.target = self
+        switcherThumbnailsCheckbox.action = #selector(controlChanged(_:))
+        view.addSubview(switcherThumbnailsCheckbox)
 
         y -= 32
 
@@ -1626,6 +1633,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         hoverDelayField.stringValue = "\(config.hoverDelayMs)"
         hoverIntentGuardCheckbox.state = config.hoverIntentGuardEnabled ? .on : .off
         switcherEnabledCheckbox.state = config.switcherEnabled ? .on : .off
+        switcherThumbnailsCheckbox.state = config.switcherThumbnailsEnabled ? .on : .off
         switcherHotkeyField.stringValue = config.switcherHotkey
         switch config.switcherWindowScope {
         case .allDisplays: switcherScopePopup.selectItem(at: 0)
@@ -1929,6 +1937,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             config.hoverDelayMs = defaults.hoverDelayMs
             config.hoverIntentGuardEnabled = defaults.hoverIntentGuardEnabled
             config.switcherEnabled = defaults.switcherEnabled
+            config.switcherThumbnailsEnabled = defaults.switcherThumbnailsEnabled
             config.switcherHotkey = defaults.switcherHotkey
             config.switcherWindowScope = defaults.switcherWindowScope
             config.scrollWheelMode = defaults.scrollWheelMode
@@ -2049,6 +2058,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
     private func updateSwitcherControlsEnabledState() {
         let enabled = switcherEnabledCheckbox.state == .on
+        switcherThumbnailsCheckbox?.isEnabled = enabled
         switcherHotkeyField?.isEnabled = enabled
         switcherScopePopup?.isEnabled = enabled
     }
@@ -2345,6 +2355,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         }
         config.hoverIntentGuardEnabled = hoverIntentGuardCheckbox.state == .on
         config.switcherEnabled = switcherEnabledCheckbox.state == .on
+        config.switcherThumbnailsEnabled = switcherThumbnailsCheckbox.state == .on
         let hotkey = switcherHotkeyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         if !hotkey.isEmpty {
             config.switcherHotkey = hotkey

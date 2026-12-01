@@ -83,6 +83,7 @@ final class NativeBarView: NSView {
     /// Visual rects (no edge-extension). Used for hover highlight alignment and debug dumps.
     var visualItemRects: [NSRect] = []
     var items: [TaskbarItem] = []
+    private var tabPickerRequest: Task<Void, Never>?
     /// Used for context menu pin/unpin state (includes apps that are pinned even
     /// when the running window item is shown instead of a dedicated pinned item).
     var pinnedBundleIds: Set<String> = []
@@ -116,6 +117,8 @@ final class NativeBarView: NSView {
     private var systemIndicatorToolTipTextByMetricId: [String: String] = [:]
     private var hoverToolTipPanel: TaskbarToolTipPanel?
     private var hoverToolTipWorkItem: DispatchWorkItem?
+    private var detailTask: Task<Void, Never>?
+    private var detailText = ""
     private var pendingToolTipIndex: Int?
     private var visibleToolTipIndex: Int?
     private var visibleToolTipKey: String?
@@ -361,12 +364,7 @@ final class NativeBarView: NSView {
     }
 
     private func scheduleHoverToolTip(for index: Int?) {
-        hoverToolTipWorkItem?.cancel()
-        hoverToolTipWorkItem = nil
-        pendingToolTipIndex = nil
-        hoverToolTipPanel?.hide()
-        visibleToolTipIndex = nil
-        visibleToolTipKey = nil
+        hideHoverToolTip()
 
         guard let index,
               itemToolTipKeyByIndex[index] != nil else { return }
@@ -384,11 +382,37 @@ final class NativeBarView: NSView {
     private func showHoverToolTip(for index: Int) {
         hoverToolTipWorkItem = nil
         pendingToolTipIndex = nil
+        drawHoverToolTip(for: index)
+        guard visibleToolTipIndex == index, items.indices.contains(index),
+              case .customText(let id, _, _) = items[index],
+              let metric = SystemIndicatorMetric.allCases.first(where: { $0.id == id }),
+              [.cpu, .ram, .claude, .codex].contains(metric) else { return }
+        let key = visibleToolTipKey
+        detailTask = Task { [weak self] in
+            repeat {
+                guard self?.window?.isVisible == true else { self?.hideHoverToolTip(); return }
+                let details: String
+                if metric == .cpu || metric == .ram {
+                    details = await Task.detached(priority: .utility) { ProcessUsage.sample(metric) }.value
+                } else {
+                    let profiles = await UsageProfiles.shared.details(for: metric)
+                    details = profiles.isEmpty ? "" : L10n.tr("Usage remaining") + "\n" + profiles
+                }
+                guard !Task.isCancelled, self?.visibleToolTipKey == key else { return }
+                guard self?.window?.isVisible == true else { self?.hideHoverToolTip(); return }
+                self?.detailText = details
+                self?.drawHoverToolTip(for: index)
+                try? await Task.sleep(for: .seconds(metric == .cpu || metric == .ram ? 3 : 30))
+            } while !Task.isCancelled
+        }
+    }
+
+    private func drawHoverToolTip(for index: Int) {
         guard hoveredIndex == index,
               let key = itemToolTipKeyByIndex[index],
               let text = itemToolTipTextByKey[key],
               let anchorRect = screenRectForVisualItem(at: index),
-              let parentWindow = window,
+              let parentWindow = window, parentWindow.isVisible,
               let screen = parentWindow.screen else { return }
 
         let panel: TaskbarToolTipPanel
@@ -399,7 +423,7 @@ final class NativeBarView: NSView {
             hoverToolTipPanel = panel
         }
         panel.show(
-            text: text,
+            text: detailText.isEmpty ? text : text + "\n" + detailText,
             anchorRect: anchorRect,
             on: screen,
             position: orientation,
@@ -422,6 +446,9 @@ final class NativeBarView: NSView {
     }
 
     private func hideHoverToolTip() {
+        detailTask?.cancel()
+        detailTask = nil
+        detailText = ""
         hoverToolTipWorkItem?.cancel()
         hoverToolTipWorkItem = nil
         pendingToolTipIndex = nil
@@ -1103,6 +1130,7 @@ final class NativeBarView: NSView {
     // MARK: - Mouse Events
 
     override func mouseDown(with event: NSEvent) {
+        tabPickerRequest?.cancel()
         hideHoverToolTip()
         let point = convert(event.locationInWindow, from: nil)
         guard let index = dragIndexForPoint(point) else { return }
@@ -1202,7 +1230,12 @@ final class NativeBarView: NSView {
             onDragHoverChanged?(nil)
         } else if let state = dragState {
             // Simple click (no drag)
-            onItemClicked?(state.sourceIndex, .left)
+            if event.modifierFlags.contains(.option), items.indices.contains(state.sourceIndex),
+               !Self.terminalWindowIds(items[state.sourceIndex]).isEmpty {
+                showTerminalTabs(for: items[state.sourceIndex])
+            } else {
+                onItemClicked?(state.sourceIndex, .left)
+            }
         }
 
         dragState = nil
@@ -1307,6 +1340,7 @@ final class NativeBarView: NSView {
     // MARK: - Context Menu
 
     override func menu(for event: NSEvent) -> NSMenu? {
+        tabPickerRequest?.cancel()
         hideHoverToolTip()
         let point = convert(event.locationInWindow, from: nil)
         guard let index = indexForPoint(point) else { return makeAppContextMenu() }
@@ -1315,6 +1349,13 @@ final class NativeBarView: NSView {
 
         guard index < items.count else { return makeAppContextMenu() }
         let item = items[index]
+
+        if !Self.terminalWindowIds(item).isEmpty {
+            let tabs = menu.addItem(withTitle: L10n.tr("Choose Terminal Tab…"), action: #selector(contextTerminalTabs(_:)), keyEquivalent: "")
+            tabs.target = self
+            tabs.representedObject = item
+            menu.addItem(.separator())
+        }
 
         switch item {
         case .customSpacer(let id, _, _):
@@ -1572,6 +1613,60 @@ final class NativeBarView: NSView {
 
         appendAppContextItems(to: menu)
         return menu
+    }
+
+    static func terminalWindowIds(_ item: TaskbarItem) -> [WindowId] {
+        guard ["com.mitchellh.ghostty", "com.apple.Terminal"].contains(item.bundleId) else { return [] }
+        switch item {
+        case .window(let id, _, _, _, _, _, _): return [id]
+        case .appGroup(_, _, _, let windows, _, _, _): return windows
+        default: return []
+        }
+    }
+
+    @objc private func contextTerminalTabs(_ sender: NSMenuItem) {
+        guard let item = sender.representedObject as? TaskbarItem else { return }
+        showTerminalTabs(for: item)
+    }
+
+    private func showTerminalTabs(for item: TaskbarItem) {
+        tabPickerRequest?.cancel()
+        let windowIds = Self.terminalWindowIds(item)
+        let bundle = item.bundleId
+        let frontmostPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let point = convert(window?.mouseLocationOutsideOfEventStream ?? .zero, from: nil)
+        tabPickerRequest = Task { [weak self] in
+            let groups = await Task.detached(priority: .userInitiated) {
+                windowIds.map { AccessibilityService.terminalTabs(windowId: $0.raw, bundle: bundle) }
+            }.value
+            guard !Task.isCancelled, let self, self.window?.isVisible == true,
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier == frontmostPID,
+                  self.items.contains(where: { Self.terminalWindowIds($0) == windowIds && $0.bundleId == bundle }) else { return }
+            let menu = NSMenu()
+            for tabs in groups where !tabs.isEmpty {
+                if !menu.items.isEmpty { menu.addItem(.separator()) }
+                for (index, tab) in tabs.enumerated() {
+                    let title = tab.title.isEmpty ? L10n.tr("Tab %d", index + 1) : tab.title
+                    let row = menu.addItem(withTitle: title, action: #selector(chooseTerminalTab(_:)), keyEquivalent: "")
+                    row.target = self
+                    row.representedObject = tab
+                    row.state = tab.selected ? .on : .off
+                }
+            }
+            if menu.items.isEmpty {
+                menu.addItem(withTitle: AXIsProcessTrusted() ? L10n.tr("No accessible tabs in this window")
+                             : L10n.tr("Allow Accessibility to choose tabs"), action: nil, keyEquivalent: "")
+            }
+            menu.popUp(positioning: nil, at: point, in: self)
+        }
+    }
+
+    @objc private func chooseTerminalTab(_ sender: NSMenuItem) {
+        guard let tab = sender.representedObject as? AccessibilityService.TerminalTab else { return }
+        Task {
+            let success = await Task.detached(priority: .userInitiated) { AccessibilityService.selectTerminalTab(tab) }.value
+            if !success { NSSound.beep() }
+        }
     }
 
     private func makeColorMenu(

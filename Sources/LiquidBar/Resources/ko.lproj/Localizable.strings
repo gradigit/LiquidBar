@@ -325,3 +325,14 @@
 "Usage received" = "사용량 수신됨";
 "Waiting for Claude" = "Claude 응답 대기 중";
 "Weekly" = "주간";
+"Choose Terminal Tab…" = "터미널 탭 선택…";
+"No accessible tabs in this window" = "이 윈도우에서 선택할 수 있는 탭이 없습니다";
+"Allow Accessibility to choose tabs" = "탭을 선택하려면 손쉬운 사용 접근을 허용하세요";
+"Tab %d" = "탭 %d";
+"Signed out" = "로그아웃됨";
+"Claude session" = "Claude 세션";
+"Usage unavailable" = "사용량을 확인할 수 없음";
+"Show window thumbnails in the switcher" = "전환기에 윈도우 미리보기 표시";
+"Top processes · CPU per core" = "상위 프로세스 · 코어당 CPU 사용률";
+"Top processes · resident memory" = "상위 프로세스 · 상주 메모리";
+"Usage remaining" = "남은 사용량";

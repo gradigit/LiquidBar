@@ -174,7 +174,7 @@ Some correctness paths add more system work around that inventory:
   feature is enabled and its trigger interval is due;
 - switcher prewarm is considered after each inventory, although a content
   signature prevents unchanged window sets from scheduling new thumbnail work;
-- an actual thumbnail miss reaches `SCScreenshotManager.captureImage`, which can
+- an actual thumbnail miss reaches `SCScreenshotManager.captureScreenshot`, which can
   add work in system capture and compositing processes even when LiquidBar's own
   callback is asynchronous.
 

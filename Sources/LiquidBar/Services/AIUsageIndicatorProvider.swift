@@ -44,6 +44,7 @@ struct AIUsageSnapshot: Codable, Equatable, Sendable {
     var weekly: AIUsageWindow?
     var other: AIUsageWindow? = nil
     var fetchedAt: Date
+    var profileLabel: String? = nil
 
     var displayWindow: AIUsageWindow? {
         weekly ?? fiveHour ?? other
@@ -66,6 +67,7 @@ struct AIUsageSnapshot: Codable, Equatable, Sendable {
                 && lhs.fiveHour == rhs.fiveHour
                 && lhs.weekly == rhs.weekly
                 && lhs.other == rhs.other
+                && lhs.profileLabel == rhs.profileLabel
         default:
             return false
         }
@@ -266,14 +268,14 @@ final class CodexAppServerClient: @unchecked Sendable {
         self.timeout = timeout
     }
 
-    func readUsage() async throws -> AIUsageSnapshot {
+    func readUsage(home: URL? = nil) async throws -> AIUsageSnapshot {
         let executable = await MainActor.run { Self.resolveExecutable() }
         guard let executable else { throw CodexAppServerError.executableNotFound }
 
         return try await withCheckedThrowingContinuation { continuation in
             workQueue.async { [timeout] in
                 do {
-                    continuation.resume(returning: try Self.readUsageBlocking(executable: executable, timeout: timeout))
+                    continuation.resume(returning: try Self.readUsageBlocking(executable: executable, timeout: timeout, home: home))
                 } catch {
                     continuation.resume(throwing: error)
                 }
@@ -299,17 +301,26 @@ final class CodexAppServerClient: @unchecked Sendable {
         return nil
     }
 
-    private static func readUsageBlocking(executable: URL, timeout: TimeInterval) throws -> AIUsageSnapshot {
+    static func readUsageBlocking(executable: URL, timeout: TimeInterval, home: URL?) throws -> AIUsageSnapshot {
         let process = Process()
         let input = Pipe()
         let output = Pipe()
         let accumulator = CodexResponseAccumulator()
         process.executableURL = executable
+        if let home {
+            var environment = ProcessInfo.processInfo.environment
+            environment["CODEX_HOME"] = home.path
+            process.environment = environment
+        }
         process.arguments = ["app-server", "--stdio"]
         process.standardInput = input
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
 
+        let writer = input.fileHandleForWriting
+        guard fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
         output.fileHandleForReading.readabilityHandler = { handle in
             accumulator.consume(handle.availableData)
         }
@@ -320,6 +331,21 @@ final class CodexAppServerClient: @unchecked Sendable {
             output.fileHandleForReading.readabilityHandler = nil
             throw CodexAppServerError.launchFailed(error.localizedDescription)
         }
+        defer {
+            output.fileHandleForReading.readabilityHandler = nil
+            try? writer.close()
+            if process.isRunning {
+                process.terminate()
+                let deadline = Date().addingTimeInterval(1)
+                while process.isRunning, Date() < deadline {
+                    Thread.sleep(forTimeInterval: 0.01)
+                }
+                if process.isRunning {
+                    Darwin.kill(process.processIdentifier, SIGKILL)
+                }
+            }
+            process.waitUntilExit()
+        }
 
         let request = """
         {"method":"initialize","id":1,"params":{"clientInfo":{"name":"liquidbar","title":"LiquidBar","version":"1"}}}
@@ -328,7 +354,7 @@ final class CodexAppServerClient: @unchecked Sendable {
         {"method":"account/read","id":3,"params":{"refreshToken":false}}
 
         """
-        input.fileHandleForWriting.write(Data(request.utf8))
+        try writer.write(contentsOf: Data(request.utf8))
 
         _ = accumulator.wait(for: 3, timeout: min(timeout, 0.5))
         let initialAccountState = accumulator.response(for: 3)
@@ -338,20 +364,6 @@ final class CodexAppServerClient: @unchecked Sendable {
             : accumulator.wait(for: 2, timeout: timeout)
         let accountState = accumulator.response(for: 3)
             .flatMap { try? CodexAccountStateParser.parseResponseLine($0) } ?? .unknown
-        output.fileHandleForReading.readabilityHandler = nil
-        input.fileHandleForWriting.closeFile()
-        if process.isRunning {
-            process.terminate()
-            let deadline = Date().addingTimeInterval(1)
-            while process.isRunning, Date() < deadline {
-                Thread.sleep(forTimeInterval: 0.01)
-            }
-            if process.isRunning {
-                Darwin.kill(process.processIdentifier, SIGKILL)
-            }
-            process.waitUntilExit()
-        }
-
         guard accountState != .signedOut else {
             throw CodexAppServerError.notAuthenticated
         }
@@ -369,6 +381,7 @@ private final class CodexResponseAccumulator: @unchecked Sendable {
     private let semaphore = DispatchSemaphore(value: 0)
     private var buffer = Data()
     private var storedResponses: [Int: Data] = [:]
+    private var reachedEOF = false
 
     func response(for id: Int) -> Data? {
         lock.withLock { storedResponses[id] }
@@ -376,14 +389,18 @@ private final class CodexResponseAccumulator: @unchecked Sendable {
 
     func wait(for id: Int, timeout: TimeInterval) -> Bool {
         let deadline = DispatchTime.now() + timeout
-        while response(for: id) == nil {
+        while lock.withLock({ storedResponses[id] == nil && !reachedEOF }) {
             guard semaphore.wait(timeout: deadline) == .success else { return false }
         }
-        return true
+        return response(for: id) != nil
     }
 
     func consume(_ data: Data) {
-        guard !data.isEmpty else { return }
+        guard !data.isEmpty else {
+            lock.withLock { reachedEOF = true }
+            semaphore.signal()
+            return
+        }
         lock.withLock {
             buffer.append(data)
             while let newline = buffer.firstIndex(of: 0x0A) {
@@ -409,8 +426,8 @@ final class AIUsageIndicatorProvider {
     // Signing in rewrites ~/.codex auth, which the auth watcher turns into an immediate
     // refresh, so polling a signed-out account every 2 minutes only spawns codex for nothing.
     private static let codexSignedOutRetryInterval: UInt64 = 30 * 60 * 1_000_000_000
-    private static let codexCacheMaxAge: TimeInterval = 30 * 60
-    private static let claudeFallbackCacheMaxAge: TimeInterval = 6 * 60 * 60
+    nonisolated private static let codexCacheMaxAge: TimeInterval = 30 * 60
+    nonisolated private static let claudeFallbackCacheMaxAge: TimeInterval = 6 * 60 * 60
 
     private let codexClient: CodexAppServerClient
     private var snapshots: [AIUsageService: AIUsageSnapshot] = [:]
@@ -643,7 +660,7 @@ final class AIUsageIndicatorProvider {
         }
     }
 
-    static func readCachedSnapshot(
+    nonisolated static func readCachedSnapshot(
         for service: AIUsageService,
         directory: URL = Config.configDirectory,
         now: Date = Date()
@@ -683,7 +700,7 @@ final class AIUsageIndicatorProvider {
             return L10n.tr("%@ usage is unavailable. Click to open %@.", service.displayName, service.displayName)
         }
 
-        var lines = [service.displayName]
+        var lines = [snapshot.profileLabel ?? service.displayName]
         if let weekly = snapshot.weekly {
             lines.append(windowToolTip(label: L10n.tr("Weekly"), window: weekly))
         }
