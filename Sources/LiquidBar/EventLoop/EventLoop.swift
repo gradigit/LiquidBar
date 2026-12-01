@@ -3190,16 +3190,16 @@ final class EventLoop {
                 selected: index == selectedIndex,
                 aspectRatio: aspectRatio
             )
+            let icon = iconCache.getIcon(bundleId: info.bundleId.raw)
+            let thumbnail = config.switcherThumbnailsEnabled ? thumbnailService.cachedThumbnail(
+                windowId: CGWindowID(info.id.raw), targetSizePoints: targetSize, includeLastGood: true
+            ) : icon
             return WindowSwitcherPanel.Entry(
                 windowId: info.id.raw,
                 title: info.title.isEmpty ? info.appName : info.title,
                 appName: info.appName,
-                icon: iconCache.getIcon(bundleId: info.bundleId.raw),
-                thumbnail: thumbnailService.cachedThumbnail(
-                    windowId: CGWindowID(info.id.raw),
-                    targetSizePoints: targetSize,
-                    includeLastGood: true
-                ),
+                icon: icon,
+                thumbnail: thumbnail,
                 aspectRatio: aspectRatio,
                 isDimmed: info.isHidden || info.isMinimized
             )
@@ -3220,7 +3220,7 @@ final class EventLoop {
     }
 
     private func scheduleSwitcherPrewarm() {
-        guard config.switcherEnabled,
+        guard config.switcherEnabled, config.switcherThumbnailsEnabled,
               !isSwitcherThumbnailPrewarmDisabledByEnv,
               switcherPanel?.isVisible != true else { return }
         switcherPrewarmWorkItem?.cancel()
@@ -3230,18 +3230,17 @@ final class EventLoop {
             lastSwitcherEndedAt: lastSwitcherEndedAt,
             afterCloseDelay: switcherPrewarmAfterCloseDelay
         )
-        var work: DispatchWorkItem?
-        work = DispatchWorkItem { [weak self] in
-            guard let self, let work else { return }
-            guard !work.isCancelled, self.switcherPrewarmWorkItem === work else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.switcherPrewarmWorkItem = nil
             self.prewarmSwitcherPanelIfNeeded()
         }
         switcherPrewarmWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work!)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private func prewarmSwitcherPanelIfNeeded() {
-        guard config.switcherEnabled,
+        guard config.switcherEnabled, config.switcherThumbnailsEnabled,
               !isSwitcherThumbnailPrewarmDisabledByEnv,
               switcherPanel?.isVisible != true else { return }
         guard CFAbsoluteTimeGetCurrent() - lastSwitcherEndedAt >= switcherPrewarmAfterCloseDelay else {
@@ -3394,14 +3393,13 @@ final class EventLoop {
         // Keep keyboard switcher commit snappy by default; still allow extra time
         // when users configure a non-zero hover delay.
         let delay = min(0.32, max(0.16, hoverDerived + 0.18))
-        var work: DispatchWorkItem?
-        work = DispatchWorkItem { [weak self] in
-            guard let self, let work else { return }
-            guard !work.isCancelled, self.switcherCommitWorkItem === work else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.switcherCommitWorkItem = nil
             self.hideSwitcher(commitSelection: true)
         }
         switcherCommitWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work!)
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private func refreshSwitcherPanel(sessionToken: UInt64) {
@@ -3521,10 +3519,10 @@ final class EventLoop {
 
     private func scheduleSwitcherThumbnailCapture(sessionToken: UInt64) {
         switcherThumbnailWorkItem?.cancel()
-        var work: DispatchWorkItem?
-        work = DispatchWorkItem { [weak self] in
-            guard let self, let work else { return }
-            guard !work.isCancelled, self.switcherThumbnailWorkItem === work else { return }
+        guard config.switcherThumbnailsEnabled else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.switcherThumbnailWorkItem = nil
             guard Self.shouldRunSwitcherThumbnailCapture(
                 sessionIsCurrent: self.switcherSession.isCurrentToken(sessionToken),
                 panelVisible: self.switcherPanel?.isVisible == true,
@@ -3538,7 +3536,7 @@ final class EventLoop {
             )
         }
         switcherThumbnailWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + switcherThumbnailStableDelay, execute: work!)
+        DispatchQueue.main.asyncAfter(deadline: .now() + switcherThumbnailStableDelay, execute: work)
     }
 
     nonisolated static func shouldRunSwitcherThumbnailCapture(
@@ -5153,6 +5151,13 @@ final class EventLoop {
         hideSwitcher(commitSelection: false)
         let previousConfig = config
         config = Config.load(fallback: previousConfig)
+        if config.switcherThumbnailsEnabled != previousConfig.switcherThumbnailsEnabled {
+            switcherPrewarmWorkItem?.cancel()
+            switcherPrewarmSignature = ""
+            invalidateThumbnailRequests(for: .prewarm)
+            switcherPanel?.close()
+            switcherPanel = nil
+        }
         let requiresPanelRebuild = config.requiresPanelRebuild(comparedTo: previousConfig)
         PerformanceMonitor.shared.apply(config: config)
         thumbnailService.applyMemoryPreset(config.previewMemoryPreset)

@@ -84,10 +84,18 @@ multi-monitor behavior, language, previews, permissions, diagnostics, and plugin
   back-and-forth switching.
 - **Large thumbnails:** static ScreenCaptureKit thumbnails optimized for quick
   switcher open time without continuous background capture.
+- **Icon-only switcher:** turn off **Show window thumbnails in the switcher**
+  in General preferences to use app icons and window titles. Hover previews
+  have a separate setting.
 - **Liquid Glass appearance:** native vibrancy/material backdrops, glass tile
   treatments, hover states, and focus indicators tuned for modern macOS.
 - **System indicators:** CPU, GPU, RAM, optional temperature, and independent
   Codex and Claude Code usage-left tiles with compact presentation modes.
+  Hover CPU or RAM for the five largest consumers. Where local session records
+  identify an agent, the row includes its session and descendant processes.
+  Hover Claude or Codex for per-profile usage. Claude profiles appear as they
+  report through the status-line bridge. Codex also checks signed-in profiles
+  in named `.codex-*` homes and shows their sign-in status.
 - **Multi-monitor support:** choose all displays, main display only, or
   per-display window behavior.
 - **Optional fullscreen access:** reveal the bar from its screen edge in regular
@@ -109,6 +117,7 @@ multi-monitor behavior, language, previews, permissions, diagnostics, and plugin
 | Previous window in switcher | `Cmd-Shift-Tab` |
 | Select hovered/clicked switcher item | Mouse click |
 | Cycle windows from taskbar | Scroll wheel over the bar |
+| Choose a tab in Ghostty or Terminal | Option-click the window or app group, or right-click and choose **Choose Terminal Tab…** |
 | Close a taskbar window | Middle-click its taskbar item |
 | Open preferences | Menu bar icon or taskbar context menu |
 

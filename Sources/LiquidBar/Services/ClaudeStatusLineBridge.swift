@@ -52,11 +52,13 @@ struct ClaudeStatusLineBridgeManager {
         let home = FileManager.default.homeDirectoryForCurrentUser
         let executable = Bundle.main.executableURL
             ?? URL(fileURLWithPath: CommandLine.arguments.first ?? "LiquidBar")
+        let settings = ClaudeUsageProfile.settingsDirectory
+        let isDefault = settings.standardizedFileURL.path == home.appendingPathComponent(".claude").standardizedFileURL.path
+        let recordName = isDefault ? "claude-statusline-bridge.json"
+            : "claude-statusline-bridge-" + ClaudeUsageProfile.key(settings.path) + ".json"
         return ClaudeStatusLineBridgeManager(
-            settingsURL: home
-                .appendingPathComponent(".claude", isDirectory: true)
-                .appendingPathComponent("settings.json"),
-            recordURL: Config.configDirectory.appendingPathComponent("claude-statusline-bridge.json"),
+            settingsURL: settings.appendingPathComponent("settings.json"),
+            recordURL: Config.configDirectory.appendingPathComponent(recordName),
             executableURL: executable
         )
     }

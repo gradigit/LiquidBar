@@ -234,7 +234,7 @@ attribute it to a specific LiquidBar path only after an A/B toggle or source
 instrumentation changes that path while the rest of the workload stays stable.
 
 For thumbnail investigations, compare cold and warm phases separately. A cache
-hit should not call `SCScreenshotManager.captureImage`; a miss can involve both
+hit should not call `SCScreenshotManager.captureScreenshot`; a miss can involve both
 the capture service and `WindowServer`. Include capture counts alongside latency
 so a faster p95 cannot hide a much higher request rate.
 

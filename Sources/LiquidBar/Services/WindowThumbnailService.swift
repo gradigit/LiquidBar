@@ -45,13 +45,6 @@ final class WindowThumbnailService {
         let byteCost: Int
     }
 
-    private struct LastGoodEntry {
-        let image: NSImage
-        let capturedAt: CFAbsoluteTime
-        let sizePoints: CGSize
-        let byteCost: Int
-    }
-
     struct RetentionPolicy: Equatable, Sendable {
         let maxEntriesPerTier: [ThumbnailTier: Int]
         let maxBytesPerTier: [ThumbnailTier: Int]
@@ -435,7 +428,7 @@ final class WindowThumbnailService {
     private var scheduler = ThumbnailRequestScheduler()
     /// Last known-good image for a window, kept longer than the short TTL cache.
     /// Used to show previews for hidden/minimized windows when live capture fails.
-    private var lastGoodImageByKey: [ThumbnailRequestKey: LastGoodEntry] = [:]
+    private var lastGoodImageByKey: [ThumbnailRequestKey: CacheEntry] = [:]
     private var requestQueuedAtByIdentity: [CaptureRequestIdentity: CFTimeInterval] = [:]
     private var retentionPolicy: RetentionPolicy
     private var lastMaintenanceAt: CFAbsoluteTime = 0
@@ -484,19 +477,19 @@ final class WindowThumbnailService {
         )
 
         if preferCachedImage {
-            if let entry = bestCachedEntry(windowId: windowId, targetSizePoints: targetSizePoints) {
+            if let entry = lookup(imageCacheByKey, windowId: windowId, targetSizePoints: targetSizePoints) {
                 recordThumbnailCacheEvent(request: request, outcome: "cache_preferred", entry: entry)
                 completion(entry.image)
                 return
             }
-            if let entry = bestLastGoodEntry(windowId: windowId, targetSizePoints: targetSizePoints) {
+            if let entry = lookup(lastGoodImageByKey, windowId: windowId, targetSizePoints: targetSizePoints) {
                 recordThumbnailLastGoodEvent(request: request, outcome: "last_good_preferred", entry: entry)
                 completion(entry.image)
                 return
             }
         }
 
-        if let entry = bestCachedEntry(windowId: windowId, targetSizePoints: targetSizePoints) {
+        if let entry = lookup(imageCacheByKey, windowId: windowId, targetSizePoints: targetSizePoints) {
             let age = now - entry.capturedAt
             if age < Self.freshCacheTTL(for: producer) {
                 recordThumbnailCacheEvent(request: request, outcome: "cache_fresh", entry: entry)
@@ -510,7 +503,7 @@ final class WindowThumbnailService {
             return
         }
 
-        if let entry = bestLastGoodEntry(windowId: windowId, targetSizePoints: targetSizePoints) {
+        if let entry = lookup(lastGoodImageByKey, windowId: windowId, targetSizePoints: targetSizePoints) {
             recordThumbnailLastGoodEvent(request: request, outcome: "last_good_stale_served", entry: entry)
             completion(entry.image)
             scheduleCapture(request, completion: completion)
@@ -529,7 +522,7 @@ final class WindowThumbnailService {
     ) -> NSImage? {
         let now = CFAbsoluteTimeGetCurrent()
         performMaintenance(now: now)
-        if let entry = bestAnyCachedEntry(windowId: windowId) {
+        if let entry = lookup(imageCacheByKey, windowId: windowId) {
             if let maxAge {
                 if (now - entry.capturedAt) <= maxAge {
                     return entry.image
@@ -539,7 +532,7 @@ final class WindowThumbnailService {
             }
         }
         if includeLastGood {
-            return bestAnyLastGoodEntry(windowId: windowId)?.image
+            return lookup(lastGoodImageByKey, windowId: windowId)?.image
         }
         return nil
     }
@@ -554,7 +547,7 @@ final class WindowThumbnailService {
     ) -> NSImage? {
         let now = CFAbsoluteTimeGetCurrent()
         performMaintenance(now: now)
-        if let entry = bestCachedEntry(windowId: windowId, targetSizePoints: targetSizePoints) {
+        if let entry = lookup(imageCacheByKey, windowId: windowId, targetSizePoints: targetSizePoints) {
             if let maxAge {
                 if (now - entry.capturedAt) <= maxAge {
                     return entry.image
@@ -564,7 +557,7 @@ final class WindowThumbnailService {
             }
         }
         if includeLastGood {
-            return bestLastGoodEntry(windowId: windowId, targetSizePoints: targetSizePoints)?.image
+            return lookup(lastGoodImageByKey, windowId: windowId, targetSizePoints: targetSizePoints)?.image
         }
         return nil
     }
@@ -592,18 +585,18 @@ final class WindowThumbnailService {
         )
 
         if preferCachedImage,
-           bestCachedEntry(windowId: windowId, targetSizePoints: targetSizePoints) != nil ||
-           bestLastGoodEntry(windowId: windowId, targetSizePoints: targetSizePoints) != nil {
+           lookup(imageCacheByKey, windowId: windowId, targetSizePoints: targetSizePoints) != nil ||
+           lookup(lastGoodImageByKey, windowId: windowId, targetSizePoints: targetSizePoints) != nil {
             return
         }
 
         let reuseWindow = max(Self.freshCacheTTL(for: producer), reuseAge ?? 0)
-        if let entry = bestCachedEntry(windowId: windowId, targetSizePoints: targetSizePoints),
+        if let entry = lookup(imageCacheByKey, windowId: windowId, targetSizePoints: targetSizePoints),
            (now - entry.capturedAt) < reuseWindow {
             return
         }
         if reuseAge != nil,
-           let entry = bestLastGoodEntry(windowId: windowId, targetSizePoints: targetSizePoints),
+           let entry = lookup(lastGoodImageByKey, windowId: windowId, targetSizePoints: targetSizePoints),
            (now - entry.capturedAt) < reuseWindow {
             return
         }
@@ -814,30 +807,23 @@ final class WindowThumbnailService {
             }
 
             let filter = SCContentFilter(desktopIndependentWindow: scWindow)
-            let cfg = SCStreamConfiguration()
-
-            // Request a small scaled image; SCK will preserve aspect ratio if asked.
-            cfg.width = max(1, Int((request.targetSizePoints.width * request.screenScale).rounded(.up)))
-            cfg.height = max(1, Int((request.targetSizePoints.height * request.screenScale).rounded(.up)))
-            cfg.scalesToFit = true
-            cfg.preservesAspectRatio = true
-            cfg.showsCursor = false
-
-            // Window thumbnails should look "clean" (no drop shadows / clipping artifacts).
-            cfg.includeChildWindows = true
-            cfg.ignoreShadowsSingleWindow = true
-            cfg.ignoreGlobalClipSingleWindow = true
-            cfg.captureResolution = Self.captureResolution(for: request)
-
-            SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg) { [weak self] cgImage, error in
+            let cfg = Self.screenshotConfiguration(for: request, contentSize: filter.contentRect.size)
+            SCScreenshotManager.captureScreenshot(contentFilter: filter, configuration: cfg) { [weak self] output, error in
+                let cgImage = output?.sdrImage
                 Task { @MainActor in
                     guard let self else { return }
+                    // Pruning removes the submission timestamp. An old pixel buffer must
+                    // not repopulate a closed window's cache, even if its ID reappears.
+                    guard self.requestQueuedAtByIdentity[request.identity] == queuedAt else {
+                        self.completeCapture(request: request, image: nil)
+                        return
+                    }
                     if let error {
                         Log.event.debug("Preview capture failed for window \(request.windowId): \(String(describing: error))")
                     }
 
                     guard let cgImage else {
-                        let fallback = self.bestLastGoodEntry(
+                        let fallback = self.lookup(self.lastGoodImageByKey,
                             windowId: request.windowId,
                             targetSizePoints: request.targetSizePoints
                         )?.image
@@ -862,19 +848,15 @@ final class WindowThumbnailService {
                         height: CGFloat(cgImage.height) / request.screenScale
                     )
                     let nsImage = NSImage(cgImage: cgImage, size: sizePoints)
-                    self.imageCacheByKey[request.key] = CacheEntry(
+                    let entry = CacheEntry(
                         image: nsImage,
                         capturedAt: capturedAt,
                         sizePoints: sizePoints,
-                        byteCost: Self.approximateByteCost(sizePoints: sizePoints, screenScale: request.screenScale)
+                        byteCost: cgImage.bytesPerRow * cgImage.height
                     )
+                    self.imageCacheByKey[request.key] = entry
                     if Self.shouldStoreLastGood(for: request.producer) {
-                        self.lastGoodImageByKey[request.key] = LastGoodEntry(
-                            image: nsImage,
-                            capturedAt: capturedAt,
-                            sizePoints: sizePoints,
-                            byteCost: Self.approximateByteCost(sizePoints: sizePoints, screenScale: request.screenScale)
-                        )
+                        self.lastGoodImageByKey[request.key] = entry
                     }
                     self.enforceRetentionBudgets()
                     self.recordThumbnailCaptureEvent(
@@ -927,68 +909,46 @@ final class WindowThumbnailService {
         dispatchCaptures(nextDispatch)
     }
 
-    private func bestCachedEntry(windowId: CGWindowID, targetSizePoints: CGSize) -> CacheEntry? {
-        guard let key = Self.bestAvailableCacheKey(
-            windowId: windowId,
-            targetSizePoints: targetSizePoints,
-            availableKeys: Set(imageCacheByKey.keys)
-        ) else {
-            return nil
-        }
-        guard let entry = imageCacheByKey[key], isEntry(entry, sufficientFor: targetSizePoints) else {
-            return nil
-        }
-        return entry
-    }
-
-    private func bestAnyCachedEntry(windowId: CGWindowID) -> CacheEntry? {
-        imageCacheByKey
-            .filter { $0.key.windowId == windowId }
-            .sorted {
-                if $0.key.tier != $1.key.tier {
-                    return $0.key.tier > $1.key.tier
-                }
-                return $0.value.capturedAt > $1.value.capturedAt
+    private func lookup(
+        _ cache: [ThumbnailRequestKey: CacheEntry],
+        windowId: CGWindowID,
+        targetSizePoints: CGSize? = nil
+    ) -> CacheEntry? {
+        if let targetSizePoints {
+            let minimum = ThumbnailTier.forTargetSize(targetSizePoints)
+            for tier in ThumbnailTier.allCases where tier >= minimum {
+                let key = ThumbnailRequestKey(windowId: windowId, tier: tier)
+                if let entry = cache[key], isEntry(entry, sufficientFor: targetSizePoints) { return entry }
             }
-            .first?
-            .value
-    }
-
-    private func bestLastGoodEntry(windowId: CGWindowID, targetSizePoints: CGSize) -> LastGoodEntry? {
-        guard let key = Self.bestAvailableCacheKey(
-            windowId: windowId,
-            targetSizePoints: targetSizePoints,
-            availableKeys: Set(lastGoodImageByKey.keys)
-        ) else {
-            return nil
-        }
-        guard let entry = lastGoodImageByKey[key],
-              entry.sizePoints.width >= targetSizePoints.width * 0.85,
-              entry.sizePoints.height >= targetSizePoints.height * 0.85 else {
-            return nil
-        }
-        return entry
-    }
-
-    private func bestAnyLastGoodEntry(windowId: CGWindowID) -> LastGoodEntry? {
-        lastGoodImageByKey
-            .filter { $0.key.windowId == windowId }
-            .sorted {
-                if $0.key.tier != $1.key.tier {
-                    return $0.key.tier > $1.key.tier
-                }
-                return $0.value.capturedAt > $1.value.capturedAt
+        } else {
+            for tier in ThumbnailTier.allCases.reversed() {
+                if let entry = cache[ThumbnailRequestKey(windowId: windowId, tier: tier)] { return entry }
             }
-            .first?
-            .value
+        }
+        return nil
     }
 
     nonisolated static func requestKey(windowId: CGWindowID, targetSizePoints: CGSize) -> ThumbnailRequestKey {
         ThumbnailRequestKey(windowId: windowId, tier: ThumbnailTier.forTargetSize(targetSizePoints))
     }
 
-    nonisolated static func captureResolution(for request: CaptureRequest) -> SCCaptureResolutionType {
-        return .nominal
+    nonisolated static func screenshotConfiguration(for request: CaptureRequest, contentSize: CGSize) -> SCScreenshotConfiguration {
+        let cfg = SCScreenshotConfiguration()
+        cfg.width = max(1, Int(ceil(request.targetSizePoints.width * request.screenScale)))
+        cfg.height = max(1, Int(ceil(request.targetSizePoints.height * request.screenScale)))
+        cfg.dynamicRange = .sdr
+        cfg.showsCursor = false
+        cfg.includeChildWindows = true
+        cfg.ignoreShadows = true
+        cfg.ignoreClipping = true
+        if contentSize.width > 0, contentSize.height > 0 {
+            let scale = min(CGFloat(cfg.width) / contentSize.width, CGFloat(cfg.height) / contentSize.height)
+            let size = CGSize(width: max(1, floor(contentSize.width * scale)), height: max(1, floor(contentSize.height * scale)))
+            cfg.destinationRect = CGRect(x: floor((CGFloat(cfg.width) - size.width) / 2),
+                                         y: floor((CGFloat(cfg.height) - size.height) / 2),
+                                         width: size.width, height: size.height)
+        }
+        return cfg
     }
 
     nonisolated static func freshCacheTTL(for producer: ThumbnailProducer) -> CFAbsoluteTime {
@@ -1008,23 +968,6 @@ final class WindowThumbnailService {
         let pixelWidth = max(1, Int((sizePoints.width * screenScale).rounded(.up)))
         let pixelHeight = max(1, Int((sizePoints.height * screenScale).rounded(.up)))
         return pixelWidth * pixelHeight * 4
-    }
-
-    nonisolated static func bestAvailableCacheKey(
-        windowId: CGWindowID,
-        targetSizePoints: CGSize,
-        availableKeys: Set<ThumbnailRequestKey>
-    ) -> ThumbnailRequestKey? {
-        let requiredTier = ThumbnailTier.forTargetSize(targetSizePoints)
-        return availableKeys
-            .filter { $0.windowId == windowId && $0.tier >= requiredTier }
-            .sorted {
-                if $0.tier != $1.tier {
-                    return $0.tier < $1.tier
-                }
-                return $0.windowId < $1.windowId
-            }
-            .first
     }
 
     private func performMaintenance(now: CFAbsoluteTime) {
@@ -1119,7 +1062,7 @@ final class WindowThumbnailService {
     private func recordThumbnailLastGoodEvent(
         request: CaptureRequest,
         outcome: String,
-        entry: LastGoodEntry
+        entry: CacheEntry
     ) {
         PerformanceMonitor.shared.recordThumbnailEvent(
             producer: request.producer.rawValue,
@@ -1233,7 +1176,7 @@ final class WindowThumbnailService {
         capturedAt: CFAbsoluteTime = CFAbsoluteTimeGetCurrent(),
         screenScale: CGFloat = 2.0
     ) {
-        lastGoodImageByKey[Self.requestKey(windowId: windowId, targetSizePoints: sizePoints)] = LastGoodEntry(
+        lastGoodImageByKey[Self.requestKey(windowId: windowId, targetSizePoints: sizePoints)] = CacheEntry(
             image: image,
             capturedAt: capturedAt,
             sizePoints: sizePoints,

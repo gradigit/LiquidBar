@@ -67,9 +67,9 @@ final class TaskbarToolTipPanel: NSPanel {
         textLabel.textColor = .labelColor
         textLabel.alignment = .center
         textLabel.usesSingleLineMode = false
-        textLabel.maximumNumberOfLines = 3
+        textLabel.maximumNumberOfLines = 0
         textLabel.lineBreakMode = .byWordWrapping
-        textLabel.setAccessibilityElement(false)
+        textLabel.setAccessibilityElement(true)
         rootView.addSubview(textLabel)
     }
 
@@ -103,9 +103,10 @@ final class TaskbarToolTipPanel: NSPanel {
         }
 
         let wasVisible = isVisible
-        alphaValue = wasVisible ? 1 : 0
+        let animate = !wasVisible && !SystemAccessibilityPreferences.reduceMotion
+        alphaValue = animate ? 0 : 1
         orderFrontRegardless()
-        guard !wasVisible else { return }
+        guard animate else { return }
 
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.10
