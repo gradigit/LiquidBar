@@ -336,3 +336,26 @@
 "Top processes · CPU per core" = "상위 프로세스 · 코어당 CPU 사용률";
 "Top processes · resident memory" = "상위 프로세스 · 상주 메모리";
 "Usage remaining" = "남은 사용량";
+
+/* Window commands */
+"Windows" = "창";
+"Window Commands" = "창 명령";
+"Enable window command hotkeys" = "창 명령 단축키 사용";
+"Identify Displays" = "디스플레이 식별";
+"Display" = "디스플레이";
+"Number" = "번호";
+"Send left" = "왼쪽으로 보내기";
+"Send right" = "오른쪽으로 보내기";
+"Numbers follow each display by model and position, so two identical monitors keep their numbers when macOS renames them. Automatic sends to the next display by position. Set numbers while all displays are connected." = "번호는 모델과 위치로 각 디스플레이를 따라가므로, macOS가 이름을 바꿔도 같은 모델의 모니터 두 대가 번호를 유지합니다. 자동은 위치상 다음 디스플레이로 보냅니다. 번호는 모든 디스플레이가 연결된 상태에서 정하세요.";
+"  (not registered, status %d)" = "  (등록되지 않음, 상태 %d)";
+"Change keys in config.json under window_command_hotkeys." = "키는 config.json의 window_command_hotkeys에서 바꿀 수 있습니다.";
+"Left Half" = "왼쪽 절반";
+"Right Half" = "오른쪽 절반";
+"Top Half" = "위쪽 절반";
+"Bottom Half" = "아래쪽 절반";
+"Maximize" = "최대화";
+"Reasonable Size" = "적당한 크기";
+"Send to Left Display" = "왼쪽 디스플레이로 보내기";
+"Send to Right Display" = "오른쪽 디스플레이로 보내기";
+"Automatic" = "자동";
+"Each display needs its own number." = "디스플레이마다 다른 번호가 필요합니다.";

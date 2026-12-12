@@ -368,7 +368,7 @@ struct SettingsWindowControllerTests {
 
         let window = try #require(controller.window)
         let tabController = try #require(window.contentViewController as? NSTabViewController)
-        tabController.selectedTabViewItemIndex = 4
+        tabController.selectedTabViewItemIndex = 5 // About (after Windows)
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
 
         let contentView = try #require(window.contentView)
@@ -384,7 +384,7 @@ struct SettingsWindowControllerTests {
         }
         #expect(brandImageView != nil)
 
-        let aboutDocumentView = try documentView(forTabAt: 4, in: tabController)
+        let aboutDocumentView = try documentView(forTabAt: 5, in: tabController)
         let documentBrandImageView = try #require(recursiveSubviews(of: aboutDocumentView).compactMap { $0 as? NSImageView }.first {
             $0.frame.width > $0.frame.height * 3.0
                 && $0.image?.accessibilityDescription == "LiquidBar"
@@ -422,7 +422,7 @@ struct SettingsWindowControllerTests {
         let permissionsLabel = try findLabel(L10n.tr("Permissions"), in: advancedDocumentView)
         #expect(advancedDocumentView.bounds.maxY - permissionsLabel.frame.maxY <= 32)
 
-        let aboutDocumentView = try documentView(forTabAt: 4, in: tabController)
+        let aboutDocumentView = try documentView(forTabAt: 5, in: tabController)
         let brandImageView = try #require(recursiveSubviews(of: aboutDocumentView).compactMap { $0 as? NSImageView }.first {
             $0.frame.width > $0.frame.height * 3.0
                 && $0.image?.accessibilityDescription == "LiquidBar"

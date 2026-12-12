@@ -1,0 +1,83 @@
+import CoreGraphics
+import Testing
+@testable import LiquidBar
+
+@Suite("Display change hygiene")
+struct DisplayChangeHygieneTests {
+    // Laptop only, after unplugging a main QHD that sat above it.
+    private let laptop = CGRect(x: 0, y: 0, width: 1710, height: 1112)
+    private let laptopPlacement = CGRect(x: 0, y: 38, width: 1710, height: 1042)
+
+    @Test func windowLeftOnAnUnpluggedDisplayMovesToTheNearestOne() {
+        let target = AccessibilityService.strandedRescueFrame(
+            for: CGRect(x: 200, y: -1200, width: 1280, height: 900),
+            displayBounds: [1: laptop],
+            placementBounds: [1: laptopPlacement]
+        )
+        #expect(target == CGRect(x: 200, y: 38, width: 1280, height: 900))
+    }
+
+    @Test func oversizedStrandedWindowIsShrunkToFitAboveTheBar() {
+        let target = AccessibilityService.strandedRescueFrame(
+            for: CGRect(x: -2560, y: 0, width: 2560, height: 1440),
+            displayBounds: [1: laptop],
+            placementBounds: [1: laptopPlacement]
+        )
+        #expect(target == laptopPlacement)
+    }
+
+    @Test func windowWithItsCentreOnADisplayIsLeftAlone() {
+        // Hanging off the edge but mostly visible: not stranded.
+        let target = AccessibilityService.strandedRescueFrame(
+            for: CGRect(x: 1200, y: 100, width: 800, height: 600),
+            displayBounds: [1: laptop],
+            placementBounds: [1: laptopPlacement]
+        )
+        #expect(target == nil)
+    }
+
+    @Test func rescueUsesFullDisplayWhenThereIsNoPlacementArea() {
+        let target = AccessibilityService.strandedRescueFrame(
+            for: CGRect(x: 3000, y: 100, width: 400, height: 300),
+            displayBounds: [1: laptop, 2: CGRect(x: -2560, y: -1440, width: 2560, height: 1440)],
+            placementBounds: [:]
+        )
+        #expect(target == CGRect(x: 1310, y: 100, width: 400, height: 300))
+    }
+
+    @Test func frameIsTransientWhenWindowServerAndAppSizesDisagree() {
+        #expect(!AccessibilityService.isTransientFrame(
+            windowServerSize: CGSize(width: 1280, height: 900),
+            accessibilitySize: CGSize(width: 1281, height: 899)
+        ))
+        #expect(AccessibilityService.isTransientFrame(
+            windowServerSize: CGSize(width: 320, height: 225),
+            accessibilitySize: CGSize(width: 1280, height: 900)
+        ))
+    }
+
+    @Test func midAnimationFrameIsReplacedByThePreviousSnapshotOrDropped() {
+        func snapshot(_ id: UInt32, _ frame: CGRect, pid: pid_t = 1) -> AccessibilityService.RestorableWindowSnapshot {
+            AccessibilityService.RestorableWindowSnapshot(
+                pid: pid,
+                bundleId: "com.example",
+                windowId: id,
+                title: "W\(id)",
+                frame: frame,
+                displayUUID: "d",
+                displayFrame: CGRect(x: 0, y: 0, width: 2560, height: 1440)
+            )
+        }
+        let settled = snapshot(1, CGRect(x: 0, y: 0, width: 1280, height: 1400))
+        let animating = snapshot(1, CGRect(x: 600, y: 1300, width: 120, height: 80))
+        let fresh = snapshot(2, CGRect(x: 10, y: 10, width: 500, height: 500))
+        let newOne = snapshot(3, CGRect(x: 20, y: 20, width: 90, height: 90))
+
+        let result = WindowLayoutMemoryService.replacingTransientSnapshots(
+            [animating, fresh, newOne],
+            transientWindowIds: [1, 3],
+            previous: [settled]
+        )
+        #expect(result == [settled, fresh])
+    }
+}

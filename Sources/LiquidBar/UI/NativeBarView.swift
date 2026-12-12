@@ -1133,7 +1133,9 @@ final class NativeBarView: NSView {
         tabPickerRequest?.cancel()
         hideHoverToolTip()
         let point = convert(event.locationInWindow, from: nil)
-        guard let index = dragIndexForPoint(point) else { return }
+        let index = dragIndexForPoint(point)
+        Log.ui.notice("Bar mouseDown display=\(self.displayId) x=\(point.x, format: .fixed(precision: 2)) y=\(point.y, format: .fixed(precision: 3)) boundsH=\(self.bounds.height, format: .fixed(precision: 1)) index=\(index.map(String.init) ?? "nil", privacy: .public) clicks=\(event.clickCount)")
+        guard let index else { return }
 
         // Record potential drag start
         let itemRect = dragRects().first { $0.index == index }?.rect ?? .zero
@@ -1195,6 +1197,7 @@ final class NativeBarView: NSView {
     override func mouseUp(with event: NSEvent) {
         // Update cursor position for invalidateHover() after reorder
         lastCursorPosition = convert(event.locationInWindow, from: nil)
+        Log.ui.notice("Bar mouseUp display=\(self.displayId) y=\(Double(self.lastCursorPosition?.y ?? -1), format: .fixed(precision: 3)) source=\(self.dragState.map { String($0.sourceIndex) } ?? "nil", privacy: .public) dragging=\(self.dragState?.isDragging == true)")
 
         if let state = dragState, state.isDragging {
             let dropPoint = lastCursorPosition ?? .zero

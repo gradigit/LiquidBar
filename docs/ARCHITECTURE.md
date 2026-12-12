@@ -65,7 +65,9 @@ before editing. A filename is not a complete ownership boundary.
 | Commands, refresh cadence, focus, switcher sessions | `EventLoop/EventLoop.swift`, `Command.swift`, `SwitcherHotkeySession.swift` | `EventLoop*Tests.swift`, `SwitcherSessionStateTests.swift` |
 | Window inventory, filtering, identity, retained state | `Window/WindowManager.swift`, `WindowServerSurface.swift`, `WindowSurfaceClassifier.swift`, `WindowLogicalIdentity.swift`, `WindowStateStore.swift` | `WindowManagerAXGatingTests.swift`, `WindowServerSurfaceTests.swift`, `WindowStateStoreTests.swift` |
 | Accessibility actions, observers, Spaces | `Services/AccessibilityService.swift`, `AXObserverService.swift`, `SpacesService.swift` | `AccessibilityService*Tests.swift`, `AXObserverServiceTests.swift`, `SpacesServiceCurrentSpaceInfoTests.swift` |
-| Experimental display-layout recovery | `Services/WindowLayoutMemoryService.swift`, `Services/AccessibilityService.swift`, `EventLoop/EventLoop.swift` | `WindowLayoutMemoryServiceTests.swift`, `AppDelegatePermissionTests.swift` |
+| Experimental display-layout recovery | `Services/WindowLayoutMemoryService.swift`, `Services/AccessibilityService.swift`, `EventLoop/EventLoop.swift` | `WindowLayoutMemoryServiceTests.swift`, `DisplayChangeHygieneTests.swift`, `AppDelegatePermissionTests.swift` |
+| Window commands, hotkeys, display numbering | `Services/WindowCommandService.swift`, `Services/HotkeyRegistry.swift`, `Window/WindowCommand.swift`, `Window/DisplayNumbering.swift`, `UI/DisplayIdentifyOverlay.swift` | `WindowCommandTests.swift` |
+| Taskbar item order | `Window/WindowOrderBook.swift`, `Window/WindowStateStore.swift`, `EventLoop/EventLoop.swift` | `WindowOrderBookTests.swift`, `WindowStateStoreTests.swift` |
 | Panels, drag, previews, switcher UI | `UI/PanelManager.swift`, `NativeBarView.swift`, preview and switcher panels | `PanelManager*Tests.swift`, `NativeBarView*Tests.swift`, `DragLifecycleTests.swift`, `WindowSwitcherPanelTests.swift` |
 | Retained layout and rendering | `Renderer/NativeBarRenderer.swift` | `NativeBarRenderer*Tests.swift` |
 | Thumbnail capture, scheduling, and retention | `Services/WindowThumbnailService.swift` | `WindowThumbnail*Tests.swift`, `EventLoopThumbnailIntegrationTests.swift` |
@@ -109,6 +111,16 @@ Windowing-sensitive code lives primarily in:
 - `Sources/LiquidBar/Services/AccessibilityService.swift`
 - `Sources/LiquidBar/Services/SpacesService.swift`
 
+The user's taskbar order is kept by `WindowOrderBook`. The bar lists only
+windows on the current Space, and a window can drop out of that list without
+closing (another Space, a background native tab, a reconnecting display, a
+poll that sees no windows). Such a window keeps its slot while it still exists
+anywhere; existence is checked against the full window list at most every 10
+seconds. A closed window's slot is held for 10 minutes so a window its app
+recreates (same app and title, or the app's single new window within 60
+seconds) takes it over. Genuinely new windows are appended in creation order,
+not focus order.
+
 Accessibility APIs are used for permission-gated window focus, close, minimize,
 unminimize, and window adjustment operations. Core Graphics is used for window
 inventory. ScreenCaptureKit is used for static preview thumbnails.
@@ -129,10 +141,26 @@ A unique bundle-and-title match may bridge an app process restart only during
 the first 30 minutes; the stricter original-process matches and the pending
 topology baseline remain eligible across longer disconnects. Restored frames
 are translated relative to the target display and clamped to its current
-bounds. A physical user window drag cancels an active recovery sequence so
-stale frames cannot override the new placement. A submitted frame mutation is
+bounds; when taskbar adjustment is on, they are clamped to the area between the
+menu bar and LiquidBar's panel instead, so adjustment does not shrink them
+again. Frames are written size, then position, then size again, because the
+first size write happens on the old display and may be clamped there. A
+physical user window drag cancels an active recovery sequence so stale frames
+cannot override the new placement; the snapshot itself is discarded only when at
+least as many displays are connected as it was captured on, so a drag on the
+laptop just after undocking does not lose the layout for the next reconnect. If
+the final restore pass finds that many displays but not the snapshot's UUIDs or
+geometry, the snapshot is discarded so stable captures can resume. A submitted frame mutation is
 also not repeated solely because immediate Accessibility verification was
 unavailable or the target app applied the frame asynchronously.
+
+The stable refresh also asks each app for its window's Accessibility size and
+skips frames whose WindowServer size differs by more than 2 points (a window
+mid-minimize, mid-Exposé or still resizing), keeping that window's previous
+frame instead. The display-change capture skips this check because WindowServer
+waits only about 0.25 seconds for it. Forty seconds after a display change,
+when taskbar adjustment or layout memory is on, windows whose centre is on no
+display are moved onto the nearest display, inside the area above the panel.
 
 The baseline is not written to disk. It cannot survive a LiquidBar relaunch,
 recreate closed windows, or restore a window whose original display is still
@@ -191,7 +219,20 @@ provider actions should update state first and then request a renderer sync.
 
 Global keyboard shortcuts use Carbon hotkeys when possible. Cmd-Tab style
 shortcuts require a CGEventTap because macOS intercepts them before Carbon
-hotkeys fire.
+hotkeys fire. Carbon hotkey handlers return `eventNotHandledErr` for hotkeys
+they did not register, so the switcher's `HotkeyMonitor` and the window
+commands' `HotkeyRegistry` can coexist.
+
+Window commands (`window_commands_enabled`, off by default) are run by
+`WindowCommandService.perform(_:)`, which hotkeys and any future command
+surface share. Frames are computed inside the area between the menu bar and
+LiquidBar's panel, written size, then position, then size with the app's
+`AXEnhancedUserInterface` turned off, and read back. A repeated press counts as
+a repeat only when the window still has the frame read back after the previous
+command. Send left/right uses the per-display table in `display_send_rules`,
+keyed by the display numbers in `display_number_assignments`; numbers follow a
+display by vendor, model, serial and position relative to the built-in display,
+with the UUID as a tie-breaker, and missing rules fall back to position order.
 
 ## Plugins And Providers
 

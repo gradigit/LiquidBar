@@ -124,6 +124,181 @@ struct WindowLayoutMemoryServiceTests {
         #expect(target == CGRect(x: 550, y: 150, width: 450, height: 350))
     }
 
+    @Test func restoreTargetStaysInsidePlacementBoundsAboveTheBar() {
+        // A full-height window on a 1440 pt display, restored while a 32 pt bottom bar
+        // and a 25 pt menu bar reserve space: the target must fit between them so taskbar
+        // adjustment has nothing left to shrink.
+        let display = CGRect(x: 0, y: 0, width: 2560, height: 1440)
+        let snapshot = AccessibilityService.RestorableWindowSnapshot(
+            pid: 100,
+            bundleId: "com.example.app",
+            windowId: 1,
+            title: "Window",
+            frame: CGRect(x: 0, y: 25, width: 1280, height: 1415),
+            displayUUID: "display-b",
+            displayFrame: display
+        )
+        let placement = CGRect(x: 0, y: 25, width: 2560, height: 1383)
+
+        let target = AccessibilityService.windowLayoutRestoreTargetFrame(
+            for: snapshot,
+            activeDisplayBoundsByUUID: ["display-b": display],
+            clampBoundsByUUID: ["display-b": placement]
+        )
+
+        #expect(target == CGRect(x: 0, y: 25, width: 1280, height: 1383))
+    }
+
+    @Test func restoreTargetIgnoresPlacementBoundsOutsideTheDisplay() {
+        let display = CGRect(x: 0, y: 0, width: 1000, height: 800)
+        let snapshot = AccessibilityService.RestorableWindowSnapshot(
+            pid: 100,
+            bundleId: "com.example.app",
+            windowId: 1,
+            title: "Window",
+            frame: CGRect(x: 100, y: 100, width: 500, height: 700),
+            displayUUID: "display-a",
+            displayFrame: display
+        )
+
+        let target = AccessibilityService.windowLayoutRestoreTargetFrame(
+            for: snapshot,
+            activeDisplayBoundsByUUID: ["display-a": display],
+            clampBoundsByUUID: ["display-a": CGRect(x: 2000, y: 0, width: 500, height: 500)]
+        )
+
+        #expect(target == CGRect(x: 100, y: 100, width: 500, height: 700))
+    }
+
+    @Test func placementBoundsTrimTheMenuBar() {
+        let screen = CGRect(x: -1710, y: 1440, width: 1710, height: 1112)
+        let usable = CGRect(x: -1710, y: 1440, width: 1710, height: 1080)
+
+        let bounds = AccessibilityService.placementBounds(
+            usable: usable,
+            screenCGBounds: screen,
+            menuBarInset: 38
+        )
+
+        #expect(bounds == CGRect(x: -1710, y: 1478, width: 1710, height: 1042))
+    }
+
+    @Test func frameWriteSetsSizeThenPositionThenSizeAgain() {
+        var calls: [String] = []
+        let frame = CGRect(x: 2560, y: 25, width: 1280, height: 1383)
+
+        let result = AccessibilityService.applyFrameSizePositionSize(
+            frame,
+            setSize: { size in
+                calls.append("size \(Int(size.width))x\(Int(size.height))")
+                return true
+            },
+            setPosition: { point in
+                calls.append("position \(Int(point.x)),\(Int(point.y))")
+                return true
+            }
+        )
+
+        #expect(calls == ["size 1280x1383", "position 2560,25", "size 1280x1383"])
+        #expect(result.resized)
+        #expect(result.moved)
+    }
+
+    @Test func frameWriteCountsResizeWhenOnlyTheSecondSizeWriteSucceeds() {
+        var sizeWrites = 0
+        let result = AccessibilityService.applyFrameSizePositionSize(
+            CGRect(x: 0, y: 0, width: 100, height: 100),
+            setSize: { _ in
+                sizeWrites += 1
+                return sizeWrites == 2
+            },
+            setPosition: { _ in false }
+        )
+
+        #expect(result.resized)
+        #expect(!result.moved)
+    }
+
+    @Test func userDragKeepsSnapshotWhileItsDisplaysAreDisconnected() {
+        let laptop = WindowLayoutMemoryService.DisplaySignature(
+            uuid: "laptop",
+            frame: WindowLayoutMemoryService.RoundedRect(CGRect(x: 0, y: 1440, width: 1710, height: 1112))
+        )
+        let external = WindowLayoutMemoryService.DisplaySignature(
+            uuid: "external",
+            frame: WindowLayoutMemoryService.RoundedRect(CGRect(x: 0, y: 0, width: 2560, height: 1440))
+        )
+        let docked = WindowLayoutMemoryService.DisplayTopology(displays: [external, laptop])
+        let undocked = WindowLayoutMemoryService.DisplayTopology(displays: [laptop])
+
+        #expect(!WindowLayoutMemoryService.shouldClearSnapshotAfterUserDrag(
+            snapshotTopology: docked,
+            currentTopology: undocked
+        ))
+        #expect(WindowLayoutMemoryService.shouldClearSnapshotAfterUserDrag(
+            snapshotTopology: docked,
+            currentTopology: docked
+        ))
+        #expect(WindowLayoutMemoryService.shouldClearSnapshotAfterUserDrag(
+            snapshotTopology: WindowLayoutMemoryService.DisplayTopology(displays: []),
+            currentTopology: undocked
+        ))
+        // Same number of displays but the external came back under a new UUID: the old
+        // snapshot can never restore, so a deliberate drag clears it.
+        let reminted = WindowLayoutMemoryService.DisplaySignature(uuid: "external-new", frame: external.frame)
+        #expect(WindowLayoutMemoryService.shouldClearSnapshotAfterUserDrag(
+            snapshotTopology: docked,
+            currentTopology: WindowLayoutMemoryService.DisplayTopology(displays: [reminted, laptop])
+        ))
+    }
+
+    @Test func unreachableSnapshotIsDiscardedOnlyWhenAllDisplaysAreBack() {
+        let laptop = WindowLayoutMemoryService.DisplaySignature(
+            uuid: "laptop",
+            frame: WindowLayoutMemoryService.RoundedRect(CGRect(x: 0, y: 1440, width: 1710, height: 1112))
+        )
+        let external = WindowLayoutMemoryService.DisplaySignature(
+            uuid: "external",
+            frame: WindowLayoutMemoryService.RoundedRect(CGRect(x: 0, y: 0, width: 2560, height: 1440))
+        )
+        let reminted = WindowLayoutMemoryService.DisplaySignature(uuid: "external-new", frame: external.frame)
+        let docked = WindowLayoutMemoryService.DisplayTopology(displays: [external, laptop])
+        let redockedWithNewUUID = WindowLayoutMemoryService.DisplayTopology(displays: [reminted, laptop])
+        let undocked = WindowLayoutMemoryService.DisplayTopology(displays: [laptop])
+
+        #expect(WindowLayoutMemoryService.shouldDiscardUnreachableSnapshot(
+            reason: "missing_displays",
+            snapshotTopology: docked,
+            currentTopology: redockedWithNewUUID
+        ))
+        #expect(WindowLayoutMemoryService.shouldDiscardUnreachableSnapshot(
+            reason: "incompatible_display_geometry",
+            snapshotTopology: docked,
+            currentTopology: docked
+        ))
+        // Still undocked: keep waiting for the externals.
+        #expect(!WindowLayoutMemoryService.shouldDiscardUnreachableSnapshot(
+            reason: "missing_displays",
+            snapshotTopology: docked,
+            currentTopology: undocked
+        ))
+        // Unstable topology is retried on the next display change, not discarded.
+        #expect(!WindowLayoutMemoryService.shouldDiscardUnreachableSnapshot(
+            reason: "topology_unstable",
+            snapshotTopology: docked,
+            currentTopology: redockedWithNewUUID
+        ))
+    }
+
+    @Test func placementBoundsAreRekeyedByDisplayUUID() {
+        let bounds = WindowLayoutMemoryService.boundsByUUID(
+            [1: CGRect(x: 0, y: 0, width: 10, height: 10), 2: CGRect(x: 10, y: 0, width: 10, height: 10)],
+            uuidByDisplayId: [1: "uuid-1"]
+        )
+
+        #expect(bounds == ["uuid-1": CGRect(x: 0, y: 0, width: 10, height: 10)])
+    }
+
     @Test func frameToleranceSkipsAlreadyRestoredWindows() {
         let target = CGRect(x: 100, y: 200, width: 900, height: 600)
 

@@ -336,3 +336,26 @@
 "Top processes · CPU per core" = "Top processes · CPU per core";
 "Top processes · resident memory" = "Top processes · resident memory";
 "Usage remaining" = "Usage remaining";
+
+/* Window commands */
+"Windows" = "Windows";
+"Window Commands" = "Window Commands";
+"Enable window command hotkeys" = "Enable window command hotkeys";
+"Identify Displays" = "Identify Displays";
+"Display" = "Display";
+"Number" = "Number";
+"Send left" = "Send left";
+"Send right" = "Send right";
+"Numbers follow each display by model and position, so two identical monitors keep their numbers when macOS renames them. Automatic sends to the next display by position. Set numbers while all displays are connected." = "Numbers follow each display by model and position, so two identical monitors keep their numbers when macOS renames them. Automatic sends to the next display by position. Set numbers while all displays are connected.";
+"  (not registered, status %d)" = "  (not registered, status %d)";
+"Change keys in config.json under window_command_hotkeys." = "Change keys in config.json under window_command_hotkeys.";
+"Left Half" = "Left Half";
+"Right Half" = "Right Half";
+"Top Half" = "Top Half";
+"Bottom Half" = "Bottom Half";
+"Maximize" = "Maximize";
+"Reasonable Size" = "Reasonable Size";
+"Send to Left Display" = "Send to Left Display";
+"Send to Right Display" = "Send to Right Display";
+"Automatic" = "Automatic";
+"Each display needs its own number." = "Each display needs its own number.";

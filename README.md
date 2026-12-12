@@ -98,6 +98,12 @@ multi-monitor behavior, language, previews, permissions, diagnostics, and plugin
   in named `.codex-*` homes and shows their sign-in status.
 - **Multi-monitor support:** choose all displays, main display only, or
   per-display window behavior.
+- **Window commands (experimental, off by default):** global hotkeys for left,
+  right, top and bottom half, maximize, a centred "reasonable size", and sending
+  a window to the display on its left or right. Sizes stay above the bar, and
+  repeated presses cycle sizes (½ → ⅔ → ⅓ for left and right; half → right
+  quarter → left quarter for top and bottom). Enable it and number your
+  displays in **Preferences -> Windows**; keys live in `window_command_hotkeys`.
 - **Optional fullscreen access:** reveal the bar from its screen edge in regular
   app full-screen Spaces without permanently covering app content. Known media
   fullscreen surfaces stay unobstructed.

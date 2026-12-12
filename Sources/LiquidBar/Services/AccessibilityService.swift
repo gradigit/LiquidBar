@@ -640,6 +640,50 @@ final class AccessibilityService {
         }
     }
 
+    /// Where windows may be placed on each display: the display minus LiquidBar's panel and
+    /// minus the menu bar, keyed by display ID, in the global top-left coordinates of
+    /// `CGDisplayBounds`. Displays without a panel are omitted.
+    static func windowPlacementBoundsByDisplayId(panels: [PanelInfo]) -> [CGDirectDisplayID: CGRect] {
+        guard !panels.isEmpty else { return [:] }
+        let activeDisplayBounds = activeDisplayBoundsById()
+        let nsScreensByDisplayId: [CGDirectDisplayID: NSScreen] = Dictionary(
+            NSScreen.screens.compactMap { screen in
+                guard let did = screen.displayId else { return nil }
+                return (did, screen)
+            },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let planner = WindowAdjustmentPlanner()
+        var result: [CGDirectDisplayID: CGRect] = [:]
+        for panel in panels {
+            guard let screenCG = activeDisplayBounds[panel.displayId],
+                  let screenNS = nsScreensByDisplayId[panel.displayId],
+                  let usable = planner.usableFrame(
+                      panel: panel,
+                      screenCGBounds: screenCG,
+                      screenNSFrame: screenNS.frame
+                  ) else { continue }
+            result[panel.displayId] = placementBounds(
+                usable: usable,
+                screenCGBounds: screenCG,
+                menuBarInset: max(0, screenNS.frame.maxY - screenNS.visibleFrame.maxY)
+            )
+        }
+        return result
+    }
+
+    /// Trims the menu bar off a panel-aware usable frame. macOS keeps windows below the menu
+    /// bar, so a frame that starts above it would be pushed down into the panel.
+    nonisolated static func placementBounds(
+        usable: CGRect,
+        screenCGBounds: CGRect,
+        menuBarInset: CGFloat
+    ) -> CGRect {
+        let top = max(usable.minY, screenCGBounds.minY + menuBarInset)
+        guard top < usable.maxY else { return usable }
+        return CGRect(x: usable.minX, y: top, width: usable.width, height: usable.maxY - top)
+    }
+
     // MARK: - Experimental Window Layout Memory
 
     static func captureRestorableWindowSnapshots(
@@ -704,6 +748,7 @@ final class AccessibilityService {
     static func restoreWindowFrame(
         _ snapshot: RestorableWindowSnapshot,
         activeDisplayBoundsByUUID: [String: CGRect],
+        clampBoundsByUUID: [String: CGRect] = [:],
         allowCrossProcessFallback: Bool = true
     ) -> Bool {
         let catalog = makeRestorableWindowCatalog()
@@ -711,6 +756,7 @@ final class AccessibilityService {
         return restoreWindowFrameResult(
             snapshot,
             activeDisplayBoundsByUUID: activeDisplayBoundsByUUID,
+            clampBoundsByUUID: clampBoundsByUUID,
             liveWindowCatalog: catalog,
             axWindowsByPID: &axWindowsByPID,
             allowCrossProcessFallback: allowCrossProcessFallback
@@ -720,6 +766,7 @@ final class AccessibilityService {
     static func restoreWindowFrames(
         _ snapshots: [RestorableWindowSnapshot],
         activeDisplayBoundsByUUID: [String: CGRect],
+        clampBoundsByUUID: [String: CGRect] = [:],
         allowCrossProcessFallback: Bool = true
     ) -> RestorableWindowRestoreBatchResult {
         guard !snapshots.isEmpty else {
@@ -741,6 +788,7 @@ final class AccessibilityService {
             let result = restoreWindowFrameResult(
                 snapshot,
                 activeDisplayBoundsByUUID: activeDisplayBoundsByUUID,
+                clampBoundsByUUID: clampBoundsByUUID,
                 liveWindowCatalog: catalog,
                 axWindowsByPID: &axWindowsByPID,
                 allowCrossProcessFallback: allowCrossProcessFallback
@@ -787,6 +835,7 @@ final class AccessibilityService {
     private static func restoreWindowFrameResult(
         _ snapshot: RestorableWindowSnapshot,
         activeDisplayBoundsByUUID: [String: CGRect],
+        clampBoundsByUUID: [String: CGRect],
         liveWindowCatalog: RestorableWindowCatalog,
         axWindowsByPID: inout [pid_t: CFArray],
         allowCrossProcessFallback: Bool
@@ -796,7 +845,8 @@ final class AccessibilityService {
         }
         guard let targetFrame = windowLayoutRestoreTargetFrame(
             for: snapshot,
-            activeDisplayBoundsByUUID: activeDisplayBoundsByUUID
+            activeDisplayBoundsByUUID: activeDisplayBoundsByUUID,
+            clampBoundsByUUID: clampBoundsByUUID
         ) else {
             return WindowFrameRestoreResult(outcome: .targetDisplayUnavailable)
         }
@@ -823,9 +873,12 @@ final class AccessibilityService {
             targetBounds: liveWindow.frame,
             targetTitle: targetTitle
         ) {
-            let resized = setAXSize(axWin, size: targetFrame.size)
-            let moved = setAXPosition(axWin, point: targetFrame.origin)
-            guard resized || moved else {
+            let write = applyFrameSizePositionSize(
+                targetFrame,
+                setSize: { setAXSize(axWin, size: $0) },
+                setPosition: { setAXPosition(axWin, point: $0) }
+            )
+            guard write.resized || write.moved else {
                 return WindowFrameRestoreResult(outcome: .mutationRejected)
             }
             guard let finalPosition = getAXPosition(axWin),
@@ -843,6 +896,22 @@ final class AccessibilityService {
         return WindowFrameRestoreResult(outcome: .accessibilityWindowUnmatched)
     }
 
+    /// Writes a frame as size → position → size, the order Rectangle, AeroSpace, yabai and
+    /// Silica use. The first size write happens while the window is still on its old
+    /// display, where macOS may clamp it (for example to the laptop's height); the second
+    /// write applies the full size once the window sits on the target display.
+    @discardableResult
+    nonisolated static func applyFrameSizePositionSize(
+        _ frame: CGRect,
+        setSize: (CGSize) -> Bool,
+        setPosition: (CGPoint) -> Bool
+    ) -> (resized: Bool, moved: Bool) {
+        let firstResize = setSize(frame.size)
+        let moved = setPosition(frame.origin)
+        let secondResize = setSize(frame.size)
+        return (firstResize || secondResize, moved)
+    }
+
     nonisolated static func framesAreClose(_ lhs: CGRect, _ rhs: CGRect, tolerance: CGFloat) -> Bool {
         abs(lhs.origin.x - rhs.origin.x) <= tolerance &&
             abs(lhs.origin.y - rhs.origin.y) <= tolerance &&
@@ -850,9 +919,13 @@ final class AccessibilityService {
             abs(lhs.height - rhs.height) <= tolerance
     }
 
+    /// - Parameter clampBoundsByUUID: optional per-display area the restored window must fit
+    ///   in, such as the area above LiquidBar's taskbar. Missing entries fall back to the
+    ///   full display bounds; translation and scaling always use the full display bounds.
     nonisolated static func windowLayoutRestoreTargetFrame(
         for snapshot: RestorableWindowSnapshot,
-        activeDisplayBoundsByUUID: [String: CGRect]
+        activeDisplayBoundsByUUID: [String: CGRect],
+        clampBoundsByUUID: [String: CGRect] = [:]
     ) -> CGRect? {
         guard let activeDisplayFrame = activeDisplayBoundsByUUID[snapshot.displayUUID],
               activeDisplayFrame.width > 0,
@@ -878,7 +951,15 @@ final class AccessibilityService {
             width: snapshot.frame.width * scaleX,
             height: snapshot.frame.height * scaleY
         )
-        return clampedWindowLayoutRestoreFrame(translated, inside: activeDisplayFrame)
+        let clampFrame: CGRect
+        if let usable = clampBoundsByUUID[snapshot.displayUUID],
+           usable.width >= 80, usable.height >= 80,
+           activeDisplayFrame.contains(usable) {
+            clampFrame = usable
+        } else {
+            clampFrame = activeDisplayFrame
+        }
+        return clampedWindowLayoutRestoreFrame(translated, inside: clampFrame)
     }
 
     private nonisolated static func clampedWindowLayoutRestoreFrame(
@@ -1768,5 +1849,189 @@ extension AccessibilityService {
 private extension CGRect {
     var area: CGFloat {
         max(0, width) * max(0, height)
+    }
+}
+
+// MARK: - Window commands
+
+extension AccessibilityService {
+    /// The focused window of the frontmost app, unless that app is LiquidBar itself.
+    static func focusedWindowForCommand() -> (element: AXUIElement, pid: pid_t)? {
+        guard AXIsProcessTrusted(),
+              let app = NSWorkspace.shared.frontmostApplication,
+              app.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
+            return nil
+        }
+        let pid = app.processIdentifier
+        let appElement = AXUIElementCreateApplication(pid)
+        // A hung app must not stall the main thread for the 6 s default.
+        AXUIElementSetMessagingTimeout(appElement, 0.5)
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, &value) == .success,
+              let window = axElement(from: value) else {
+            return nil
+        }
+        return (window, pid)
+    }
+
+    static func axFrame(of element: AXUIElement) -> CGRect? {
+        guard let position = getAXPosition(element), let size = getAXSize(element) else { return nil }
+        return CGRect(origin: position, size: size)
+    }
+
+    /// Writes `frame` as size → position → size with the app's `AXEnhancedUserInterface`
+    /// turned off, as Rectangle, AeroSpace and yabai do: with it on, some apps animate or
+    /// drop frame writes. Returns the frame read back afterwards.
+    @discardableResult
+    static func setAXFrameForCommand(_ element: AXUIElement, pid: pid_t, frame: CGRect) -> CGRect? {
+        let appElement = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(appElement, 0.5)
+        let enhancedKey = "AXEnhancedUserInterface" as CFString
+        var enhancedValue: CFTypeRef?
+        let enhancedWasOn = AXUIElementCopyAttributeValue(appElement, enhancedKey, &enhancedValue) == .success
+            && (enhancedValue as? Bool) == true
+        if enhancedWasOn {
+            AXUIElementSetAttributeValue(appElement, enhancedKey, kCFBooleanFalse)
+        }
+        applyFrameSizePositionSize(
+            frame,
+            setSize: { setAXSize(element, size: $0) },
+            setPosition: { setAXPosition(element, point: $0) }
+        )
+        if enhancedWasOn {
+            AXUIElementSetAttributeValue(appElement, enhancedKey, kCFBooleanTrue)
+        }
+        return axFrame(of: element)
+    }
+
+    /// A display's visible frame (menu bar and Dock excluded) in global top-left
+    /// coordinates, for displays where LiquidBar has no panel.
+    static func visibleBoundsForCommand(displayId: CGDirectDisplayID) -> CGRect? {
+        guard let primary = NSScreen.screens.first,
+              let screen = NSScreen.screens.first(where: { $0.displayId == displayId }) else {
+            return nil
+        }
+        let visible = screen.visibleFrame
+        return CGRect(
+            x: visible.minX,
+            y: primary.frame.maxY - visible.maxY,
+            width: visible.width,
+            height: visible.height
+        )
+    }
+}
+
+// MARK: - Display change hygiene
+
+extension AccessibilityService {
+    /// A WindowServer frame whose size differs from the app's own Accessibility size by
+    /// more than this is mid-animation (minimize, Exposé, Show Desktop, a resize still
+    /// settling). Spaceman uses the same 2 pt rule.
+    nonisolated static let transientFrameSizeTolerance: CGFloat = 2
+
+    nonisolated static func isTransientFrame(windowServerSize: CGSize, accessibilitySize: CGSize) -> Bool {
+        abs(windowServerSize.width - accessibilitySize.width) > transientFrameSizeTolerance
+            || abs(windowServerSize.height - accessibilitySize.height) > transientFrameSizeTolerance
+    }
+
+    /// Windows in `snapshots` whose captured frame is mid-animation. Windows that cannot be
+    /// matched over Accessibility are not reported.
+    static func transientWindowIds(in snapshots: [RestorableWindowSnapshot]) -> Set<UInt32> {
+        var axWindowsByPID: [pid_t: CFArray] = [:]
+        var result = Set<UInt32>()
+        for snapshot in snapshots {
+            let appElement = AXUIElementCreateApplication(snapshot.pid)
+            AXUIElementSetMessagingTimeout(appElement, 0.1)
+            guard let axWindows = copyAXWindows(for: snapshot.pid, appElement: appElement, cache: &axWindowsByPID),
+                  let axWindow = matchAXWindow(
+                      in: axWindows,
+                      targetWindowId: snapshot.windowId,
+                      targetBounds: snapshot.frame,
+                      targetTitle: snapshot.title
+                  ),
+                  let axSize = getAXSize(axWindow) else {
+                continue
+            }
+            if isTransientFrame(windowServerSize: snapshot.frame.size, accessibilitySize: axSize) {
+                result.insert(snapshot.windowId)
+            }
+        }
+        return result
+    }
+
+    /// Where to move a window whose centre is on no display, or nil when it is reachable.
+    /// It goes to the nearest display, inside that display's placement area (above the bar)
+    /// when one is given, keeping its size where it fits and its position clamped.
+    nonisolated static func strandedRescueFrame(
+        for frame: CGRect,
+        displayBounds: [CGDirectDisplayID: CGRect],
+        placementBounds: [CGDirectDisplayID: CGRect]
+    ) -> CGRect? {
+        let center = CGPoint(x: frame.midX, y: frame.midY)
+        guard !displayBounds.isEmpty,
+              !displayBounds.values.contains(where: { $0.contains(center) }) else {
+            return nil
+        }
+        func distance(_ rect: CGRect) -> CGFloat {
+            let dx = max(rect.minX - center.x, 0, center.x - rect.maxX)
+            let dy = max(rect.minY - center.y, 0, center.y - rect.maxY)
+            return (dx * dx + dy * dy).squareRoot()
+        }
+        guard let nearest = displayBounds.min(by: {
+            let lhs = distance($0.value), rhs = distance($1.value)
+            return lhs != rhs ? lhs < rhs : $0.key < $1.key
+        }) else { return nil }
+        let area = placementBounds[nearest.key].flatMap { nearest.value.contains($0) ? $0 : nil } ?? nearest.value
+        let width = min(frame.width, area.width)
+        let height = min(frame.height, area.height)
+        let x = min(max(frame.minX, area.minX), area.maxX - width)
+        let y = min(max(frame.minY, area.minY), area.maxY - height)
+        return CGRect(x: x, y: y, width: width, height: height).integral
+    }
+
+    /// Moves windows left with their centre on no display (for example on a display that
+    /// was unplugged or rearranged) back onto the nearest display. Returns how many moved.
+    @discardableResult
+    static func rescueStrandedWindows(placementBoundsByDisplayId: [CGDirectDisplayID: CGRect]) -> Int {
+        guard AXIsProcessTrusted(), !MouseTracker.isUserDragActive else { return 0 }
+        guard let windowList = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements],
+            kCGNullWindowID
+        ) as? [[CFString: Any]] else { return 0 }
+        let displayBounds = activeDisplayBoundsById()
+        let candidates = windowMutationCandidates(
+            from: windowList,
+            excludingPid: ProcessInfo.processInfo.processIdentifier
+        )
+        var axWindowsByPID: [pid_t: CFArray] = [:]
+        var moved = 0
+        for candidate in candidates {
+            guard isMutableWindowSurfaceCandidate(candidate, among: candidates),
+                  candidate.frame.width >= 80, candidate.frame.height >= 80,
+                  let target = strandedRescueFrame(
+                      for: candidate.frame,
+                      displayBounds: displayBounds,
+                      placementBounds: placementBoundsByDisplayId
+                  ) else { continue }
+            let appElement = AXUIElementCreateApplication(candidate.pid)
+            AXUIElementSetMessagingTimeout(appElement, 0.3)
+            guard let axWindows = copyAXWindows(for: candidate.pid, appElement: appElement, cache: &axWindowsByPID),
+                  let axWindow = matchAXWindow(
+                      in: axWindows,
+                      targetWindowId: candidate.windowId,
+                      targetBounds: candidate.frame,
+                      targetTitle: candidate.title
+                  ) else { continue }
+            let write = applyFrameSizePositionSize(
+                target,
+                setSize: { setAXSize(axWindow, size: $0) },
+                setPosition: { setAXPosition(axWindow, point: $0) }
+            )
+            if write.moved || write.resized {
+                moved += 1
+                Log.ax.info("Rescued stranded window id=\(candidate.windowId) pid=\(candidate.pid) to x=\(target.minX) y=\(target.minY)")
+            }
+        }
+        return moved
     }
 }

@@ -205,6 +205,10 @@ final class EventLoop {
     private var isWindowLayoutMemoryRestoreActive: Bool = false
     private var localEventMonitor: Any?
     private var hotkeyMonitor: HotkeyMonitor?
+    private(set) var windowCommandService: WindowCommandService?
+    private var windowOrderBook = WindowOrderBook()
+    private var isWindowOrderBookLoaded = false
+    private var lastWindowOrderExistenceCheckAt: CFAbsoluteTime = 0
     private var lastSpaceChangeAt: CFAbsoluteTime = 0
     private var spaceChangeToken: UInt64 = 0
     private var screenChangeToken: UInt64 = 0
@@ -551,6 +555,7 @@ final class EventLoop {
 
         installLocalEventMonitor()
         configureSwitcherHotkey()
+        configureWindowCommands()
         configureDisplayReconfigurationObserver()
 
         Log.event.info("EventLoop started")
@@ -597,6 +602,8 @@ final class EventLoop {
         }
         hotkeyMonitor?.unregister()
         hotkeyMonitor = nil
+        windowCommandService?.configure(with: Config(windowCommandsEnabled: false))
+        windowCommandService = nil
         memoryPressureSource?.cancel()
         memoryPressureSource = nil
         aiUsageIndicatorProvider.stop()
@@ -958,10 +965,11 @@ final class EventLoop {
                     hiddenBundleIds: hiddenBundleIds,
                     excludedHiddenWindowIds: pendingWindowCloses.windowIds
                 )
-                // Restore persisted item/window ordering across app restarts.
-                let restoredOrderChanged = windowStateStore.applyPreferredWindowOrder(preferredWindowOrderForCurrentWindows())
-                // Keep persisted order pruned/aligned with the current live set.
-                userState.updateWindowOrder(windowStateStore.getWindows().map(\.id.raw))
+                // Keep each window's slot while it is out of view (other Space, background
+                // tab, reconnecting display) and apply the user's order to the live set.
+                reconcileWindowOrderBook(liveWindows: windowStateStore.getWindows(), now: now)
+                let restoredOrderChanged = windowStateStore.applyPreferredWindowOrder(windowOrderBook.order)
+                userState.updateWindowOrder(windowOrderBook.order)
                 return (changed, restoredOrderChanged)
             }
             let liveWindowIds = Set(windowStateStore.getWindows().map { $0.id.raw })
@@ -1510,6 +1518,26 @@ final class EventLoop {
         String(format: "%.2f", value)
     }
 
+    /// Checking whether out-of-view windows still exist scans every window on the system,
+    /// so it runs at most this often; between checks their slots are simply kept.
+    nonisolated static let windowOrderExistenceCheckInterval: CFAbsoluteTime = 10
+
+    private func reconcileWindowOrderBook(liveWindows: [WindowInfo], now: CFAbsoluteTime) {
+        if !isWindowOrderBookLoaded {
+            windowOrderBook = WindowOrderBook(order: preferredWindowOrderForCurrentWindows())
+            isWindowOrderBookLoaded = true
+        }
+        let liveIds = Set(liveWindows.map(\.id.raw))
+        let outOfView = windowOrderBook.outOfViewIds(liveIds: liveIds)
+        var existence: Set<UInt32>?
+        if !outOfView.isEmpty,
+           now - lastWindowOrderExistenceCheckAt >= Self.windowOrderExistenceCheckInterval {
+            existence = windowManager.existingWindowIds(in: outOfView)
+            lastWindowOrderExistenceCheckAt = now
+        }
+        windowOrderBook.reconcile(live: liveWindows, existence: existence, now: now)
+    }
+
     /// Preferred persisted window order for the current live set.
     ///
     /// Primary source is `userState.windowOrder`. If it's empty (older state),
@@ -1982,8 +2010,12 @@ final class EventLoop {
 
     private func handleClick(displayId: CGDirectDisplayID, index: Int, button: MouseButton) {
         let items = itemsForDisplay(displayId)
-        guard index >= 0 && index < items.count else { return }
+        guard index >= 0 && index < items.count else {
+            Log.ui.notice("Bar click ignored display=\(displayId) index=\(index) items=\(items.count)")
+            return
+        }
         let item = items[index]
+        Log.ui.notice("Bar click display=\(displayId) index=\(index) button=\(String(describing: button), privacy: .public) item=\(item.bundleId, privacy: .public)")
 
         // The overflow item toggles its own shelf. Other taskbar actions dismiss
         // hover previews so stale overlays cannot survive a focus change.
@@ -2228,7 +2260,8 @@ final class EventLoop {
         }
         if !plan.windowOrder.isEmpty {
             _ = windowStateStore.applyPreferredWindowOrder(plan.windowOrder)
-            userState.updateWindowOrder(windowStateStore.getWindows().map(\.id.raw))
+            windowOrderBook.applyVisibleOrder(windowStateStore.getWindows().map(\.id.raw))
+            userState.updateWindowOrder(windowOrderBook.order)
         }
         if !plan.appOrder.isEmpty {
             userState.updateOrder(plan.appOrder)
@@ -3054,6 +3087,27 @@ final class EventLoop {
             NSWorkspace.shared.open(url)
         case .none:
             return
+        }
+    }
+
+    // MARK: - Window Commands
+
+    private func configureWindowCommands() {
+        if windowCommandService == nil {
+            guard config.windowCommandsEnabled else { return }
+            windowCommandService = WindowCommandService(
+                placementBoundsProvider: { [weak self] in
+                    guard let self else { return [:] }
+                    return AccessibilityService.windowPlacementBoundsByDisplayId(
+                        panels: self.taskbarPanelInfosForWindowPlacement()
+                    )
+                },
+                configProvider: { [weak self] in self?.config ?? Config() }
+            )
+        }
+        windowCommandService?.configure(with: config)
+        if config.windowCommandsEnabled, !AXIsProcessTrusted() {
+            Log.ui.error("Window commands need Accessibility permission")
         }
     }
 
@@ -4593,7 +4647,8 @@ final class EventLoop {
         } else if key.hasPrefix("app:") {
             userState.updateGroupPreviewOrder(key: key, orderedWindowIds: orderedWindowIds)
             if windowStateStore.reorderSubset(orderedWindowIds: orderedWindowIds) {
-                userState.updateWindowOrder(windowStateStore.getWindows().map(\.id.raw))
+                windowOrderBook.applyVisibleOrder(windowStateStore.getWindows().map(\.id.raw))
+                userState.updateWindowOrder(windowOrderBook.order)
                 renderUI()
             }
         }
@@ -5169,6 +5224,7 @@ final class EventLoop {
         fullscreenRevealedDisplayIds.removeAll()
         fullscreenPriorSidebarPresentationByDisplay.removeAll()
         configureSwitcherHotkey()
+        configureWindowCommands()
         configureDisplayReconfigurationObserver()
         scheduleAXObserverRefresh(delay: 0.25)
         markWindowRefreshNeeded(invalidateCaches: true)
@@ -5462,6 +5518,7 @@ final class EventLoop {
         }
 
         scheduleWindowLayoutMemoryRestorePasses(token: token)
+        scheduleStrandedWindowRescue(token: token)
 
         PerformanceMonitor.shared.recordDiagnosticSnapshot(
             "screen_change",
@@ -5470,6 +5527,30 @@ final class EventLoop {
             "token=\(token) displays_before=\(displayCountBeforeReconcile) suppress_adjust_ms=\(Self.fmt2(Self.screenChangeAdjustmentSuppression * 1000.0))"
         }
         Log.event.info("Screen parameters changed — scheduled panel recovery and suppressed window adjustment")
+    }
+
+    /// After a display change has settled and layout memory has had its turn (its last
+    /// pass is at 36 s), move windows left with their centre on no display back onto one.
+    nonisolated static let strandedWindowRescueDelay: TimeInterval = 40
+
+    private func scheduleStrandedWindowRescue(token: UInt64) {
+        guard config.adjustWindowsForTaskbar || config.experimentalWindowLayoutMemoryEnabled else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.strandedWindowRescueDelay) { [weak self] in
+            guard let self, self.screenChangeToken == token else { return }
+            guard self.config.adjustWindowsForTaskbar || self.config.experimentalWindowLayoutMemoryEnabled else { return }
+            let moved = PerformanceMonitor.shared.measureSegment("stranded_window_rescue", thresholdMs: 50.0) {
+                AccessibilityService.rescueStrandedWindows(
+                    placementBoundsByDisplayId: AccessibilityService.windowPlacementBoundsByDisplayId(
+                        panels: self.taskbarPanelInfosForWindowPlacement()
+                    )
+                )
+            }
+            Log.event.info("Stranded window rescue after display change moved=\(moved)")
+            if moved > 0 {
+                self.markWindowRefreshNeeded(invalidateCaches: true)
+                self.pollAndUpdate(forceRender: true)
+            }
+        }
     }
 
     private func scheduleWindowLayoutMemoryRestorePasses(token: UInt64) {
@@ -5485,7 +5566,12 @@ final class EventLoop {
                 guard self.config.experimentalWindowLayoutMemoryEnabled else { return }
 
                 let summary = self.windowLayoutMemoryService.restoreAfterDisplayChangeIfPossible(
-                    minStableDuration: Self.windowLayoutMemoryTopologyStableDuration
+                    minStableDuration: Self.windowLayoutMemoryTopologyStableDuration,
+                    placementBoundsByDisplayId: self.config.adjustWindowsForTaskbar
+                        ? AccessibilityService.windowPlacementBoundsByDisplayId(
+                            panels: self.taskbarPanelInfosForWindowPlacement()
+                        )
+                        : [:]
                 )
                 PerformanceMonitor.shared.recordDiagnosticSnapshot(
                     "window_layout_memory_restore_pass",
@@ -5503,6 +5589,8 @@ final class EventLoop {
                         self.windowLayoutMemoryService.clear()
                     } else if summary.reason == "partial" || summary.reason == "attempted" {
                         self.windowLayoutMemoryService.finishRestoreSequence()
+                    } else if self.windowLayoutMemoryService.discardSnapshotIfUnreachable(reason: summary.reason) {
+                        Log.event.info("Window layout memory discarded unreachable snapshot id=\(summary.snapshotID ?? 0) reason=\(summary.reason)")
                     }
                     self.isWindowLayoutMemoryRestoreActive = false
                     self.windowLayoutMemoryRestoreWorkItems.removeAll()
@@ -5534,15 +5622,15 @@ final class EventLoop {
 
     private func cancelWindowLayoutMemoryRestoreForUserDrag() {
         cancelWindowLayoutMemoryRestoreWorkItems()
-        windowLayoutMemoryService.clear()
+        let cleared = windowLayoutMemoryService.clearAfterUserDrag()
         lastWindowLayoutMemoryStableCaptureAt = CFAbsoluteTimeGetCurrent()
         PerformanceMonitor.shared.recordDiagnosticSnapshot(
             "window_layout_memory_restore_sequence",
             minIntervalSeconds: 0
         ) {
-            "result=cancelled reason=user_drag"
+            "result=cancelled reason=user_drag snapshot_retained=\(!cleared)"
         }
-        Log.event.info("Window layout memory recovery cancelled because the user moved a window")
+        Log.event.info("Window layout memory recovery cancelled because the user moved a window snapshot_retained=\(!cleared)")
     }
 
     private func maybeRefreshWindowLayoutMemoryStableSnapshot(
@@ -6137,9 +6225,17 @@ final class EventLoop {
     // MARK: - Window Adjustment
 
     private func adjustWindows(onScreenWindowList: [[CFString: Any]]? = nil) {
+        AccessibilityService.adjustWindowsForTaskbar(
+            panels: taskbarPanelInfosForWindowPlacement(),
+            windowList: onScreenWindowList
+        )
+    }
+
+    /// Panels that reserve screen space, skipping displays where an app is fullscreen.
+    private func taskbarPanelInfosForWindowPlacement() -> [AccessibilityService.PanelInfo] {
         let fullscreenDisplayIds = panelManager.appFullscreenDisplayIds
             .union(panelManager.mediaFullscreenDisplayIds)
-        let panelInfos = panelManager.allPanels.compactMap { panel -> AccessibilityService.PanelInfo? in
+        return panelManager.allPanels.compactMap { panel -> AccessibilityService.PanelInfo? in
             guard !fullscreenDisplayIds.contains(panel.displayId) else { return nil }
             return AccessibilityService.PanelInfo(
                 displayId: panel.displayId,
@@ -6147,7 +6243,6 @@ final class EventLoop {
                 position: panel.position
             )
         }
-        AccessibilityService.adjustWindowsForTaskbar(panels: panelInfos, windowList: onScreenWindowList)
     }
 
     // MARK: - Helpers

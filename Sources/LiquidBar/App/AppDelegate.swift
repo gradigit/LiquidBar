@@ -177,6 +177,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func showSettings() {
         SettingsWindowController.showSettings()
+        SettingsWindowController.shared?.windowCommandHotkeyFailuresProvider = { [weak self] in
+            MainActor.assumeIsolated {
+                self?.eventLoop?.windowCommandService?.hotkeyFailures ?? [:]
+            }
+        }
         SettingsWindowController.shared?.onConfigChanged = { [weak self] in
             guard let self else { return }
             // When Live Apply is enabled, config writes are reloaded via the file watcher.
@@ -225,7 +230,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         environment: [String: String] = ProcessInfo.processInfo.environment,
         preflightGranted: Bool = AXIsProcessTrusted()
     ) -> Bool {
-        (config.adjustWindowsForTaskbar || config.experimentalWindowLayoutMemoryEnabled) &&
+        (config.adjustWindowsForTaskbar || config.experimentalWindowLayoutMemoryEnabled || config.windowCommandsEnabled) &&
             environment["LIQUIDBAR_DISABLE_AX_PROMPT"] != "1" &&
             !preflightGranted
     }

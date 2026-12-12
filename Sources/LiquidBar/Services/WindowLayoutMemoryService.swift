@@ -203,10 +203,29 @@ final class WindowLayoutMemoryService {
             )
         }
 
-        let windows = AccessibilityService.captureRestorableWindowSnapshots(
+        var windows = AccessibilityService.captureRestorableWindowSnapshots(
             displayUUIDByDisplayId: context.uuidByDisplayId,
             displayBoundsByUUID: context.boundsByUUID
         )
+        // The stable refresh has time to ask each app for its own frame, so it can avoid
+        // remembering a window caught mid-animation. The display-change capture does not:
+        // WindowServer waits only about 0.25 s for it.
+        if mode == .stableRefresh, !windows.isEmpty {
+            let transient = PerformanceMonitor.shared.measureSegment(
+                "window_layout_memory_transient_check",
+                thresholdMs: 30.0
+            ) {
+                AccessibilityService.transientWindowIds(in: windows)
+            }
+            if !transient.isEmpty {
+                windows = Self.replacingTransientSnapshots(
+                    windows,
+                    transientWindowIds: transient,
+                    previous: snapshotBatch?.tracker.baselineWindows ?? []
+                )
+                Log.event.debug("Window layout memory skipped mid-animation frames count=\(transient.count)")
+            }
+        }
         guard !windows.isEmpty else {
             return CaptureSummary(
                 reason: "no_windows",
@@ -267,7 +286,8 @@ final class WindowLayoutMemoryService {
 
     @discardableResult
     func restoreAfterDisplayChangeIfPossible(
-        minStableDuration: CFTimeInterval = 0
+        minStableDuration: CFTimeInterval = 0,
+        placementBoundsByDisplayId: [CGDirectDisplayID: CGRect] = [:]
     ) -> RestoreSummary {
         guard let batch = snapshotBatch else {
             return RestoreSummary(
@@ -359,6 +379,10 @@ final class WindowLayoutMemoryService {
             result = AccessibilityService.restoreWindowFrames(
                 batch.tracker.pendingWindows,
                 activeDisplayBoundsByUUID: context.boundsByUUID,
+                clampBoundsByUUID: Self.boundsByUUID(
+                    placementBoundsByDisplayId,
+                    uuidByDisplayId: context.uuidByDisplayId
+                ),
                 allowCrossProcessFallback: allowsCrossProcessFallback
             )
         }
@@ -415,6 +439,96 @@ final class WindowLayoutMemoryService {
     func clear() {
         snapshotBatch = nil
         noteDisplayChangeStarted()
+    }
+
+    /// Called when the user drags a window during a restore sequence. While fewer displays
+    /// are connected than the snapshot had (just after undocking, or mid-redock), the drag
+    /// says nothing about the layout to restore later, so the snapshot is kept for the next
+    /// reconnect. Otherwise the drag is a deliberate new placement and the snapshot is
+    /// cleared. The test is the display count, not UUIDs, so a snapshot whose displays came
+    /// back under new UUIDs can still be cleared.
+    /// - Returns: true when the snapshot was cleared.
+    @discardableResult
+    func clearAfterUserDrag() -> Bool {
+        guard let batch = snapshotBatch else { return false }
+        let current = Self.currentDisplayContext().topology
+        guard Self.shouldClearSnapshotAfterUserDrag(
+            snapshotTopology: batch.topology,
+            currentTopology: current
+        ) else {
+            return false
+        }
+        clear()
+        return true
+    }
+
+    nonisolated static func shouldClearSnapshotAfterUserDrag(
+        snapshotTopology: DisplayTopology,
+        currentTopology: DisplayTopology
+    ) -> Bool {
+        currentTopology.displayCount >= snapshotTopology.displayCount
+    }
+
+    /// Ends a restore sequence whose snapshot can never apply: as many displays are
+    /// connected as the snapshot had, but its UUIDs or geometry do not match (for example
+    /// identical monitors that came back with new UUIDs). Without this the snapshot stays
+    /// recovery-pending forever, which blocks every later stable capture.
+    /// - Returns: true when the snapshot was discarded.
+    @discardableResult
+    func discardSnapshotIfUnreachable(reason: String) -> Bool {
+        guard let batch = snapshotBatch else { return false }
+        guard Self.shouldDiscardUnreachableSnapshot(
+            reason: reason,
+            snapshotTopology: batch.topology,
+            currentTopology: Self.currentDisplayContext().topology
+        ) else {
+            return false
+        }
+        clear()
+        return true
+    }
+
+    nonisolated static func shouldDiscardUnreachableSnapshot(
+        reason: String,
+        snapshotTopology: DisplayTopology,
+        currentTopology: DisplayTopology
+    ) -> Bool {
+        guard reason == RestoreEligibility.missingDisplays.rawValue
+            || reason == RestoreEligibility.incompatibleDisplayGeometry.rawValue else {
+            return false
+        }
+        return currentTopology.displayCount >= snapshotTopology.displayCount
+    }
+
+    /// Swaps frames caught mid-animation for the same window's frame from the previous
+    /// snapshot, or leaves the window out when there is none.
+    nonisolated static func replacingTransientSnapshots(
+        _ snapshots: [AccessibilityService.RestorableWindowSnapshot],
+        transientWindowIds: Set<UInt32>,
+        previous: [AccessibilityService.RestorableWindowSnapshot]
+    ) -> [AccessibilityService.RestorableWindowSnapshot] {
+        guard !transientWindowIds.isEmpty else { return snapshots }
+        let previousById = Dictionary(
+            previous.map { ($0.windowId, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        return snapshots.compactMap { snapshot in
+            guard transientWindowIds.contains(snapshot.windowId) else { return snapshot }
+            guard let earlier = previousById[snapshot.windowId], earlier.pid == snapshot.pid else { return nil }
+            return earlier
+        }
+    }
+
+    nonisolated static func boundsByUUID(
+        _ boundsByDisplayId: [CGDirectDisplayID: CGRect],
+        uuidByDisplayId: [CGDirectDisplayID: String]
+    ) -> [String: CGRect] {
+        var result: [String: CGRect] = [:]
+        for (displayId, bounds) in boundsByDisplayId {
+            guard let uuid = uuidByDisplayId[displayId] else { continue }
+            result[uuid] = bounds
+        }
+        return result
     }
 
     nonisolated static func shouldAttemptRestore(

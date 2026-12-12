@@ -389,6 +389,13 @@ struct Config: Codable, Sendable, Equatable {
     /// Experimental: remember visible window frames before display reconfiguration and
     /// restore them after the same display topology returns.
     var experimentalWindowLayoutMemoryEnabled: Bool
+    /// Global hotkeys that snap, maximize and move the focused window.
+    var windowCommandsEnabled: Bool
+    var windowCommandHotkeys: [WindowCommandHotkey]
+    /// Numbers the user gave displays in Settings → Windows.
+    var displayNumberAssignments: [DisplayNumberAssignment]
+    /// Per-display targets for "send left" and "send right", by display number.
+    var displaySendRules: [DisplaySendRule]
     /// Enable the plugin system (plugins are discovered from `configDirectory/Plugins`).
     var pluginsEnabled: Bool
     /// Explicitly disabled plugin IDs (even if present on disk).
@@ -489,6 +496,10 @@ struct Config: Codable, Sendable, Equatable {
         tabGroupHoverExpandDelayMs: Int = 1000,
         tabGroupCollapseOnOutsideClick: Bool = true,
         experimentalWindowLayoutMemoryEnabled: Bool = false,
+        windowCommandsEnabled: Bool = false,
+        windowCommandHotkeys: [WindowCommandHotkey] = WindowCommandHotkey.defaults,
+        displayNumberAssignments: [DisplayNumberAssignment] = [],
+        displaySendRules: [DisplaySendRule] = [],
         pluginsEnabled: Bool = false,
         disabledPluginIds: [String] = [],
         switcherEnabled: Bool = true,
@@ -585,6 +596,10 @@ struct Config: Codable, Sendable, Equatable {
         self.tabGroupHoverExpandDelayMs = tabGroupHoverExpandDelayMs
         self.tabGroupCollapseOnOutsideClick = tabGroupCollapseOnOutsideClick
         self.experimentalWindowLayoutMemoryEnabled = experimentalWindowLayoutMemoryEnabled
+        self.windowCommandsEnabled = windowCommandsEnabled
+        self.windowCommandHotkeys = windowCommandHotkeys
+        self.displayNumberAssignments = displayNumberAssignments
+        self.displaySendRules = displaySendRules
         self.pluginsEnabled = pluginsEnabled
         self.disabledPluginIds = disabledPluginIds
         self.switcherEnabled = switcherEnabled
@@ -686,6 +701,10 @@ struct Config: Codable, Sendable, Equatable {
         tabGroupHoverExpandDelayMs = try c.decodeIfPresent(Int.self, forKey: .tabGroupHoverExpandDelayMs) ?? 1000
         tabGroupCollapseOnOutsideClick = try c.decodeIfPresent(Bool.self, forKey: .tabGroupCollapseOnOutsideClick) ?? true
         experimentalWindowLayoutMemoryEnabled = try c.decodeIfPresent(Bool.self, forKey: .experimentalWindowLayoutMemoryEnabled) ?? false
+        windowCommandsEnabled = try c.decodeIfPresent(Bool.self, forKey: .windowCommandsEnabled) ?? false
+        windowCommandHotkeys = try c.decodeIfPresent([WindowCommandHotkey].self, forKey: .windowCommandHotkeys) ?? WindowCommandHotkey.defaults
+        displayNumberAssignments = try c.decodeIfPresent([DisplayNumberAssignment].self, forKey: .displayNumberAssignments) ?? []
+        displaySendRules = try c.decodeIfPresent([DisplaySendRule].self, forKey: .displaySendRules) ?? []
         pluginsEnabled = try c.decodeIfPresent(Bool.self, forKey: .pluginsEnabled) ?? false
         disabledPluginIds = try c.decodeIfPresent([String].self, forKey: .disabledPluginIds) ?? []
         switcherEnabled = try c.decodeIfPresent(Bool.self, forKey: .switcherEnabled) ?? false

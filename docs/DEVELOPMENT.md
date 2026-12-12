@@ -151,6 +151,19 @@ After the capture, clear it so normal app launches stay quiet:
 launchctl unsetenv LIQUIDBAR_DEV_DIAGNOSTICS
 ```
 
+Diagnostics notes:
+
+- macOS does not keep LiquidBar's info and debug lines by default, so `log show`
+  may find none of them. Capture them live instead:
+  `log stream --level debug --predicate 'subsystem == "com.liquidbar"'`.
+- Taskbar presses and clicks are logged as `Bar mouseDown`, `Bar mouseUp` and
+  `Bar click` at notice level, so `log show --last 10m --predicate
+  'subsystem == "com.liquidbar" AND category == "ui"'` shows where recent clicks
+  landed and which item they hit.
+- Synthetic System Events keystrokes used to test window-command hotkeys act on
+  whatever app is frontmost. Use a throwaway window and confirm it is frontmost
+  before sending keys.
+
 ## Generated Files
 
 Generated projects, DerivedData, result bundles, app bundles, logs, and local
