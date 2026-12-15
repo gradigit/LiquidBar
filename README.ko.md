@@ -19,11 +19,11 @@
 프로세스에는 세션과 프로젝트가 표시되며, 저장 공간 보기에서 디스크를 차지하는
 캐시를 찾을 수 있습니다. [자세히](docs/LIQUIDSCOPE.ko.md)
 
-<img src="Assets/Screenshots/liquidscope-film.gif" alt="애니메이션: CPU 표시기를 클릭하면 LiquidScope가 열리고 프로세스 트리를 펼친 뒤 Stop tree로 종료" width="760">
+<img src="Assets/Screenshots/liquidscope-stop-tree.gif" alt="LiquidScope: 실행 중인 swift 빌드를 검색해 프로세스 트리를 선택하고 종료" width="760">
 
 ### 영역: Mac을 위한 FancyZones
 
-<img src="Assets/Screenshots/zones-film.gif" alt="애니메이션: Shift-드래그로 윈도우를 영역에 맞추고, Control로 두 영역에 걸치고, 화면에서 영역 편집" width="760">
+<img src="Assets/Screenshots/zones-snap-span.gif" alt="Shift-드래그로 Terminal을 영역에 맞추고, Shift와 Control로 Finder를 두 영역에 걸치기" width="760">
 
 Shift를 누른 채 윈도우를 드래그하면 영역에 맞춰집니다. Control을 더하면 여러
 영역에 걸칩니다. 메뉴 막대 아이콘의 **이 디스플레이에서 영역 편집…**으로 화면
@@ -32,7 +32,9 @@ Shift를 누른 채 윈도우를 드래그하면 영역에 맞춰집니다. Cont
 디스플레이마다 다른 레이아웃을 쓸 수 있고, 편집기는 어느 디스플레이인지 보여
 줍니다. [자세히](docs/WINDOW_MANAGEMENT.ko.md)
 
-<sub>애니메이션은 코드로 렌더링한 LiquidBar 출시 영상에서 가져왔습니다.</sub>
+<img src="Assets/Screenshots/zone-editor.gif" alt="화면 위 영역 편집기: 구분선 추가, 드래그, ×로 삭제, 윈도우가 실시간으로 따라 움직임" width="760">
+
+<sub>실제 앱에서 녹화했습니다.</sub>
 
 ### 그 밖의 새 기능
 

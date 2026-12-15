@@ -19,11 +19,11 @@ build, browser automation run or agent session in one step. Processes started
 by Codex or Claude Code carry their session and project, and a storage view
 finds the caches eating your disk. [Read more](docs/LIQUIDSCOPE.md)
 
-<img src="Assets/Screenshots/liquidscope-film.gif" alt="Animation: clicking the CPU indicator opens LiquidScope, a process tree expands and Stop tree ends it" width="760">
+<img src="Assets/Screenshots/liquidscope-stop-tree.gif" alt="LiquidScope: searching for a running swift build, selecting its process tree and stopping it" width="760">
 
 ### Zones: FancyZones for the Mac
 
-<img src="Assets/Screenshots/zones-film.gif" alt="Animation: Shift-dragging windows into zones, spanning two zones with Control, and editing zones on screen" width="760">
+<img src="Assets/Screenshots/zones-snap-span.gif" alt="Shift-dragging Terminal into a zone, then Finder across two zones with Shift and Control" width="760">
 
 Hold Shift while dragging a window to snap it into a zone. Add Control to span
 several zones. Choose **Edit Zones on This Display…** from the menu bar icon
@@ -32,7 +32,9 @@ use its × or double-click to delete it, and watch the windows on that display
 follow every edit. Each display can use its own layout, and the editor shows
 which display is which. [Read more](docs/WINDOW_MANAGEMENT.md)
 
-<sub>Animations are from the LiquidBar launch film, rendered from code.</sub>
+<img src="Assets/Screenshots/zone-editor.gif" alt="The on-screen zone editor: adding a divider, dragging it, deleting it with its ×, windows following live" width="760">
+
+<sub>Recorded from the real app.</sub>
 
 ### Also new
 
