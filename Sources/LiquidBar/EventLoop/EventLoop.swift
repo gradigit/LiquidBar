@@ -599,6 +599,7 @@ final class EventLoop {
         workspaceRefresh.cancel()
         firstWindowRetry.cancel()
         finderCreationRetry.cancel()
+        closeFollowUp.cancel()
         displayReconfigurationObserver?.stop()
         displayReconfigurationObserver = nil
         cancelWindowLayoutMemoryRestoreWorkItems()
@@ -796,6 +797,7 @@ final class EventLoop {
         workspaceRefresh.cancel()
         firstWindowRetry.cancel()
         finderCreationRetry.cancel()
+        closeFollowUp.cancel()
         axObserverRefreshWorkItem?.cancel()
         axObserverService.stop()
         isAXObserverActive = false
@@ -2413,6 +2415,23 @@ final class EventLoop {
         return ids
     }
 
+    /// WindowServer can still list a window for a moment after its app reports the close.
+    /// Re-check shortly instead of waiting for the 0.8 to 2 s fallback poll. Runs only
+    /// after a close, so idle cost is unchanged.
+    private let closeFollowUp = WindowRefreshQueue()
+    nonisolated static let closeFollowUpDelays: [TimeInterval] = [0.06, 0.12, 0.25]
+
+    private func scheduleCloseFollowUps(step: Int = 0) {
+        guard step < Self.closeFollowUpDelays.count, !isPollingPausedWhileInactive else { return }
+        if step == 0 { closeFollowUp.cancel() }
+        closeFollowUp.schedule(after: Self.closeFollowUpDelays[step]) { [weak self] in
+            guard let self else { return }
+            self.markWindowRefreshNeeded(invalidateCaches: false)
+            self.pollAndUpdate(forceRender: false)
+            self.scheduleCloseFollowUps(step: step + 1)
+        }
+    }
+
     /// Processes that just reported window destruction over AX, or quit.
     private var recentWindowDestroyPids: [pid_t: CFAbsoluteTime] = [:]
     nonisolated static let windowDestroySignalTTL: CFAbsoluteTime = 1.5
@@ -2448,7 +2467,8 @@ final class EventLoop {
                 Self.isLiveWindowOwner(pid, destroying: recentWindowDestroyPids)
             }
             closing.subtract(stillOpen.keys)
-            Log.ui.notice("Close motion candidates=\(candidates.count) listed=\(existing.count) still_open=\(stillOpen.count) bars=\(bars.count)")
+            let sinceDestroy = recentWindowDestroyPids.values.max().map { Int((now - $0) * 1000) } ?? -1
+            Log.ui.notice("Close motion candidates=\(candidates.count) listed=\(existing.count) still_open=\(stillOpen.count) bars=\(bars.count) since_destroy_ms=\(sinceDestroy)")
         }
         let transitions = bars.compactMap { $0.prepareClose(in: closing) }
         renderUI()
@@ -5678,7 +5698,10 @@ final class EventLoop {
     }
 
     private func handleAXEventBatch(_ batch: AXObserverService.EventBatch) {
-        if batch.reasons.contains(.windowDestroyed) { noteWindowDestroySources(batch.sourcePids) }
+        if batch.reasons.contains(.windowDestroyed) {
+            noteWindowDestroySources(batch.sourcePids)
+            scheduleCloseFollowUps()
+        }
         if Self.shouldCancelWindowLayoutMemoryRestoreForUserDrag(
             isRestoreActive: isWindowLayoutMemoryRestoreActive,
             observedGeometryChangeWhilePrimaryButtonDown:

@@ -128,4 +128,10 @@ struct AXObserverServiceTests {
         #expect(!focusOnlyBatch.invalidatesEnumerationCaches)
         #expect(!focusOnlyBatch.triggersWindowAdjustmentCheck)
     }
+
+    @Test func windowDestroyedRefreshesImmediately() {
+        let batch = AXObserverService.EventBatch(reasons: [.windowDestroyed], sourcePids: [42], notifications: [])
+        #expect(batch.requiresImmediateRefresh)
+        #expect(batch.invalidatesEnumerationCaches)
+    }
 }

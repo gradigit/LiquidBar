@@ -78,7 +78,7 @@ final class AXObserverService {
         }
 
         var requiresImmediateRefresh: Bool {
-            reasons.contains(.windowCreated) || reasons.contains(.focusChanged)
+            reasons.contains(.windowCreated) || reasons.contains(.windowDestroyed) || reasons.contains(.focusChanged)
                 || reasons.contains(.mainWindowChanged)
                 || (!observedGeometryChangeWhilePrimaryButtonDown && reasons.contains(.windowResized))
         }
@@ -487,7 +487,8 @@ final class AXObserverService {
         let finderFocus = sourcePid != nil && sourcePid == finderPID &&
             (reason == .mainWindowChanged || reason == .focusChanged)
         let resize = reason == .windowResized && !observedGeometryChangeWhilePrimaryButtonDown
-        let urgent = reason == .windowCreated || finderFocus || resize
+        // A closed window should leave the bar at once; the close animation waits on this.
+        let urgent = reason == .windowCreated || reason == .windowDestroyed || finderFocus || resize
         let promote = finderFocus && !pendingFinderFocus
         pendingFinderFocus = pendingFinderFocus || finderFocus
         guard firstReason || (urgent && inserted) || promote else { return }
