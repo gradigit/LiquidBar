@@ -2433,7 +2433,7 @@ final class EventLoop {
     private var axReliablePids: Set<pid_t> = []
     /// Windows named as closed by a probe, by owner. One still listed once its hold has
     /// ended was not closed, so its app stops being trusted.
-    private var reportedCloseGuesses: [UInt32: pid_t] = [:]
+    private var reportedCloseGuesses: [UInt32: (pid: pid_t, holdEnds: CFAbsoluteTime)] = [:]
     /// Apps that named a live window as closed are not trusted again until this time.
     private var axDistrustedUntil: [pid_t: CFAbsoluteTime] = [:]
     nonisolated static let wrongGuessPenalty: CFAbsoluteTime = 60
@@ -2460,6 +2460,7 @@ final class EventLoop {
         guard !probes.isEmpty else { return }
         // AX and WindowServer reads run off the main thread. Frames are read fresh, together.
         Task.detached(priority: .userInitiated) { [weak self] in
+            let startedAt = CFAbsoluteTimeGetCurrent()
             let onScreen = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
                 as? [[CFString: Any]] ?? []
             var frames: [UInt32: CGRect] = [:]
@@ -2472,23 +2473,32 @@ final class EventLoop {
             let results = probes.map { probe -> (pid: pid_t, bar: [UInt32: CGRect], remaining: AccessibilityService.AXWindowFrames?) in
                 (probe.pid, frames.filter { probe.ids.contains($0.key) }, AccessibilityService.windowFrames(pid: probe.pid))
             }
-            await MainActor.run { self?.applyCloseProbes(results) }
+            await MainActor.run { self?.applyCloseProbes(results, startedAt: startedAt) }
         }
     }
 
-    private func applyCloseProbes(_ results: [(pid: pid_t, bar: [UInt32: CGRect], remaining: AccessibilityService.AXWindowFrames?)]) {
+    private func applyCloseProbes(_ results: [(pid: pid_t, bar: [UInt32: CGRect], remaining: AccessibilityService.AXWindowFrames?)],
+                                  startedAt: CFAbsoluteTime) {
         let now = CFAbsoluteTimeGetCurrent()
         guard !MouseTracker.isDragging, now - lastSpaceChangeAt > 0.6, now - lastScreenParametersChangeAt > 0.6 else { return }
         var closing = Set<UInt32>()
         let pending = pendingWindowCloses.windowIds
-        reportedCloseGuesses = reportedCloseGuesses.filter { knownWindowIds.contains($0.key) || pending.contains($0.key) }
+        // A guess is judged only shortly after its hold ends; later returns (another Space,
+        // a hidden app shown again) say nothing about it.
+        reportedCloseGuesses = reportedCloseGuesses.filter {
+            (knownWindowIds.contains($0.key) || pending.contains($0.key)) && now < $0.value.holdEnds + 3
+        }
         for result in results {
             guard let remaining = result.remaining, !result.bar.isEmpty else { continue }
-            if result.bar.keys.contains(where: { reportedCloseGuesses[$0] == result.pid }) {
+            // Only a probe started after the hold ended can see a guessed window legitimately;
+            // an earlier one may have read the screen before the window went away.
+            if result.bar.keys.contains(where: { id in
+                reportedCloseGuesses[id].map { $0.pid == result.pid && startedAt > $0.holdEnds } ?? false
+            }) {
                 // An earlier guess for this app came back after its hold: it was wrong.
                 axReliablePids.remove(result.pid)
                 axDistrustedUntil[result.pid] = now + Self.wrongGuessPenalty
-                reportedCloseGuesses = reportedCloseGuesses.filter { $0.value != result.pid }
+                reportedCloseGuesses = reportedCloseGuesses.filter { $0.value.pid != result.pid }
                 continue
             }
             let visiblyUnpaired = Self.unpairedBarWindows(bar: result.bar, remaining: remaining.visible)
@@ -2497,8 +2507,10 @@ final class EventLoop {
             if visiblyUnpaired?.isEmpty == true {
                 // Trust is earned only by visible windows: a minimized frame can be stale.
                 if axDistrustedUntil[result.pid] == nil { axReliablePids.insert(result.pid) }
-            } else if visiblyUnpaired == nil || (visiblyUnpaired?.count ?? 0) > 2 {
-                // Unexplained mismatch: this app's list cannot be trusted to name a close.
+            } else if (visiblyUnpaired?.count ?? 0) > 2 {
+                // Several on-screen windows missing: this app's list cannot be trusted to
+                // name a close. A reported window the bar lacks (a new window, one held by a
+                // pending close) decides nothing.
                 axReliablePids.remove(result.pid)
             } else if axReliablePids.contains(result.pid) {
                 closing.formUnion(gone)
@@ -2510,7 +2522,9 @@ final class EventLoop {
         let started = CACurrentMediaTime()
         for id in closing {
             pendingWindowCloses.begin(windowId: id, timeout: Self.reportedCloseHold, now: started)
-            if let pid = results.first(where: { $0.bar[id] != nil })?.pid { reportedCloseGuesses[id] = pid }
+            if let pid = results.first(where: { $0.bar[id] != nil })?.pid {
+                reportedCloseGuesses[id] = (pid, now + Self.reportedCloseHold)
+            }
         }
         Log.ui.notice("Close motion reported count=\(closing.count)")
         renderClosingWindows(closing)
