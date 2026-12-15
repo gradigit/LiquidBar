@@ -715,7 +715,9 @@ struct Config: Codable, Sendable, Equatable {
         tabGroupCollapseOnOutsideClick = try c.decodeIfPresent(Bool.self, forKey: .tabGroupCollapseOnOutsideClick) ?? true
         experimentalWindowLayoutMemoryEnabled = try c.decodeIfPresent(Bool.self, forKey: .experimentalWindowLayoutMemoryEnabled) ?? false
         windowCommandsEnabled = try c.decodeIfPresent(Bool.self, forKey: .windowCommandsEnabled) ?? false
-        windowCommandHotkeys = try c.decodeIfPresent([WindowCommandHotkey].self, forKey: .windowCommandHotkeys) ?? WindowCommandHotkey.defaults
+        // One unknown or misspelled command must not make the whole config unreadable.
+        windowCommandHotkeys = try c.decodeIfPresent([LossyHotkey].self, forKey: .windowCommandHotkeys)?
+            .compactMap(\.value) ?? WindowCommandHotkey.defaults
         displayNumberAssignments = try c.decodeIfPresent([DisplayNumberAssignment].self, forKey: .displayNumberAssignments) ?? []
         displaySendRules = try c.decodeIfPresent([DisplaySendRule].self, forKey: .displaySendRules) ?? []
         pluginsEnabled = try c.decodeIfPresent(Bool.self, forKey: .pluginsEnabled) ?? false
@@ -943,4 +945,14 @@ extension Comparable {
 struct DisplayBarScale: Codable, Equatable, Sendable {
     var name: String
     var scale: Double
+}
+
+/// Decodes one hotkey entry, or nil when its command or shape is not understood.
+private struct LossyHotkey: Decodable {
+    let value: WindowCommandHotkey?
+
+    init(from decoder: Decoder) throws {
+        value = try? WindowCommandHotkey(from: decoder)
+        if value == nil { Log.app.notice("Skipping an unknown window_command_hotkeys entry") }
+    }
 }

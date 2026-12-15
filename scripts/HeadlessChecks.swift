@@ -587,6 +587,29 @@ enum HeadlessChecks {
         precondition(EventLoop.stillInactive([sleep, session], displaysAsleep: false, sessionOnConsole: false) == [session])
         precondition(EventLoop.stillInactive([session], displaysAsleep: true, sessionOnConsole: true).isEmpty)
         print("PASS pause reasons follow the live display and session state")
+        // The real WindowServer lookup, read only: it must return the frame of a listed window.
+        if let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[CFString: Any]],
+           let entry = list.first(where: { ($0[kCGWindowLayer as CFString] as? Int) == 0 }),
+           let id = (entry[kCGWindowNumber as CFString] as? NSNumber)?.uint32Value,
+           let bounds = entry[kCGWindowBounds as CFString] as? NSDictionary {
+            let expected = CGRect(dictionaryRepresentation: bounds as CFDictionary)
+            precondition(ZoneDragController.windowBounds(id) == expected,
+                         "windowBounds(\(id)) = \(String(describing: ZoneDragController.windowBounds(id)))")
+            precondition(ZoneDragController.windowBounds(kCGNullWindowID) == nil)
+            print("PASS WindowServer bounds lookup returns the live frame")
+        } else {
+            print("SKIP WindowServer bounds lookup: no on-screen window")
+        }
+        // An unknown hotkey command is skipped instead of failing the whole config.
+        let encoder = JSONEncoder(); encoder.keyEncodingStrategy = .convertToSnakeCase
+        var base = Config(); base.taskbarPosition = .top
+        var object = try! JSONSerialization.jsonObject(with: encoder.encode(base)) as! [String: Any]
+        object["window_command_hotkeys"] = [["command": "center", "shortcut": "ctrl+alt+c"],
+                                            ["command": "left_half", "shortcut": "ctrl+alt+left"]]
+        let decoder = JSONDecoder(); decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let lenient = try! decoder.decode(Config.self, from: JSONSerialization.data(withJSONObject: object))
+        precondition(lenient.windowCommandHotkeys.map(\.command) == [.leftHalf] && lenient.taskbarPosition == .top)
+        print("PASS unknown hotkey entries are skipped, the rest of the config loads")
     }
 
     static func checkDisplayScale() {

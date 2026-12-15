@@ -324,10 +324,12 @@ final class ZoneDragController: NSObject, NSWindowDelegate {
         return nil
     }
 
+    /// One window's current frame from the WindowServer list. No app IPC.
     nonisolated static func windowBounds(_ id: CGWindowID) -> CGRect? {
-        let ids = [UnsafeRawPointer(bitPattern: UInt(id))] as CFArray
-        guard let list = CGWindowListCreateDescriptionFromArray(ids) as? [[CFString: Any]],
-              let bounds = list.first?[kCGWindowBounds as CFString] as? NSDictionary else { return nil }
+        guard id != kCGNullWindowID,
+              let list = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[CFString: Any]],
+              let entry = list.first(where: { ($0[kCGWindowNumber as CFString] as? NSNumber)?.uint32Value == id }),
+              let bounds = entry[kCGWindowBounds as CFString] as? NSDictionary else { return nil }
         return CGRect(dictionaryRepresentation: bounds as CFDictionary)
     }
 
