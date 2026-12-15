@@ -608,8 +608,11 @@ final class AIUsageIndicatorProvider {
         var items: [TaskbarItem] = []
         var visuals: [String: SystemIndicatorVisual] = [:]
         for service in enabled {
+            // A service that has never reported usage (not installed, never signed in) shows
+            // no tile, so the default-on tiles stay out of the way for people without it.
+            guard let recorded = snapshots[service] else { continue }
             let now = Date()
-            let snapshot = snapshots[service].flatMap { $0.isUsable(at: now) ? $0.current(at: now) : nil }
+            let snapshot = recorded.isUsable(at: now) ? recorded.current(at: now) : nil
             let remaining = snapshot?.displayWindow?.remainingPercent
             let text = Self.taskbarPercent(
                 remaining,

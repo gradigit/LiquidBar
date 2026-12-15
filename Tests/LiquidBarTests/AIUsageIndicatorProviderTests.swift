@@ -315,6 +315,22 @@ struct AIUsageIndicatorProviderTests {
         #expect(dense.visuals["system.claude"]?.valueText == "60%")
     }
 
+    @MainActor @Test func servicesWithoutAnyUsageDataShowNoTile() {
+        let snapshots: [AIUsageService: AIUsageSnapshot] = [
+            .codex: AIUsageSnapshot(service: .codex, fiveHour: nil,
+                                    weekly: AIUsageWindow(usedPercent: 10, durationMinutes: 10_080, resetsAt: Date().addingTimeInterval(3600)),
+                                    fetchedAt: Date()),
+        ]
+        let payload = AIUsageIndicatorProvider.makePayload(
+            config: Config(systemIndicatorCodexEnabled: true, systemIndicatorClaudeEnabled: true),
+            snapshots: snapshots, screenId: 1)
+        #expect(payload.items.map(\.bundleId) == ["custom:text:system.codex"])
+        let none = AIUsageIndicatorProvider.makePayload(
+            config: Config(systemIndicatorCodexEnabled: true, systemIndicatorClaudeEnabled: true),
+            snapshots: [:], screenId: 1)
+        #expect(none.items.isEmpty)
+    }
+
     @Test func liveCodexProbeWhenExplicitlyEnabled() async throws {
         guard ProcessInfo.processInfo.environment["LIQUIDBAR_TEST_LIVE_CODEX_USAGE"] == "1" else { return }
 

@@ -5,8 +5,10 @@
 LiquidBar can show Codex and Claude Code usage as two independent system
 indicators. Each indicator uses the provider app icon and the remaining
 percentage, participates in the existing drag order, shows quota windows and
-reset times on hover, and opens the provider app when clicked. Both are off by
-default under **Preferences > Appearance > System Indicators**.
+reset times on hover, and opens the provider app when clicked. Both are on by
+default under **Preferences > Appearance > System Indicators** *(next release;
+off in v1.1.0)*, and a tile appears only once its service has reported usage, so
+nothing shows for a tool you do not use.
 
 ## Codex
 
