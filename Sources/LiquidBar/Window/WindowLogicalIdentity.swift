@@ -12,18 +12,22 @@ enum WindowLogicalIdentity {
     static func isLikelySameWindow(_ lhs: WindowInfo, _ rhs: WindowInfo) -> Bool {
         if lhs.id == rhs.id { return true }
         let sameBundle = lhs.bundleId.raw == rhs.bundleId.raw
-        let relatedChromeWrapper = isRelatedChromeWrapperBundle(lhs.bundleId.raw, rhs.bundleId.raw)
-
-        guard (sameBundle || relatedChromeWrapper),
-              lhs.monitorId == rhs.monitorId else {
+        guard lhs.monitorId == rhs.monitorId,
+              sameBundle || isRelatedChromeWrapperBundle(lhs.bundleId.raw, rhs.bundleId.raw) else {
             return false
         }
+        // Chrome can expose a duplicate surface for a web app window. That surface
+        // carries no title of its own. A Chrome window showing its own page is a
+        // separate window even when it sits inside a maximized web app window.
+        if !sameBundle && !isChromeDuplicateOfWrapper(lhs, rhs) { return false }
 
         let titlesMatch = normalizedTitle(lhs) == normalizedTitle(rhs)
         if sameBundle && titlesMatch && coarseBoundsSignature(lhs) == coarseBoundsSignature(rhs) {
             return true
         }
 
+        if !titlesMatch && !hasLowInformationTitle(lhs, pairedWith: rhs)
+            && !hasLowInformationTitle(rhs, pairedWith: lhs) { return false }
         let lhsArea = area(lhs.bounds)
         let rhsArea = area(rhs.bounds)
         let minArea = max(1.0, min(lhsArea, rhsArea))
@@ -38,32 +42,53 @@ enum WindowLogicalIdentity {
         // while the real surface has the document/page title. Treat only
         // near-identical geometry as the same window so genuinely stacked
         // same-app windows with different real titles remain distinct.
-        guard hasLowInformationTitle(lhs, pairedWith: rhs) || hasLowInformationTitle(rhs, pairedWith: lhs) else {
-            return false
-        }
         return overlapRatio >= lowInformationTitleOverlapThreshold ||
             isContainedAuxiliarySurfaceDuplicate(lhs, rhs, overlapRatio: overlapRatio)
     }
 
+    // Replacing a representative must preserve its group. Chrome and its
+    // wrappers share candidates, but the pairwise check still distinguishes apps.
+    private struct CandidateGroup: Hashable {
+        let monitor: MonitorId
+        let bundle: String
+
+        init(_ window: WindowInfo) {
+            monitor = window.monitorId
+            let id = window.bundleId.raw
+            bundle = id.hasPrefix(chromeAppPrefix) ? chromeBundle : id
+        }
+    }
+
     static func deduped(_ windows: [WindowInfo]) -> [WindowInfo] {
+        guard windows.count > 1 else { return windows }
         var out: [WindowInfo] = []
         out.reserveCapacity(windows.count)
 
         var seenIds = Set<UInt32>()
         seenIds.reserveCapacity(windows.count)
+        var groups: [CandidateGroup: [Int]] = [:]
+        let useGroups = windows.count >= 12
 
         for window in windows {
             if !seenIds.insert(window.id.raw).inserted {
                 continue
             }
 
-            if let index = out.firstIndex(where: { isLikelySameWindow($0, window) }) {
+            let group = useGroups ? CandidateGroup(window) : nil
+            let match: Int?
+            if let group {
+                match = groups[group]?.first { isLikelySameWindow(out[$0], window) }
+            } else {
+                match = out.firstIndex { isLikelySameWindow($0, window) }
+            }
+            if let index = match {
                 if prefers(window, over: out[index]) {
                     out[index] = window
                 }
                 continue
             }
 
+            if let group { groups[group, default: []].append(out.count) }
             out.append(window)
         }
 
@@ -103,13 +128,10 @@ enum WindowLogicalIdentity {
         )
     }
 
-    private static func coarseBoundsSignature(_ window: WindowInfo) -> String {
+    private static func coarseBoundsSignature(_ window: WindowInfo) -> (Double, Double, Double, Double) {
         let bounds = window.bounds
-        let bx = Int((bounds.x / boundsBucketSize).rounded())
-        let by = Int((bounds.y / boundsBucketSize).rounded())
-        let bw = Int((bounds.width / boundsBucketSize).rounded())
-        let bh = Int((bounds.height / boundsBucketSize).rounded())
-        return "\(bx),\(by),\(bw),\(bh)"
+        return ((bounds.x / boundsBucketSize).rounded(), (bounds.y / boundsBucketSize).rounded(),
+                (bounds.width / boundsBucketSize).rounded(), (bounds.height / boundsBucketSize).rounded())
     }
 
     private static func area(_ bounds: WindowBounds) -> Double {
@@ -149,9 +171,16 @@ enum WindowLogicalIdentity {
         return 2
     }
 
+    private static let chromeBundle = "com.google.Chrome"
+    private static let chromeAppPrefix = "com.google.Chrome.app."
+
+    private static func isChromeDuplicateOfWrapper(_ lhs: WindowInfo, _ rhs: WindowInfo) -> Bool {
+        let (chrome, wrapper) = lhs.bundleId.raw == chromeBundle ? (lhs, rhs) : (rhs, lhs)
+        let title = chrome.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return title.isEmpty || title == chrome.appName || title == wrapper.appName || title == wrapper.title
+    }
+
     private static func isRelatedChromeWrapperBundle(_ lhs: String, _ rhs: String) -> Bool {
-        let chromeBundle = "com.google.Chrome"
-        let chromeAppPrefix = "com.google.Chrome.app."
         return (lhs == chromeBundle && rhs.hasPrefix(chromeAppPrefix)) ||
             (rhs == chromeBundle && lhs.hasPrefix(chromeAppPrefix))
     }

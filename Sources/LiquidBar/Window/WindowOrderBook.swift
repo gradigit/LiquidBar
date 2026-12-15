@@ -44,6 +44,16 @@ struct WindowOrderBook: Sendable {
         existence: Set<UInt32>?,
         now: CFAbsoluteTime
     ) -> Bool {
+        // Keep titles current for future handoffs even on a stable poll.
+        if order.count == live.count && order.elementsEqual(live, by: { $0 == $1.id.raw }) {
+            for window in live {
+                let id = window.id.raw
+                let identity = Identity(bundleId: window.bundleId.raw, title: window.title)
+                if identities[id] != identity { identities[id] = identity }
+            }
+            closedAt.removeAll(keepingCapacity: true)
+            return false
+        }
         let previous = order
         let liveIds = Set(live.map(\.id.raw))
         for window in live {
@@ -110,6 +120,7 @@ struct WindowOrderBook: Sendable {
         isSingleNewWindowOfApp: Bool,
         now: CFAbsoluteTime
     ) -> Int? {
+        guard !closedAt.isEmpty else { return nil }
         let bundleId = window.bundleId.raw
         let closedSlots = order.indices.filter { index in
             let id = order[index]

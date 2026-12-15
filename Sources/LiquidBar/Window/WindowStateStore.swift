@@ -1,7 +1,16 @@
 @MainActor
 final class WindowStateStore {
-    private(set) var windows: [WindowId: WindowInfo] = [:]
-    private(set) var windowOrder: [WindowId] = []
+    private(set) var windows: [WindowId: WindowInfo] = [:] { didSet { invalidateSnapshots() } }
+    private(set) var windowOrder: [WindowId] = [] { didSet { invalidateSnapshots() } }
+    private var orderedSnapshot: [WindowInfo]?
+    private var logicalSnapshot: [WindowInfo]?
+    private(set) var revision: UInt64 = 0
+
+    private func invalidateSnapshots() {
+        orderedSnapshot = nil
+        logicalSnapshot = nil
+        revision &+= 1
+    }
     private(set) var seenApps: Set<String> = []
     private var newApps: [String] = []
 
@@ -18,27 +27,30 @@ final class WindowStateStore {
             hiddenBundleIds: hiddenBundleIds,
             excludedWindowIds: excludedHiddenWindowIds
         )
-        let oldIds = Set(windows.keys)
-        let newIds = Set(nextWindows.lazy.compactMap { window in
-            config.isBlacklisted(window.bundleId.raw) ? nil : window.id
-        })
-
-        let itemStateChanged = oldIds != newIds || nextWindows.contains { w in
-            guard !config.isBlacklisted(w.bundleId.raw) else { return false }
-            return windows[w.id].map { old in
-                old.bundleId != w.bundleId
+        var newIds = Set<WindowId>()
+        newIds.reserveCapacity(nextWindows.count)
+        var itemStateChanged = false
+        var geometryChanged = false
+        for w in nextWindows where !config.isBlacklisted(w.bundleId.raw) {
+            guard let old = windows[w.id] else {
+                itemStateChanged = true
+                break
+            }
+            if old.bundleId != w.bundleId
                     || old.appName != w.appName
                     || old.title != w.title
                     || old.isHidden != w.isHidden
                     || old.isMinimized != w.isMinimized
-                    || old.monitorId != w.monitorId
-            } ?? true
+                    || old.monitorId != w.monitorId {
+                itemStateChanged = true
+                break
+            }
+            newIds.insert(w.id)
+            if !Self.hasSameBounds(old.bounds, w.bounds) { geometryChanged = true }
         }
-        let geometryChanged = !itemStateChanged && nextWindows.contains { window in
-            guard !config.isBlacklisted(window.bundleId.raw) else { return false }
-            guard let previous = windows[window.id] else { return false }
-            return !Self.hasSameBounds(previous.bounds, window.bounds)
-        }
+        // Every ID seen above exists in the previous map, including duplicate rows.
+        itemStateChanged = itemStateChanged || newIds.count != windows.count
+        geometryChanged = geometryChanged && !itemStateChanged
         guard itemStateChanged || geometryChanged else { return false }
 
         let filteredNextWindows = nextWindows.filter { !config.isBlacklisted($0.bundleId.raw) }
@@ -147,7 +159,18 @@ final class WindowStateStore {
 
     /// Get all windows ordered by windowOrder.
     func getWindows() -> [WindowInfo] {
-        windowOrder.compactMap { windows[$0] }
+        if let orderedSnapshot { return orderedSnapshot }
+        let ordered = windowOrder.compactMap { windows[$0] }
+        orderedSnapshot = ordered
+        return ordered
+    }
+
+    /// Invalidate even when a geometry-only update did not require a repaint.
+    func logicalWindows() -> [WindowInfo] {
+        if let logicalSnapshot { return logicalSnapshot }
+        let logical = WindowLogicalIdentity.deduped(getWindows())
+        logicalSnapshot = logical
+        return logical
     }
 
     /// Get windows grouped by bundle ID.
@@ -193,6 +216,7 @@ final class WindowStateStore {
     func applyPreferredWindowOrder(_ preferred: [UInt32]) -> Bool {
         guard !windowOrder.isEmpty else { return false }
         guard !preferred.isEmpty else { return false }
+        if windowOrder.elementsEqual(preferred, by: { $0.raw == $1 }) { return false }
 
         let currentSet = Set(windowOrder)
         var seen = Set<WindowId>()

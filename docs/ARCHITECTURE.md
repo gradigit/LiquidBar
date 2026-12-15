@@ -7,10 +7,14 @@ and one Swift Testing target.
 
 - `Package.swift`: SwiftPM package definition.
 - `Sources/LiquidBar`: app source.
+- `Sources/LiquidScope` and `Sources/LiquidScopeCore`: the bundled process
+  inspector app and its collector, attribution and tree logic.
 - `Tests/LiquidBarTests`: unit and integration tests.
 - `UITests`: XCUITest suite and screenshot baselines.
 - `XcodeGen/project.yml`: generated Xcode project spec for UI tests.
-- `scripts`: build, UI test, screenshot, and performance helpers.
+- `scripts`: build, UI test, screenshot, and performance helpers, plus the
+  windowless console checks `check_headless.sh`, `check_scope.sh` and
+  `check_scope_view.sh`.
 - `docs`: public-safe contributor, architecture, testing, and maintainer docs.
 
 ## Runtime Flow
@@ -96,6 +100,17 @@ be shown while an asynchronous refresh runs. Memory pressure removes large
 entries and queued prewarm work. Do not add disk thumbnail persistence because
 captured windows can contain private content.
 
+An open switcher can display prewarm results that arrive after its first
+paint. The session token and producer generation guard delivery. Holding the
+shortcut does not start extra captures. Cache insertion checks the affected
+tier and last-good budgets, sorting only when eviction is necessary. Stable
+inventory polls skip pruning unless new work arrived outside the live set.
+The event loop's live inventory controls image eviction. A window can disappear
+from ScreenCaptureKit's shareable list while remaining open. That lookup can
+fail without dropping the consumer callback or the window's retained image.
+When a window ID returns during a retired capture, a new request for that ID
+gets a fresh capture before delivery.
+
 ## Windowing Model
 
 LiquidBar creates per-display panels and keeps app/window state separate from
@@ -120,6 +135,11 @@ seconds. A closed window's slot is held for 10 minutes so a window its app
 recreates (same app and title, or the app's single new window within 60
 seconds) takes it over. Genuinely new windows are appended in creation order,
 not focus order.
+
+`WindowStateStore` shares ordered and logically deduplicated snapshots across
+readers. Changes to the window map or order invalidate both, including geometry
+updates that alone do not trigger a bar repaint. The switcher applies only
+the changes in card order and reuses views for windows that move.
 
 Accessibility APIs are used for permission-gated window focus, close, minimize,
 unminimize, and window adjustment operations. Core Graphics is used for window
@@ -169,13 +189,19 @@ outcomes, and fallback policy without window titles or application content.
 
 ## Runtime Cadence And Expensive Boundaries
 
-`EventLoop` is main-actor isolated. Its timer wakes every 0.2 seconds in normal
-operation and every 0.1 seconds while dragging, but a wake does not always
-enumerate windows. A full inventory currently runs when forced, while dragging,
-after a relevant event marks the inventory dirty, or when the 0.8-second
-fallback interval expires. Every debounced AX event batch schedules an
-inventory refresh; only batches that require it invalidate the enumeration
-caches.
+`EventLoop` is main-actor isolated. Its timer normally wakes every 0.2 seconds
+and every 0.1 seconds while dragging. A full inventory runs when forced, while
+dragging, after an event marks the inventory dirty, or at the next tick after
+the 0.8-second fallback interval. After ten quiet seconds with AX observers
+installed, the tick slows to 0.5 seconds and the fallback to two seconds.
+Vertical bars, detected fullscreen windows and subsecond indicator refreshes
+keep the normal cadence. A missed notification can therefore take longer to
+recover in quiet mode. AX and workspace events still request an immediate
+refresh. If a timer already handled it, the delayed callback skips the work.
+
+Display sleep and session inactivity independently suspend polling, AX
+observation and switcher prewarming. When both conditions clear, a forced
+inventory refresh precedes the return to normal polling.
 
 `WindowManager.enumerate` performs an on-screen WindowServer pass and may
 perform a separately cached off-screen pass for hidden or minimized windows.
@@ -233,6 +259,68 @@ command. Send left/right uses the per-display table in `display_send_rules`,
 keyed by the display numbers in `display_number_assignments`; numbers follow a
 display by vendor, model, serial and position relative to the built-in display,
 with the UUID as a tie-breaker, and missing rules fall back to position order.
+
+## LiquidScope
+
+LiquidBar routes CPU, GPU and RAM clicks to the embedded LiquidScope application
+using an explicit bundle URL and a view-only route. The inspector owns its
+window, sampling task and process controls. The host does not import
+LiquidScopeCore. The packaging scripts sign the companion inside
+`Contents/Helpers` before signing the enclosing app. An unpackaged host
+falls back to Activity Monitor.
+
+The inspector uses reusable AppKit cells in a SwiftUI split view. Column
+headers sort raw values with PID tie-breaking and missing values last.
+CPU shares use active logical processor count. Apps assigns each readable
+process to its closest regular running app using validated parent links.
+GPU time uses consecutive I/O Registry client counters. Missing readings,
+client churn, counter resets and rates above 100% produce a dash. App GPU
+estimates cover only reporting clients and may omit work in other processes.
+The CPU chart retains 45 readings. Home-volume capacity refreshes on entry
+and at most once per minute during live process sampling. Selecting Storage
+pauses process sampling. Folder measurements only run on explicit request
+and stop when leaving Storage.
+
+The collector enumerates the effective user's processes, caches names by
+PID and kernel start time, and reads footprint and cumulative counters.
+Parent links refresh every sample. Each process uses the interval between
+its own two counter reads in Mach ticks. The indexed tree rejects parent
+links to a newer process with a recycled PID. A new identity
+or a long gap resets the CPU baseline. Session metadata and inherited tags
+can be missing or disagree. A detached tree means a headless or tagged
+root under launchd, which may still serve other clients. Activity means
+at least 1% of a core or observed disk traffic since the previous sample.
+Memory change is measured between readings. The pressure level comes from
+a system query and can be unavailable. The process list excludes other users
+and protected processes, while the CPU and memory pressure header covers the Mac.
+Pausing or fully occluding the inspector cancels its sampling loop. Session
+IDs can appear before titles, which refresh at most once every 15 seconds.
+
+`ProcessForest` builds the tree view from the same samples: roots are
+processes under launchd or whose parent is not readable, and every row carries
+subtree totals so sorting and Stop Tree agree. Session attribution walks down
+from each session's root process, keeps the session tag on children whose
+parent exited, assigns a nested agent to the inner session, and excludes
+regular apps a session merely launched, so each process counts once.
+
+## Zones And Window Commands
+
+`WindowCommandService` owns the hotkeys, the undo history and the zone
+controller. Zone layouts (`Window/ZoneModel.swift`, `Window/Workspace.swift`)
+store zones as integer rectangles in 1/10 000 of the placement area, so shared
+edges land on the same pixel on every display. Hit testing, Shift+Control
+spanning and the editor operations (split, splitter drag, merge closure,
+magnet) are pure functions covered by `check_headless.sh`.
+
+`ZoneDragController` is event driven. One global monitor delivers left-button
+down, drag, up and modifier changes. The dragged window comes from the
+WindowServer list, a move is confirmed by reading that one window's bounds,
+and the highlight changes only when the selected zone set changes. Overlay
+panels are built once per display and layout and then only shown or hidden.
+Accessibility is called once, on drop. `ZoneEditorSession` is the full-screen
+editor: a key panel per display with layer-backed zones, splitter handles and
+window outlines. Live snapping applies frames after each discrete edit, never
+during a drag.
 
 ## Plugins And Providers
 

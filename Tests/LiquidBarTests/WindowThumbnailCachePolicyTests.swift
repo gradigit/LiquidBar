@@ -4,6 +4,47 @@ import Testing
 
 @Suite("WindowThumbnailService cache policy")
 struct WindowThumbnailCachePolicyTests {
+    @MainActor @Test func latePrewarmPaintsOnceWithoutAnotherCapture() throws {
+        let service = WindowThumbnailService()
+        let size = CGSize(width: 320, height: 180)
+        let image = NSImage(size: size)
+        var requests: [WindowThumbnailService.CaptureRequest] = []
+        service.debugCaptureHandler = { requests.append($0) }
+        service.prefetchWindowThumbnail(windowId: 12, targetSizePoints: size, screenScale: 2)
+        var delivered: [CGWindowID] = []
+        service.onPrewarmImage = { id, result in
+            #expect(result === image)
+            delivered.append(id)
+        }
+        let first = try #require(requests.first)
+        service.debugCompleteCapture(first, image: image)
+        #expect(requests.count == 1)
+        #expect(delivered == [12])
+        service.prefetchWindowThumbnail(windowId: 13, targetSizePoints: size, screenScale: 2)
+        service.invalidateRequests(for: .prewarm)
+        let second = try #require(requests.last)
+        service.debugCompleteCapture(second, image: image)
+        #expect(delivered == [12])
+    }
+
+    @MainActor @Test func unchangedInventoryStillPrunesInterveningWork() throws {
+        let service = WindowThumbnailService()
+        let size = CGSize(width: 320, height: 180)
+        service.pruneToLiveWindowIds([1])
+        var pending: WindowThumbnailService.CaptureRequest?
+        service.debugCaptureHandler = { pending = $0 }
+        service.prefetchWindowThumbnail(windowId: 2, targetSizePoints: size, screenScale: 2)
+        let request = try #require(pending)
+        var painted = false
+        service.onPrewarmImage = { _, _ in painted = true }
+        service.pruneToLiveWindowIds([1])
+        service.debugCompleteCapture(request, image: NSImage(size: size))
+        #expect(!painted)
+        service.debugStoreLastGoodThumbnail(windowId: 2, image: NSImage(size: size), sizePoints: size)
+        service.pruneToLiveWindowIds([1])
+        #expect(service.cachedThumbnail(windowId: 2) == nil)
+    }
+
     private func makePolicy(
         maxTinyEntries: Int = 8,
         maxTinyBytes: Int = 8 * 1_024 * 1_024,

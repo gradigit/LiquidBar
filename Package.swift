@@ -6,6 +6,8 @@ let package = Package(
     defaultLocalization: "en",
     platforms: [.macOS(.v26)],
     targets: [
+        .target(name: "LiquidScopeCore"),
+        .executableTarget(name: "LiquidScope", dependencies: ["LiquidScopeCore"]),
         .executableTarget(
             name: "LiquidBar",
             path: "Sources/LiquidBar",

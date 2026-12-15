@@ -16,11 +16,11 @@ struct AgentInsightTests {
             """)
         let session = AgentProcessSession(id: UUID(), service: "Codex", title: "Browser tests")
         let text = ProcessUsage.details(rows: rows, metric: .cpu, sessions: [11: session, 13: session]) { _ in "project" }
-        #expect(text.contains("146.0%  Codex"))
+        #expect(text.contains("\(ProcessUsage.cpuText(146))  Codex"))
         #expect(text.contains("Browser tests"))
-        #expect(text.contains("Chrome Helper ×2  140.0%"))
-        #expect(text.contains("5.0%  Chrome Helper #15"))
-        #expect(text.contains("1.0%  Codex #10"))
+        #expect(text.contains("Chrome Helper ×2  \(ProcessUsage.cpuText(140))"))
+        #expect(text.contains("\(ProcessUsage.cpuText(5))  Chrome Helper #15"))
+        #expect(text.contains("\(ProcessUsage.cpuText(1))  Codex #10"))
     }
 
     @Test func memoryRanksResidentBytesAndKeepsUnrelatedTreesSeparate() {
@@ -130,7 +130,7 @@ struct AgentInsightTests {
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["LIQUIDBAR_TEST_LIVE_INSIGHTS"] == "1"))
     func readOnlyHostProbe() async throws {
-        let cpuAvailable = !ProcessUsage.sample(.cpu).isEmpty
+        let cpuAvailable = ProcessUsage.sample()[.cpu]?.isEmpty == false
         #expect(cpuAvailable)
         // This probe reads the tab list. It performs no Accessibility actions.
         let pids = Set(NSRunningApplication.runningApplications(withBundleIdentifier: "com.mitchellh.ghostty").map(\.processIdentifier))

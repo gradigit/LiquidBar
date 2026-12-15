@@ -3,38 +3,90 @@ import Foundation
 
 /// A single local sample. Only executable names, resource counters and parent links enter the model.
 enum ProcessUsage {
+    static let cores = max(1, ProcessInfo.processInfo.activeProcessorCount)
+    static func cpuText(_ corePercent: Double, cores: Int = cores) -> String {
+        let share = min(100, max(0, corePercent / Double(max(1, cores))))
+        return share > 0 && share < 0.05 ? "<0.1%" : String(format: "%.1f%%", share)
+    }
     struct Row {
         let pid: Int32
         let parent: Int32
         let cpu: Double
         let rssKiB: Int64
-        let tty: String
+        let tty: String // Numeric tdev on live samples. Resolve only for displayed agents.
         let name: String
         let agent: String?
     }
 
-    static func parse(_ output: String) -> [Int32: Row] {
+    static func parse(_ output: String, compact: Bool = false) -> [Int32: Row] {
         var rows: [Int32: Row] = [:]
-        for line in output.split(separator: "\n") {
-            let fields = line.split(maxSplits: 5, whereSeparator: { $0.isWhitespace })
-            guard fields.count == 6, let pid = Int32(fields[0]), let parent = Int32(fields[1]),
-                  let cpu = Double(fields[2]), let rss = Int64(fields[3]), cpu.isFinite, rss >= 0 else { continue }
-            let path = String(fields[5])
-            let name = URL(fileURLWithPath: path).lastPathComponent
+        rows.reserveCapacity(1024)
+        var buffer = [UInt8](repeating: 0, count: Int(MAXPATHLEN) * 4)
+        // LC_ALL=C gives us ASCII field separators. Never split inside a
+        // multibyte executable name, or build Characters for the numeric columns.
+        for line in output.utf8.split(separator: 10) {
+            let fields = line.split(maxSplits: 5, whereSeparator: { $0 == 32 || $0 == 9 })
+            guard fields.count == 6 else { continue }
+            func field(_ i: Int) -> String { String(decoding: fields[i], as: UTF8.self) }
+            guard let pid = Int32(field(0)), let parent = Int32(field(1)),
+                  let cpu = Double(field(2)), let rss = Int64(field(3)), cpu.isFinite, rss >= 0 else { continue }
+            var path = field(5)
+            if compact {
+                while path.last == " " { path.removeLast() }
+                // ucomm is short. Resolve potential truncation and versioned
+                // Claude executables, without reading argv or environment.
+                if path.utf8.count >= 15 || path.first?.isNumber == true || path.hasPrefix("v") {
+                    let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
+                    if length > 0 { path = String(decoding: buffer.prefix(Int(length)).prefix { $0 != 0 }, as: UTF8.self) }
+                }
+            }
+            let name = path.contains("/claude/versions/") ? "claude" :
+                (path.lastIndex(of: "/").map { String(path[path.index(after: $0)...]) } ?? path)
             let agent: String?
             switch name.lowercased() {
             case "claude", "oclaude": agent = "Claude"
             case "codex": agent = "Codex"
-            default: agent = path.contains("/claude/versions/") ? "Claude" : nil
+            default: agent = nil
             }
             rows[pid] = Row(pid: pid, parent: parent, cpu: cpu, rssKiB: rss,
-                            tty: String(fields[4]), name: name, agent: agent)
+                            tty: field(4), name: name, agent: agent)
         }
         return rows
     }
 
+    static func terminalName(_ device: String) -> String? {
+        guard device != "??", !device.isEmpty else { return nil }
+        guard let slash = device.firstIndex(of: "/") else { return device }
+        guard let major = UInt8(device[..<slash]),
+              let minor = UInt32(device[device.index(after: slash)...]), minor <= 0xffffff else { return nil }
+        // Darwin sys/types.h makedev is a function-like macro unavailable to Swift.
+        let number = dev_t(bitPattern: UInt32(major) << 24 | minor)
+        var buffer = [CChar](repeating: 0, count: 128)
+        let length = Int32(buffer.count)
+        return buffer.withUnsafeMutableBufferPointer { buf in
+            guard let name = devname_r(number, mode_t(S_IFCHR), buf.baseAddress, length) else { return nil }
+            return String(cString: name)
+        }
+    }
+
+    struct Leader: Equatable, Sendable {
+        let name: String
+        let context: String
+        let amount: String
+        let score: Double
+        let programs: [String]
+    }
+
     static func details(rows: [Int32: Row], metric: SystemIndicatorMetric,
                         sessions: [Int32: AgentProcessSession] = [:], project: (Int32) -> String?) -> String {
+        let result = leaders(rows: rows, metric: metric, sessions: sessions, project: project)
+        guard !result.isEmpty else { return "" }
+        let heading = metric == .cpu ? L10n.tr("Top processes · Total CPU") : L10n.tr("Top processes · resident memory")
+        return ([heading] + result.flatMap { ["\($0.amount)  \($0.name) \($0.context)"] + $0.programs }).joined(separator: "\n")
+    }
+
+    static func leaders(rows: [Int32: Row], metric: SystemIndicatorMetric,
+                        sessions: [Int32: AgentProcessSession] = [:], project: (Int32) -> String?) -> [Leader] {
         enum Owner: Hashable {
             case process(Int32)
             case session(UUID)
@@ -51,7 +103,7 @@ enum ProcessUsage {
             }
         }
         func amount(_ total: Total) -> String {
-            metric == .cpu ? String(format: "%.1f%%", total.cpu)
+            metric == .cpu ? cpuText(total.cpu)
                 : ByteCountFormatter.string(fromByteCount: total.rss * 1024, countStyle: .memory)
         }
         func score(_ total: Total) -> Double { metric == .cpu ? total.cpu : Double(total.rss) }
@@ -62,12 +114,16 @@ enum ProcessUsage {
         }
         var groups: [Owner: Group] = [:]
         var owners: [Int32: Int32] = [:]
+        groups.reserveCapacity(rows.count)
+        owners.reserveCapacity(rows.count)
+        var visited: [Int32] = []
         for row in rows.values {
             var pid = row.pid
-            var visited: Set<Int32> = []
+            visited.removeAll(keepingCapacity: true)
             var owner: Int32 = 0
-            while let current = rows[pid], visited.insert(pid).inserted {
+            while let current = rows[pid], !visited.contains(pid) {
                 if let known = owners[pid] { owner = known; break }
+                visited.append(pid)
                 if sessions[pid] != nil || current.agent != nil { owner = pid; break }
                 pid = current.parent
             }
@@ -81,49 +137,59 @@ enum ProcessUsage {
             }
             groups[key] = group
         }
-        let ranked = groups.values.sorted {
-            if score($0.total) != score($1.total) { return score($0.total) > score($1.total) }
-            return $0.root.pid < $1.root.pid
+        func higher(_ lhs: Group, _ rhs: Group) -> Bool {
+            if score(lhs.total) != score(rhs.total) { return score(lhs.total) > score(rhs.total) }
+            return lhs.root.pid < rhs.root.pid
         }
-        var lines: [String] = []
+        var ranked: [Group] = []
+        for group in groups.values {
+            if ranked.count == 5 && !higher(group, ranked[4]) { continue }
+            let index = ranked.firstIndex { higher(group, $0) } ?? ranked.count
+            ranked.insert(group, at: index)
+            if ranked.count > 5 { ranked.removeLast() }
+        }
+        var result: [Leader] = []
         for group in ranked.prefix(5) {
             let root = group.root
             let session = sessions[root.pid]
             if let agent = session?.service ?? root.agent {
                 let identifier = session.map { String($0.id.uuidString.prefix(8)).lowercased() } ?? "#\(root.pid)"
-                let location = session?.title ?? [project(root.pid), root.tty == "??" ? nil : root.tty]
+                let location = session?.title ?? [project(root.pid), terminalName(root.tty)]
                     .compactMap { $0 }.joined(separator: " · ")
-                lines.append("\(amount(group.total))  \(agent) \(identifier)  \(location)")
                 let rankedPrograms = group.programs.sorted {
                     let a = score($0.value), b = score($1.value)
                     return a == b ? $0.key < $1.key : a > b
                 }
-                for (name, usage) in rankedPrograms.prefix(2) {
-                    lines.append("    ↳ \(name.prefix(30)) ×\(usage.count)  \(amount(usage))")
+                let programs = rankedPrograms.prefix(2).map { name, usage in
+                    "    ↳ \(name.prefix(30)) ×\(usage.count)  \(amount(usage))"
                 }
+                result.append(Leader(name: "\(agent) \(identifier)", context: location, amount: amount(group.total),
+                                     score: score(group.total), programs: programs))
             } else {
-                lines.append("\(amount(group.total))  \(root.name.prefix(40)) #\(root.pid)")
+                result.append(Leader(name: String(root.name.prefix(40)), context: "#\(root.pid)",
+                                     amount: amount(group.total), score: score(group.total), programs: []))
             }
         }
-        guard !lines.isEmpty else { return "" }
-        let heading = metric == .cpu ? L10n.tr("Top processes · CPU per core") : L10n.tr("Top processes · resident memory")
-        return ([heading] + lines).joined(separator: "\n")
+        return result
     }
 
-    static func sample(_ metric: SystemIndicatorMetric) -> String {
+    static func sample() -> [SystemIndicatorMetric: [Leader]] {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/ps")
-        process.arguments = ["-A", "-o", "pid=,ppid=,%cpu=,rss=,tty=,comm="]
+        process.arguments = ["-A", "-o", "pid=,ppid=,%cpu=,rss=,tdev=,ucomm="]
         process.environment = ["LC_ALL": "C"]
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
-        do { try process.run() } catch { return "" }
+        let finished = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in finished.signal() }
+        do { try process.run() } catch { return [:] }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else { return "" }
-        let rows = parse(String(decoding: data, as: UTF8.self))
-        return details(rows: rows, metric: metric, sessions: AgentProcessSession.live(rows: rows)) { pid in
+        finished.wait()
+        guard process.terminationStatus == 0 else { return [:] }
+        let rows = parse(String(decoding: data, as: UTF8.self), compact: true)
+        let sessions = AgentProcessSession.live(rows: rows)
+        func project(_ pid: Int32) -> String? {
             var info = proc_vnodepathinfo()
             let size = Int32(MemoryLayout.size(ofValue: info))
             guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, size) == size else { return nil }
@@ -132,5 +198,40 @@ enum ProcessUsage {
                 return path.isEmpty ? nil : String(URL(fileURLWithPath: path).lastPathComponent.prefix(32))
             }
         }
+        return [.cpu: leaders(rows: rows, metric: .cpu, sessions: sessions, project: project),
+                .ram: leaders(rows: rows, metric: .ram, sessions: sessions, project: project)]
+    }
+}
+
+/// One in-flight inventory for all displays and both resource pucks.
+/// No timer. The last ten rows are reused on rapid exits and re-entry.
+@MainActor
+final class PuckLeaders {
+    typealias Rankings = [SystemIndicatorMetric: [ProcessUsage.Leader]]
+    static let shared = PuckLeaders()
+    private var sample: Rankings = [:]
+    private var sampledAt = ContinuousClock.now.advanced(by: .seconds(-60))
+    private var pending: Task<Void, Never>?
+    private let collect: @Sendable () -> Rankings
+
+    init(collect: @escaping @Sendable () -> Rankings = ProcessUsage.sample) {
+        self.collect = collect
+    }
+
+    func cached(_ metric: SystemIndicatorMetric) -> [ProcessUsage.Leader] {
+        sampledAt.duration(to: .now) < .seconds(6) ? sample[metric] ?? [] : []
+    }
+
+    @discardableResult func refresh() -> Task<Void, Never>? {
+        if let pending { return pending }
+        guard sampledAt.duration(to: .now) >= .seconds(3) else { return nil }
+        let job = Task.detached(priority: .userInitiated, operation: collect)
+        let task = Task {
+            sample = await job.value
+            sampledAt = .now
+            pending = nil
+        }
+        pending = task
+        return task
     }
 }

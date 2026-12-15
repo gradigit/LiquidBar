@@ -34,7 +34,11 @@ final class PanelManager {
     private var lastConfig: Config?
     private var lastSystemIndicatorVisuals: [String: SystemIndicatorVisual] = [:]
     private var spaceSuppressedDisplayIds: Set<CGDirectDisplayID> = []
-    private var fullscreenSuppressedDisplayIds: Set<CGDirectDisplayID> = []
+    let fullscreenProbes = FullscreenProbeCache()
+    let videoProbes = FullscreenProbeCache(video: true)
+    private(set) var coveredFullscreenDisplayIds: Set<CGDirectDisplayID> = []
+    private(set) var nativeFullscreenDisplays: Set<CGDirectDisplayID> = []
+    private(set) var fullscreenSuppressedDisplayIds: Set<CGDirectDisplayID> = []
     private(set) var appFullscreenDisplayIds: Set<CGDirectDisplayID> = []
     private(set) var mediaFullscreenDisplayIds: Set<CGDirectDisplayID> = []
     private var lastViewSyncSnapshotByDisplay: [CGDirectDisplayID: ViewSyncSnapshot] = [:]
@@ -78,6 +82,8 @@ final class PanelManager {
             }
         }()
 
+        barScaleByDisplay[displayId] = Self.barScale(for: screen, displayId: displayId, config: config)
+        let config = displayConfig(config, displayId: displayId)
         let panelThickness = Self.panelThickness(for: config, sidebarPresentation: initialPresentation)
 
         let panel = LiquidBarPanel(
@@ -179,6 +185,34 @@ final class PanelManager {
         return CGFloat(config.effectiveTaskbarHeight)
     }
 
+    /// Bar scale per display, computed when its panel is created.
+    private var barScaleByDisplay: [CGDirectDisplayID: CGFloat] = [:]
+
+    func displayConfig(_ config: Config, displayId: CGDirectDisplayID) -> Config {
+        config.scaledForDisplay(barScaleByDisplay[displayId] ?? 1)
+    }
+
+    /// Classic desktop density, about 93 points per inch (27" QHD, 24" 1080p).
+    nonisolated static let referencePointsPerMillimeter: CGFloat = 3.66
+
+    @MainActor static func barScale(for screen: NSScreen, displayId: CGDirectDisplayID, config: Config) -> CGFloat {
+        barScale(name: screen.localizedName, pointsWide: screen.frame.width,
+                 millimetersWide: CGDisplayScreenSize(displayId).width,
+                 builtIn: CGDisplayIsBuiltin(displayId) != 0, config: config)
+    }
+
+    nonisolated static func barScale(name: String, pointsWide: CGFloat, millimetersWide: CGFloat,
+                                     builtIn: Bool, config: Config) -> CGFloat {
+        if let explicit = config.displayBarScales[name] {
+            return min(2, max(0.75, CGFloat(explicit)))
+        }
+        // Laptops are viewed closer, so their denser panel already reads at the right size.
+        // EDID sizes can be missing or nonsense (projectors, some TVs).
+        guard config.autoScaleBarForDisplay, !builtIn, millimetersWide >= 200, pointsWide > 0 else { return 1 }
+        let ratio = pointsWide / millimetersWide / referencePointsPerMillimeter
+        return min(2, max(1, (ratio * 8).rounded() / 8))
+    }
+
     // MARK: - Display Geometry Reconciliation
 
     @discardableResult
@@ -193,6 +227,12 @@ final class PanelManager {
 
         let targetDisplayIds = Set(entries.map(\.displayId))
         if targetDisplayIds != Set(panels.keys) {
+            rebuildPanels(config: config, renderer: renderer, preserveSuppression: true)
+            return .rebuilt
+        }
+
+        for entry in entries where barScaleByDisplay[entry.displayId]
+            != Self.barScale(for: entry.screen, displayId: entry.displayId, config: config) {
             rebuildPanels(config: config, renderer: renderer, preserveSuppression: true)
             return .rebuilt
         }
@@ -435,6 +475,7 @@ final class PanelManager {
         let bounds: WindowBounds
         let alpha: Double
         let activationPolicyRawValue: Int
+        var frame: CGRect { CGRect(x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height) }
 
         init(
             pid: pid_t,
@@ -459,7 +500,8 @@ final class PanelManager {
 
     struct FullscreenDisplayObservation: Equatable {
         let coveredDisplayIds: Set<CGDirectDisplayID>
-        let mediaDisplayIds: Set<CGDirectDisplayID>
+        var mediaDisplayIds: Set<CGDirectDisplayID>
+        var videoCandidates: [CGDirectDisplayID: FullscreenProbe] = [:]
 
         var appDisplayIds: Set<CGDirectDisplayID> {
             coveredDisplayIds.subtracting(mediaDisplayIds)
@@ -508,38 +550,54 @@ final class PanelManager {
         return covered
     }
 
+    // On a Space switch we can hide before WindowServer's inventory settles.
+    // Unknown desktops and edge reveal policies wait for normal classification.
+    func updateNativeFullscreen(_ snapshot: [CGDirectDisplayID: DesktopLayout],
+                                preview: Bool) -> Bool {
+        let native = Set(snapshot.compactMap { $0.value.isNativeFullscreen ? $0.key : nil })
+        guard native != nativeFullscreenDisplays else { return false }
+        if preview {
+            fullscreenSuppressedDisplayIds.formUnion(native.subtracting(nativeFullscreenDisplays))
+            for id in nativeFullscreenDisplays.subtracting(native) where snapshot[id]?.current != nil {
+                fullscreenSuppressedDisplayIds.remove(id)
+            }
+        }
+        nativeFullscreenDisplays = native
+        return true
+    }
+
     nonisolated static func fullscreenDisplayObservation(
         windows: [WindowInfo],
         candidates: [FullscreenCoverCandidate],
         displayBoundsById: [CGDirectDisplayID: CGRect],
-        currentProcessId: pid_t
+        currentProcessId: pid_t,
+        confirmedInsetDisplays: Set<CGDirectDisplayID> = [],
+        protectBrowsers: Bool = false,
+        mediaOnly: Bool = false
     ) -> FullscreenDisplayObservation {
-        let trackedCovered = fullscreenCoveredDisplayIds(
-            windows: windows,
-            displayBoundsById: displayBoundsById
-        )
-        let rawCovered = fullscreenCoveredDisplayIds(
-            candidates: candidates,
-            displayBoundsById: displayBoundsById,
-            currentProcessId: currentProcessId
-        )
-        let covered = trackedCovered.union(rawCovered)
-        guard !covered.isEmpty else { return .empty }
-
+        // Collect coverage and classification in the same traversal. A raw
+        // candidate can be a video surface absent from the window inventory.
+        var videoCandidates: [CGDirectDisplayID: FullscreenProbe] = [:]
+        var covered = confirmedInsetDisplays
         var media = Set<CGDirectDisplayID>()
         var trackedFullscreenWindowsById: [UInt32: WindowInfo] = [:]
         for window in windows where
             !window.isHidden &&
-            !window.isMinimized {
+            !window.isMinimized && !systemApps.contains(window.bundleId.raw) {
             for (displayId, displayBounds) in displayBoundsById where
                 shouldTreatAsFullscreenCover(window: window, displayBounds: displayBounds) {
+                covered.insert(displayId)
                 trackedFullscreenWindowsById[window.id.raw] = window
-                if isKnownMediaPlayerBundleId(window.bundleId.raw) {
+                if isKnownMediaPlayerBundleId(window.bundleId.raw)
+                    || (protectBrowsers && isKnownBrowserBundleId(window.bundleId.raw)) {
                     media.insert(displayId)
                 }
             }
         }
 
+        guard !candidates.isEmpty else {
+            return FullscreenDisplayObservation(coveredDisplayIds: covered, mediaDisplayIds: media)
+        }
         let candidatesByPid = Dictionary(grouping: candidates, by: \.pid)
         for candidate in candidates {
             guard isEligibleFullscreenCoverCandidate(
@@ -557,11 +615,26 @@ final class PanelManager {
                     companions: candidatesByPid[candidate.pid] ?? [],
                     displayBounds: displayBounds
                 )
-                guard isDirect || isComposite else { continue }
+                let isInset = confirmedInsetDisplays.contains(displayId) && FullscreenProbe.matches(candidate.frame, display: displayBounds)
+                guard isDirect || isComposite || isInset else { continue }
 
+                covered.insert(displayId)
+                if media.contains(displayId) { continue }
                 let trackedWindow = trackedFullscreenWindowsById[candidate.windowId]
                 let isBrowserSurface = isKnownBrowserOwner(candidate.ownerName)
                     || trackedWindow.map { isKnownBrowserBundleId($0.bundleId.raw) } == true
+                if mediaOnly {
+                    // A browser can reuse its window for a video. Missing titles,
+                    // tracking gaps and multiple browser windows prove nothing.
+                    if isKnownMediaPlayerOwner(candidate.ownerName) ||
+                        (isBrowserSurface && (candidate.layer > 0 || isComposite)) {
+                        media.insert(displayId)
+                    } else if videoCandidates[displayId] == nil {
+                        videoCandidates[displayId] = FullscreenProbe(
+                            pid: candidate.pid, window: candidate.windowId, frame: candidate.frame)
+                    }
+                    continue
+                }
                 let ambiguousBrowserMedia = isDirect
                     && isBrowserSurface
                     && (
@@ -573,7 +646,7 @@ final class PanelManager {
                             )
                     )
 
-                if isComposite ||
+                if isComposite || (protectBrowsers && isBrowserSurface) ||
                     candidate.layer != 0 ||
                     isKnownMediaPlayerOwner(candidate.ownerName) ||
                     (isDirect && trackedWindow == nil) ||
@@ -585,15 +658,18 @@ final class PanelManager {
 
         return FullscreenDisplayObservation(
             coveredDisplayIds: covered,
-            mediaDisplayIds: media.intersection(covered)
+            mediaDisplayIds: media.intersection(covered),
+            videoCandidates: videoCandidates.filter { !media.contains($0.key) }
         )
     }
 
     nonisolated static func fullscreenSuppressedDisplayIds(
         observation: FullscreenDisplayObservation,
-        showBarInFullscreen: Bool
+        showBarInFullscreen: Bool,
+        revealMedia: Bool = false
     ) -> Set<CGDirectDisplayID> {
-        showBarInFullscreen ? observation.mediaDisplayIds : observation.coveredDisplayIds
+        guard showBarInFullscreen else { return observation.coveredDisplayIds }
+        return revealMedia ? [] : observation.mediaDisplayIds
     }
 
     nonisolated static func fullscreenSuppressionDiagnosticEvidence(
@@ -687,8 +763,9 @@ final class PanelManager {
             candidate.alpha > 0.01 &&
             isUnsupportedElevatedOverlayCandidate(candidate) &&
             !isSystemFullscreenCoverCandidate(candidate.ownerName) {
+            // Diagnostics only: report inset overlays too. Hiding keeps the strict edge check.
             for (displayId, displayBounds) in displayBoundsById where
-                shouldTreatAsFullscreenCover(bounds: candidate.bounds, displayBounds: displayBounds) {
+                shouldTreatAsFullscreenCover(bounds: candidate.bounds, displayBounds: displayBounds, edgeTolerance: 8) {
                 var match = matchesByPid[candidate.pid] ?? (displayIds: [], windowIds: [])
                 match.displayIds.insert(displayId)
                 match.windowIds.insert(candidate.windowId)
@@ -906,7 +983,8 @@ final class PanelManager {
         bounds: WindowBounds,
         displayBounds: CGRect,
         coverageThreshold: Double = 0.985,
-        dimensionTolerance: Double = 32.0
+        dimensionTolerance: Double = 32.0,
+        edgeTolerance: Double = 3
     ) -> Bool {
         guard displayBounds.width > 1, displayBounds.height > 1 else { return false }
         let display = WindowBounds(
@@ -917,7 +995,9 @@ final class PanelManager {
         )
         let displayArea = max(1.0, display.width * display.height)
         let coverage = bounds.intersectionArea(with: display) / displayArea
-        guard coverage >= coverageThreshold else { return false }
+        // Percentage alone would count a 25 pt menu bar as fullscreen on a 4K display.
+        guard coverage >= coverageThreshold, bounds.y <= display.y + edgeTolerance,
+              bounds.y + bounds.height >= display.y + display.height - edgeTolerance else { return false }
 
         return bounds.width >= display.width - dimensionTolerance &&
             bounds.height >= display.height - dimensionTolerance &&
@@ -954,6 +1034,9 @@ final class PanelManager {
                 sourceItems = allItems.filter { item in
                     // Always keep windows/groups. Filter pinned items to the panel's display
                     // so per-space pins can differ per display without duplicating.
+                    if case .customText(let id, _, let sid) = item, id.hasPrefix("workspace.") {
+                        return sid == displayId
+                    }
                     if case .pinnedApp(_, let sid) = item {
                         return sid == displayId
                     }
@@ -970,6 +1053,7 @@ final class PanelManager {
                 }
             }
 
+            let config = displayConfig(config, displayId: displayId)
             let focus = focusByDisplay[displayId] ?? .none
             let sidebarExpanded = expandedSidebarDisplays.contains(displayId)
             let primaryLength = config.taskbarPosition.isVertical
@@ -1095,6 +1179,18 @@ final class PanelManager {
         }
     }
 
+    nonisolated static func insetCandidates(
+        _ candidates: [FullscreenCoverCandidate], displays: [CGDirectDisplayID: CGRect], currentProcessId: pid_t
+    ) -> [CGDirectDisplayID: FullscreenProbe] {
+        var result: [CGDirectDisplayID: FullscreenProbe] = [:]
+        for candidate in candidates where isEligibleFullscreenCoverCandidate(candidate, currentProcessId: currentProcessId) {
+            for (id, display) in displays where result[id] == nil && FullscreenProbe.matches(candidate.frame, display: display) {
+                result[id] = FullscreenProbe(pid: candidate.pid, window: candidate.windowId, frame: candidate.frame)
+            }
+        }
+        return result
+    }
+
     @discardableResult
     func reconcileFullscreenWindowSuppression(
         windows: [WindowInfo],
@@ -1103,10 +1199,6 @@ final class PanelManager {
         renderer: NativeBarRenderer
     ) -> FullscreenDisplayObservation {
         let displayBoundsById = Self.activeDisplayBoundsById()
-        let trackedCoveredDisplays = Self.fullscreenCoveredDisplayIds(
-            windows: windows,
-            displayBoundsById: displayBoundsById
-        )
         let rawCandidates = Self.rawFullscreenCoverCandidates(
             displayBoundsById: displayBoundsById,
             windowListSnapshot: windowServerSnapshot
@@ -1126,31 +1218,53 @@ final class PanelManager {
                 }
             }
         }
-        let observation = Self.fullscreenDisplayObservation(
+        let inset = Self.insetCandidates(rawCandidates, displays: displayBoundsById, currentProcessId: getpid())
+        // A stale Spaces preference must never hide a normal desktop on its own.
+        let native = nativeFullscreenDisplays.intersection(inset.keys)
+        let confirmed = fullscreenProbes.update(inset.filter { !native.contains($0.key) })
+        var observation = Self.fullscreenDisplayObservation(
             windows: windows,
             candidates: rawCandidates,
             displayBoundsById: displayBoundsById,
-            currentProcessId: getpid()
+            currentProcessId: getpid(),
+            confirmedInsetDisplays: native.union(confirmed),
+            protectBrowsers: config.showBarInFullscreen && !config.revealBarOverFullscreenMedia && !config.mediaOnlyFullscreen,
+            mediaOnly: config.mediaOnlyFullscreen
         )
-        let rawCoveredDisplays = observation.coveredDisplayIds.subtracting(trackedCoveredDisplays)
-        appFullscreenDisplayIds = observation.appDisplayIds
+        observation.mediaDisplayIds.formUnion(videoProbes.update(observation.videoCandidates))
+        coveredFullscreenDisplayIds = observation.coveredDisplayIds
+        // Only edge-reveal displays need pointer tracking and alpha changes.
+        appFullscreenDisplayIds = config.mediaOnlyFullscreen ? [] :
+            (config.revealBarOverFullscreenMedia && config.showBarInFullscreen
+                ? observation.coveredDisplayIds : observation.appDisplayIds)
         mediaFullscreenDisplayIds = observation.mediaDisplayIds
 
         let targetSuppressedDisplays = Self.fullscreenSuppressedDisplayIds(
             observation: observation,
-            showBarInFullscreen: config.showBarInFullscreen
+            showBarInFullscreen: config.showBarInFullscreen,
+            revealMedia: config.revealBarOverFullscreenMedia
         )
         guard targetSuppressedDisplays != fullscreenSuppressedDisplayIds else {
+            for id in targetSuppressedDisplays where panels[id]?.isVisible == true {
+                panels[id]?.setSpaceSuppressed(true)
+                pauseDisplayLink(for: id)
+            }
             return observation
         }
         let previousSuppressed = fullscreenSuppressedDisplayIds
         fullscreenSuppressedDisplayIds = targetSuppressedDisplays
+        Log.ui.notice("Fullscreen hidden displays=\(Self.diagnosticDisplayIds(targetSuppressedDisplays), privacy: .public) native=\(Self.diagnosticDisplayIds(native), privacy: .public) AX=\(Self.diagnosticDisplayIds(confirmed), privacy: .public)")
         applyTaskbarSuppression(config: config, renderer: renderer)
 
         PerformanceMonitor.shared.recordDiagnosticSnapshot(
             "panel_visibility_transition",
             minIntervalSeconds: 0
         ) {
+            let trackedCoveredDisplays = Self.fullscreenCoveredDisplayIds(
+                windows: windows,
+                displayBoundsById: displayBoundsById
+            )
+            let rawCoveredDisplays = observation.coveredDisplayIds.subtracting(trackedCoveredDisplays)
             let evidence = Self.fullscreenSuppressionDiagnosticEvidence(
                 windows: windows,
                 candidates: rawCandidates,
@@ -1250,14 +1364,15 @@ final class PanelManager {
             displayBoundsById: displayBoundsById,
             currentProcessId: getpid()
         )
-        guard !policyRelevantPids.isEmpty else { return candidates }
+        // Only a process passing the geometry check can contribute coverage.
+        // Keep all of its surfaces, including transparent browser companions.
+        guard !policyRelevantPids.isEmpty else { return [] }
 
         let activationPolicyByPid = Dictionary(uniqueKeysWithValues: policyRelevantPids.compactMap { pid in
             NSRunningApplication(processIdentifier: pid).map { (pid, $0.activationPolicy.rawValue) }
         })
-        guard !activationPolicyByPid.isEmpty else { return candidates }
-
-        return candidates.map { candidate in
+        return candidates.compactMap { candidate in
+            guard policyRelevantPids.contains(candidate.pid) else { return nil }
             guard let activationPolicyRawValue = activationPolicyByPid[candidate.pid] else {
                 return candidate
             }
@@ -1286,8 +1401,10 @@ final class PanelManager {
         for candidate in candidates where
             candidate.pid != currentProcessId &&
             candidate.alpha > 0.01 &&
+            !pids.contains(candidate.pid) &&
             !isSystemFullscreenCoverCandidate(candidate.ownerName) {
             for displayBounds in displayBoundsById.values where
+                FullscreenProbe.matches(candidate.frame, display: displayBounds) ||
                 shouldTreatAsFullscreenCover(bounds: candidate.bounds, displayBounds: displayBounds) ||
                 shouldTreatAsFullscreenComposite(
                     primary: candidate,
@@ -1337,6 +1454,7 @@ final class PanelManager {
     // MARK: - Display Link Management
 
     func resumeDisplayLink(for displayId: CGDirectDisplayID) {
+        guard panels[displayId]?.isSpaceSuppressed != true else { return }
         displayLinks[displayId]?.isPaused = false
     }
 
@@ -1386,7 +1504,7 @@ final class PanelManager {
            let cfg = lastConfig {
             panel.barView.applySnapshot(
                 snapshot,
-                fontSize: CGFloat(cfg.fontSize),
+                fontSize: CGFloat(displayConfig(cfg, displayId: displayId).fontSize),
                 barHeight: min(panel.barView.bounds.width, panel.barView.bounds.height),
                 systemIndicatorVisuals: lastSystemIndicatorVisuals
             )
@@ -1425,7 +1543,8 @@ final class PanelManager {
             return false
         }
 
-        let targetThickness = SidebarRuntimeEvaluator.barThickness(for: presentation, config: config)
+        let targetThickness = SidebarRuntimeEvaluator.barThickness(
+            for: presentation, config: displayConfig(config, displayId: displayId))
         let needsGeometryUpdate = abs(panel.barHeight - targetThickness) > 0.5
             || panel.position != config.taskbarPosition
             || panel.barStyle != config.barStyle
@@ -1477,6 +1596,7 @@ final class PanelManager {
         lastViewSyncSnapshotByDisplay.removeAll()
         if !preserveSuppression {
             spaceSuppressedDisplayIds.removeAll(keepingCapacity: true)
+            coveredFullscreenDisplayIds.removeAll(keepingCapacity: true)
             fullscreenSuppressedDisplayIds.removeAll(keepingCapacity: true)
             appFullscreenDisplayIds.removeAll(keepingCapacity: true)
             mediaFullscreenDisplayIds.removeAll(keepingCapacity: true)

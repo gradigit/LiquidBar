@@ -2,6 +2,46 @@
 
 ## Fast Test Loop
 
+For background verification while the desktop is in use, run:
+
+```sh
+./scripts/check_headless.sh
+```
+
+This builds a separate low-priority, single-threaded console program with
+the app entry point excluded. It uses a temporary config directory, synthetic
+window lists and intercepted capture requests. It checks snapshot invalidation,
+focus selection, queue priority, eviction, stale requests, cache delivery,
+quiet polling thresholds and idle thumbnail retention
+without starting XCTest, launching panels or taking screenshots. Logs are
+under the printed directory in `build/artifacts/perf/`. Native layout, input
+handling, permissions and actual screenshot latency require separate evidence.
+
+The headless script also draws synthetic metric drawers into a hidden window,
+checks hover dispatch and cancellation without mouse movement and records
+warm drawing CPU time. This timing excludes window presentation and sampling.
+
+Run `./scripts/check_scope.sh` for the optimized LiquidScopeCore console
+checks. It reads real process counters and local session metadata, emits
+aggregate timings and counts, and signals only its own disposable children.
+It exercises CPU deltas, memory allocation, session conflicts, process
+identity, tree preflight and separate stop and force actions. It does not
+launch the UI. Add `--extended` to collect 32 warm samples at one-second
+intervals and check the harness footprint across metadata refreshes.
+
+Run `./scripts/check_scope_view.sh` to exercise the actual inspector model
+with synthetic sessions and render a regular window, compact detached tree,
+storage and unavailable inventory offscreen. It drives the native table sort
+descriptors in both directions, checks selected identities and exercises
+folder estimates on temporary fixtures with symlinks. The window stays hidden. The PNGs do
+not capture the desktop or use real process details. Native material effects,
+pointer interaction and focus still need interactive verification.
+
+Use `swift build -j 1` to compile both products. To verify
+packaging, inspect the nested app in `Contents/Helpers` and check both
+signatures. URL delivery, native table layout and visible resource use
+require separate interactive verification.
+
 Run the SwiftPM suite:
 
 ```sh

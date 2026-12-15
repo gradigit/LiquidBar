@@ -131,6 +131,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private var switcherHotkeyField: NSTextField!
     private var switcherScopePopup: NSPopUpButton!
     private var iconsOnlyCheckbox: NSButton!
+    private var displayScaleCheckbox: NSButton!
     private var groupByAppCheckbox: NSButton!
     private var tabbedTaskbarCheckbox: NSButton!
     private var showHiddenCheckbox: NSButton!
@@ -151,7 +152,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private var centerItemsCheckbox: NSButton!
     private var multiMonitorPopup: NSPopUpButton!
     private var windowDisplayPopup: NSPopUpButton!
-    private var showBarInFullscreenCheckbox: NSButton!
+    private var fullscreenPolicyPopup: NSPopUpButton!
     private var scrollWheelPopup: NSPopUpButton!
     private var launcherEnabledCheckbox: NSButton!
     private var launcherActionPopup: NSPopUpButton!
@@ -243,6 +244,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     /// setting never saves numbers for whatever displays happen to be connected.
     private var displayNumberingEdited = false
     /// Bindings that failed to register, by command name; set by the app delegate.
+    var onWorkspaces: (() -> Void)?
     var windowCommandHotkeyFailuresProvider: (() -> [String: OSStatus])?
 
     // About tab controls
@@ -511,7 +513,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     // MARK: - Tab Builders
 
     private func buildGeneralTab() -> NSView {
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: 540, height: 1264))
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 540, height: 1294))
         var y: CGFloat = view.bounds.height - 30
         let labelW: CGFloat = 160
         let controlX: CGFloat = 180
@@ -530,6 +532,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
         heightLabel = makeLabel("", at: NSPoint(x: 355, y: y), width: 60)
         view.addSubview(heightLabel)
+
+        y -= 30
+
+        displayScaleCheckbox = makeCheckbox(L10n.tr("Enlarge bar on dense external displays (e.g. 4K)"),
+                                            at: NSPoint(x: controlX - 2, y: y))
+        displayScaleCheckbox.frame.size.width = 340
+        displayScaleCheckbox.target = self
+        displayScaleCheckbox.action = #selector(controlChanged(_:))
+        view.addSubview(displayScaleCheckbox)
 
         y -= 36
 
@@ -615,16 +626,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
         y -= 32
 
-        showBarInFullscreenCheckbox = makeCheckbox(
-            L10n.tr("Reveal bar in app full screen"),
-            at: NSPoint(x: 15, y: y)
-        )
-        showBarInFullscreenCheckbox.toolTip = L10n.tr(
-            "Reveal the bar from the screen edge in app full screen. Full-screen video stays unobstructed."
-        )
-        showBarInFullscreenCheckbox.target = self
-        showBarInFullscreenCheckbox.action = #selector(controlChanged(_:))
-        view.addSubview(showBarInFullscreenCheckbox)
+        addLabel(L10n.tr("Full Screen"), at: NSPoint(x: 15, y: y + 2), width: labelW, to: view)
+        fullscreenPolicyPopup = NSPopUpButton(frame: NSRect(x: controlX, y: y - 2, width: 340, height: 26), pullsDown: false)
+        fullscreenPolicyPopup.addItems(withTitles: localizedItems([
+            "Always hide the bar", "Reveal at edge except in browsers and players", "Reveal at edge in all apps",
+            "Hide only for full-screen media"
+        ]))
+        fullscreenPolicyPopup.toolTip = L10n.tr("Applies only to the full-screen display. Maximized windows keep the bar.")
+        fullscreenPolicyPopup.target = self
+        fullscreenPolicyPopup.action = #selector(controlChanged(_:))
+        view.addSubview(fullscreenPolicyPopup)
 
         y -= 36
 
@@ -1535,10 +1546,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         windowCommandsCheckbox.target = self
         windowCommandsCheckbox.action = #selector(controlChanged(_:))
         view.addSubview(windowCommandsCheckbox)
+        view.addSubview(makeActionButton(
+            title: L10n.tr("Workspaces & Zones…"), symbolName: "rectangle.split.3x1",
+            frame: NSRect(x: view.bounds.width - 236, y: y, width: 215, height: 28),
+            action: #selector(editWorkspaces)
+        ))
 
         y -= 150
         windowHotkeysLabel = NSTextField(wrappingLabelWithString: "")
-        windowHotkeysLabel.frame = NSRect(x: controlX + 20, y: y, width: contentWidth - 40, height: 140)
+        windowHotkeysLabel.frame = NSRect(x: controlX + 20, y: y, width: contentWidth - 40, height: 150)
         windowHotkeysLabel.font = NSFont.systemFont(ofSize: 12)
         windowHotkeysLabel.textColor = .secondaryLabelColor
         view.addSubview(windowHotkeysLabel)
@@ -1588,6 +1604,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         return view
     }
 
+    @objc private func editWorkspaces() {
+        guard windowCommandsCheckbox.state == .on, let onWorkspaces else {
+            let alert = NSAlert()
+            alert.messageText = L10n.tr("Enable window command hotkeys first.")
+            alert.runModal()
+            return
+        }
+        onWorkspaces()
+    }
+
     private func refreshWindowCommandControls(_ config: Config) {
         windowCommandsCheckbox.state = config.windowCommandsEnabled ? .on : .off
         refreshWindowHotkeysLabel(config)
@@ -1612,8 +1638,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         case .rightHalf: "Right Half"
         case .topHalf: "Top Half"
         case .bottomHalf: "Bottom Half"
-        case .maximize: "Maximize"
-        case .reasonableSize: "Reasonable Size"
+        case .undo: "Undo window movement"
+        case .maximize: "Maximize / Restore"
+        case .reasonableSize: "Reasonable Size / Center / Restore"
         case .sendLeft: "Send to Left Display"
         case .sendRight: "Send to Right Display"
         }
@@ -1883,7 +1910,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         case .perDisplay: windowDisplayPopup.selectItem(at: 0)
         case .allWindows: windowDisplayPopup.selectItem(at: 1)
         }
-        showBarInFullscreenCheckbox.state = config.showBarInFullscreen ? .on : .off
+        fullscreenPolicyPopup.selectItem(at: config.mediaOnlyFullscreen ? 3 :
+            (config.showBarInFullscreen ? (config.revealBarOverFullscreenMedia ? 2 : 1) : 0))
 
         sidebarModeCheckbox.state = config.sidebarModeEnabled ? .on : .off
         switch config.sidebarStateDefault {
@@ -1923,6 +1951,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         launcherCustomUrlField.stringValue = config.launcherCustomUrl ?? ""
 
         iconsOnlyCheckbox.state = config.iconsOnly ? .on : .off
+        displayScaleCheckbox.state = config.autoScaleBarForDisplay ? .on : .off
         groupByAppCheckbox.state = config.groupByApp ? .on : .off
         tabbedTaskbarCheckbox.state = config.tabbedTaskbarEnabled ? .on : .off
         showHiddenCheckbox.state = config.showHiddenApps ? .on : .off
@@ -2191,6 +2220,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         case 0:
             config.taskbarHeight = defaults.taskbarHeight
             config.taskbarPosition = defaults.taskbarPosition
+            config.autoScaleBarForDisplay = defaults.autoScaleBarForDisplay
             config.itemSizing = defaults.itemSizing
             config.maxItemWidth = defaults.maxItemWidth
             config.maxTitleWidth = defaults.maxTitleWidth
@@ -2198,6 +2228,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             config.multiMonitorMode = defaults.multiMonitorMode
             config.windowDisplayMode = defaults.windowDisplayMode
             config.showBarInFullscreen = defaults.showBarInFullscreen
+            config.hideOnlyFullscreenMedia = defaults.hideOnlyFullscreenMedia
+            config.revealBarOverFullscreenMedia = defaults.revealBarOverFullscreenMedia
             config.sidebarModeEnabled = defaults.sidebarModeEnabled
             config.sidebarStateDefault = defaults.sidebarStateDefault
             config.sidebarExpandTrigger = defaults.sidebarExpandTrigger
@@ -2532,6 +2564,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         previewConfig.maxItemWidth = maxItemWidthSlider.integerValue
         previewConfig.maxTitleWidth = maxTitleWidthSlider.integerValue
         previewConfig.iconsOnly = iconsOnlyCheckbox.state == .on
+        previewConfig.autoScaleBarForDisplay = displayScaleCheckbox.state == .on
         previewConfig.groupByApp = groupByAppCheckbox.state == .on
         previewConfig.centerItems = centerItemsCheckbox.state == .on
         switch barStylePopup.indexOfSelectedItem {
@@ -2652,6 +2685,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         let customLauncherUrl = launcherCustomUrlField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         config.launcherCustomUrl = customLauncherUrl.isEmpty ? nil : customLauncherUrl
         config.iconsOnly = iconsOnlyCheckbox.state == .on
+        config.autoScaleBarForDisplay = displayScaleCheckbox.state == .on
         config.groupByApp = groupByAppCheckbox.state == .on
         config.tabbedTaskbarEnabled = tabbedTaskbarCheckbox.state == .on
         config.showHiddenApps = showHiddenCheckbox.state == .on
@@ -2683,7 +2717,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
         config.hideDock = hideDockCheckbox.state == .on
         config.showMenuBarIcon = showMenuBarIconCheckbox.state == .on
-        config.showBarInFullscreen = showBarInFullscreenCheckbox.state == .on
+        config.showBarInFullscreen = fullscreenPolicyPopup.indexOfSelectedItem > 0
+        config.hideOnlyFullscreenMedia = fullscreenPolicyPopup.indexOfSelectedItem == 3
+        config.revealBarOverFullscreenMedia = fullscreenPolicyPopup.indexOfSelectedItem == 2
         switch appLanguagePopup.indexOfSelectedItem {
         case 0: config.appLanguage = .system
         case 1: config.appLanguage = .english

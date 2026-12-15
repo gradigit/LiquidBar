@@ -300,6 +300,14 @@ struct Config: Codable, Sendable, Equatable {
     var windowDisplayMode: WindowDisplayMode
     /// Keep LiquidBar edge-accessible in app full-screen Spaces while suppressing media fullscreen.
     var showBarInFullscreen: Bool
+    var hideOnlyFullscreenMedia = false
+    var mediaOnlyFullscreen: Bool { showBarInFullscreen && hideOnlyFullscreenMedia && !revealBarOverFullscreenMedia }
+    var revealBarOverFullscreenMedia: Bool = false
+    /// Grow the bar on dense external displays (for example a 32" 4K at native
+    /// resolution) so it keeps roughly the same physical size everywhere.
+    var autoScaleBarForDisplay: Bool = true
+    /// Explicit bar scale per display, keyed by the display's name. Overrides auto.
+    var displayBarScales: [String: Double] = [:]
     var blacklistedApps: [String]
     var pinnedApps: [String]
     var pinnedAppsScope: PinnedAppsScope
@@ -641,6 +649,10 @@ struct Config: Codable, Sendable, Equatable {
         adjustWindowsForTaskbar = try c.decodeIfPresent(Bool.self, forKey: .adjustWindowsForTaskbar) ?? false
         multiMonitorMode = try c.decode(MultiMonitorMode.self, forKey: .multiMonitorMode)
         windowDisplayMode = try c.decode(WindowDisplayMode.self, forKey: .windowDisplayMode)
+        hideOnlyFullscreenMedia = try c.decodeIfPresent(Bool.self, forKey: .hideOnlyFullscreenMedia) ?? false
+        revealBarOverFullscreenMedia = try c.decodeIfPresent(Bool.self, forKey: .revealBarOverFullscreenMedia) ?? false
+        autoScaleBarForDisplay = try c.decodeIfPresent(Bool.self, forKey: .autoScaleBarForDisplay) ?? true
+        displayBarScales = try c.decodeIfPresent([String: Double].self, forKey: .displayBarScales) ?? [:]
         showBarInFullscreen = try c.decodeIfPresent(Bool.self, forKey: .showBarInFullscreen) ?? false
         blacklistedApps = try c.decode([String].self, forKey: .blacklistedApps)
         pinnedApps = try c.decode([String].self, forKey: .pinnedApps)
@@ -861,6 +873,19 @@ struct Config: Codable, Sendable, Equatable {
         max(taskbarHeight, iconSize)
     }
 
+    /// The same settings with every bar dimension multiplied for one display.
+    func scaledForDisplay(_ scale: CGFloat) -> Config {
+        guard abs(scale - 1) > 0.01 else { return self }
+        func scaled(_ value: Int) -> Int { Int((CGFloat(value) * scale).rounded()) }
+        var copy = self
+        copy.taskbarHeight = scaled(taskbarHeight)
+        copy.iconSize = scaled(iconSize)
+        copy.fontSize = scaled(fontSize)
+        copy.maxItemWidth = scaled(maxItemWidth)
+        copy.maxTitleWidth = scaled(maxTitleWidth)
+        return copy
+    }
+
     /// Returns true when a config transition requires destroying/recreating panel windows
     /// instead of an in-place data/render refresh.
     ///
@@ -868,12 +893,15 @@ struct Config: Codable, Sendable, Equatable {
     /// Non-visual runtime settings (e.g. `secondClickAction`) should not trigger panel churn.
     func requiresPanelRebuild(comparedTo previous: Config) -> Bool {
         effectiveTaskbarHeight != previous.effectiveTaskbarHeight ||
+        autoScaleBarForDisplay != previous.autoScaleBarForDisplay ||
+        displayBarScales != previous.displayBarScales ||
         taskbarPosition != previous.taskbarPosition ||
         barStyle != previous.barStyle ||
         theme != previous.theme ||
         glassStyle != previous.glassStyle ||
         multiMonitorMode != previous.multiMonitorMode ||
         showBarInFullscreen != previous.showBarInFullscreen ||
+        mediaOnlyFullscreen != previous.mediaOnlyFullscreen ||
         sidebarModeEnabled != previous.sidebarModeEnabled ||
         sidebarStateDefault != previous.sidebarStateDefault
     }

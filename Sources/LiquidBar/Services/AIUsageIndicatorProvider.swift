@@ -36,6 +36,23 @@ struct AIUsageWindow: Codable, Equatable, Sendable {
     var remainingPercent: Double {
         100 - usedPercent.clamped(to: 0...100)
     }
+
+    /// A window whose reset time has passed is back to full quota. Weekly limits keep
+    /// their weekly cadence. Shorter windows start again with the next request, so their
+    /// next reset is unknown until the service reports it.
+    func rolledOver(at now: Date) -> AIUsageWindow {
+        guard let reset = resetsAt, reset <= now else { return self }
+        var copy = self
+        copy.usedPercent = 0
+        if durationMinutes >= 10_080 {
+            let period = TimeInterval(durationMinutes * 60)
+            let elapsed = (now.timeIntervalSince(reset) / period).rounded(.down) + 1
+            copy.resetsAt = reset.addingTimeInterval(elapsed * period)
+        } else {
+            copy.resetsAt = nil
+        }
+        return copy
+    }
 }
 
 struct AIUsageSnapshot: Codable, Equatable, Sendable {
@@ -50,10 +67,25 @@ struct AIUsageSnapshot: Codable, Equatable, Sendable {
         weekly ?? fiveHour ?? other
     }
 
+    /// Readings older than this may belong to a plan or account that no longer applies.
+    static let maximumAge: TimeInterval = 14 * 24 * 60 * 60
+
     func isUsable(at date: Date) -> Bool {
-        guard let displayWindow else { return false }
-        guard let reset = displayWindow.resetsAt else { return true }
-        return reset > date
+        displayWindow != nil && date.timeIntervalSince(fetchedAt) <= Self.maximumAge
+    }
+
+    /// The reading as of `now`, with every elapsed window reset to full quota.
+    func current(at now: Date) -> AIUsageSnapshot {
+        var copy = self
+        copy.fiveHour = fiveHour?.rolledOver(at: now)
+        copy.weekly = weekly?.rolledOver(at: now)
+        copy.other = other?.rolledOver(at: now)
+        return copy
+    }
+
+    /// The next moment a window resets, after which the display must refresh.
+    func nextReset(after now: Date) -> Date? {
+        [fiveHour, weekly, other].compactMap { $0?.resetsAt }.filter { $0 > now }.min()
     }
 
     /// Same usage data, ignoring when it was fetched. `fetchedAt` changes on every
@@ -224,7 +256,7 @@ enum AIUsageCache {
         if let maxAge, now.timeIntervalSince(snapshot.fetchedAt) > maxAge {
             return nil
         }
-        return snapshot
+        return snapshot.current(at: now)
     }
 
     static func write(_ snapshot: AIUsageSnapshot, directory: URL = Config.configDirectory) throws {
@@ -431,6 +463,7 @@ final class AIUsageIndicatorProvider {
 
     private let codexClient: CodexAppServerClient
     private var snapshots: [AIUsageService: AIUsageSnapshot] = [:]
+    private var claudeProfiles: [UsageProfiles.Account] = []
     private var codexRefreshTask: Task<Void, Never>?
     private var codexImmediateRefreshTask: Task<Void, Never>?
     private var codexAuthFileWatcher: CodexAuthFileWatcher?
@@ -440,6 +473,10 @@ final class AIUsageIndicatorProvider {
     private var codexRefreshInFlight = false
     private var codexRefreshRequested = false
     private var codexEnabled = false
+    private var codexRolloutWatcher: CodexRolloutWatcher?
+    /// Rollout records written before the last sign-in change may belong to another account.
+    private var codexAuthChangedAt = Date.distantPast
+    private var resetTimer: Timer?
     private var cacheObserver: NSObjectProtocol?
     var onChange: (() -> Void)?
 
@@ -470,6 +507,10 @@ final class AIUsageIndicatorProvider {
         codexImmediateRefreshTask = nil
         codexAuthFileWatcher?.stop()
         codexAuthFileWatcher = nil
+        codexRolloutWatcher?.stop()
+        codexRolloutWatcher = nil
+        resetTimer?.invalidate()
+        resetTimer = nil
         codexRefreshRequested = false
         if let cacheObserver {
             DistributedNotificationCenter.default().removeObserver(cacheObserver)
@@ -483,8 +524,11 @@ final class AIUsageIndicatorProvider {
         if config.systemIndicatorCodexEnabled {
             reloadCachedSnapshot(for: .codex, notify: false)
             startCodexAuthFileWatcherIfNeeded()
+            startCodexRolloutWatcherIfNeeded()
             startCodexRefreshLoopIfNeeded()
         } else {
+            codexRolloutWatcher?.stop()
+            codexRolloutWatcher = nil
             codexRefreshTask?.cancel()
             codexRefreshTask = nil
             codexImmediateRefreshTask?.cancel()
@@ -500,10 +544,54 @@ final class AIUsageIndicatorProvider {
         } else {
             snapshots.removeValue(forKey: .claude)
         }
+        scheduleResetRefresh()
+    }
+
+    private func startCodexRolloutWatcherIfNeeded() {
+        guard codexRolloutWatcher == nil else { return }
+        let watcher = CodexRolloutWatcher { [weak self] snapshot in
+            self?.acceptRolloutSnapshot(snapshot)
+        }
+        codexRolloutWatcher = watcher
+        watcher.start()
+    }
+
+    /// Keep whichever reading is newest: a finished Codex turn or an app-server poll.
+    func acceptRolloutSnapshot(_ snapshot: AIUsageSnapshot) {
+        guard codexEnabled, snapshot.fetchedAt > codexAuthChangedAt,
+              snapshot.fetchedAt > snapshots[.codex]?.fetchedAt ?? .distantPast,
+              snapshot.isUsable(at: Date()) else { return }
+        let changed = !AIUsageSnapshot.sameUsage(snapshots[.codex], snapshot)
+        snapshots[.codex] = snapshot
+        try? AIUsageCache.write(snapshot)
+        if changed { onChange?() }
+        scheduleResetRefresh()
+    }
+
+    /// Redraw when the next quota window resets, so it shows full quota on time.
+    private func scheduleResetRefresh() {
+        resetTimer?.invalidate()
+        resetTimer = nil
+        let now = Date()
+        let readings = Array(snapshots.values) + claudeProfiles.compactMap(\.reading)
+        guard let next = readings.compactMap({ $0.nextReset(after: now) }).min() else { return }
+        let timer = Timer(fire: next.addingTimeInterval(1), interval: 0, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if self.snapshots[.claude] != nil { self.reloadCachedSnapshot(for: .claude, notify: false) }
+                self.onChange?()
+                self.scheduleResetRefresh()
+            }
+        }
+        timer.tolerance = 5
+        RunLoop.main.add(timer, forMode: .common)
+        resetTimer = timer
     }
 
     func payload(config: Config, screenId: UInt32?) -> SystemIndicatorPayload {
-        Self.makePayload(config: config, snapshots: snapshots, screenId: screenId)
+        var result = Self.makePayload(config: config, snapshots: snapshots, screenId: screenId)
+        result.visuals[SystemIndicatorMetric.claude.id]?.accounts = claudeProfiles
+        return result
     }
 
     static func makePayload(
@@ -520,7 +608,8 @@ final class AIUsageIndicatorProvider {
         var items: [TaskbarItem] = []
         var visuals: [String: SystemIndicatorVisual] = [:]
         for service in enabled {
-            let snapshot = snapshots[service].flatMap { $0.isUsable(at: Date()) ? $0 : nil }
+            let now = Date()
+            let snapshot = snapshots[service].flatMap { $0.isUsable(at: now) ? $0.current(at: now) : nil }
             let remaining = snapshot?.displayWindow?.remainingPercent
             let text = Self.taskbarPercent(
                 remaining,
@@ -586,6 +675,7 @@ final class AIUsageIndicatorProvider {
     private func handleCodexAuthChange() {
         guard codexEnabled else { return }
         codexAuthRevision &+= 1
+        codexAuthChangedAt = Date()
         clearCodexSnapshot()
         scheduleImmediateCodexRefresh()
     }
@@ -623,11 +713,15 @@ final class AIUsageIndicatorProvider {
                 codexRefreshRequested = true
                 return false
             }
-            snapshots[.codex] = snapshot
             codexLastSuccessfulAuthRevision = authRevision
             codexLastFailureWasSignedOut = false
-            try? AIUsageCache.write(snapshot)
-            onChange?()
+            // A turn that finished while the app-server was starting can be newer.
+            if snapshot.fetchedAt >= snapshots[.codex]?.fetchedAt ?? .distantPast {
+                snapshots[.codex] = snapshot
+                try? AIUsageCache.write(snapshot)
+                onChange?()
+                scheduleResetRefresh()
+            }
             return true
         } catch {
             guard codexEnabled, !Task.isCancelled else { return false }
@@ -654,9 +748,20 @@ final class AIUsageIndicatorProvider {
 
     private func reloadCachedSnapshot(for service: AIUsageService, notify: Bool = true) {
         let previous = snapshots[service]
+        let priorProfiles = claudeProfiles
         snapshots[service] = Self.readCachedSnapshot(for: service)
-        if notify, !AIUsageSnapshot.sameUsage(previous, snapshots[service]) {
+        if service == .claude {
+            let folder = Config.configDirectory.appendingPathComponent("usage-profiles/claude")
+            claudeProfiles = UsageProfiles.accounts(in: folder)
+            let named = claudeProfiles.filter(\.named)
+            if !named.isEmpty {
+                // The old shared tile can contain a different account's last update.
+                snapshots[service] = named.compactMap(\.reading).max { $0.fetchedAt < $1.fetchedAt }
+            }
+        }
+        if notify, priorProfiles != claudeProfiles || !AIUsageSnapshot.sameUsage(previous, snapshots[service]) {
             onChange?()
+            scheduleResetRefresh()
         }
     }
 

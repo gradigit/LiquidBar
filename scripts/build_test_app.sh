@@ -77,7 +77,8 @@ cp -f "${ROOT_DIR}/Assets/MenuBar/liquidbar-menubar-template.png" "${APP_PATH}/C
 cp -f "${ROOT_DIR}/Assets/Brand/liquidbar-brand-bar-transparent.png" "${APP_PATH}/Contents/Resources/liquidbar-brand-bar-transparent.png"
 
 # Ensure the bundle is runnable and stable for System Settings -> Privacy panes.
-codesign --force --deep --sign "$SIGN_IDENTITY" "$APP_PATH" >/dev/null
+bash "$ROOT_DIR/scripts/embed_liquidscope.sh" "$APP_PATH" "$BIN_DIR" --force --sign "$SIGN_IDENTITY"
+codesign --force --sign "$SIGN_IDENTITY" "$APP_PATH" >/dev/null
 
 if [[ "$SIGN_IDENTITY" == "-" ]]; then
   echo "note: built with ad-hoc codesign (-). If macOS keeps re-prompting for permissions after rebuilds," >&2

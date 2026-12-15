@@ -3,6 +3,31 @@ import Testing
 
 @Suite
 struct WindowStateStoreTests {
+    @Test @MainActor func duplicateRowsCannotMaskRemovedWindow() {
+        let store = WindowStateStore()
+        let first = makeTestWindow(id: 1, bundle: "app", title: "A")
+        let second = makeTestWindow(id: 2, bundle: "app", title: "B")
+        _ = store.update(windows: [first, second], config: Config())
+        #expect(store.update(windows: [first, first], config: Config()))
+        #expect(store.getWindows().map(\.id.raw) == [1])
+    }
+
+    @Test func groupedIdentityMatchesOrderedScanAcrossChromeWrappersAndDisplays() {
+        let bundles = ["com.google.Chrome", "com.google.Chrome.app.a", "com.google.Chrome.app.b", "other"]
+        let windows = (0..<80).map { i in
+            makeTestWindow(id: UInt32(i + 1), bundle: bundles[i % 4], title: "Doc \(i % 5)",
+                           isHidden: i < 20, monitorId: UInt32(i % 3),
+                           bounds: WindowBounds(x: 0, y: 0, width: 600, height: 400))
+        }
+        var expected: [WindowInfo] = []
+        for window in windows {
+            if let index = expected.firstIndex(where: { WindowLogicalIdentity.isLikelySameWindow($0, window) }) {
+                if WindowLogicalIdentity.prefers(window, over: expected[index]) { expected[index] = window }
+            } else { expected.append(window) }
+        }
+        #expect(WindowLogicalIdentity.deduped(windows).map(\.id) == expected.map(\.id))
+    }
+
     @Test @MainActor func testChangeDetection() {
         let store = WindowStateStore()
         let config = Config()
@@ -36,7 +61,7 @@ struct WindowStateStoreTests {
             id: WindowId(10),
             bundleId: BundleId("com.google.Chrome"),
             appName: "Google Chrome",
-            title: "Example | Dashboard",
+            title: "v2 ops console",
             isHidden: false,
             isMinimized: false,
             monitorId: MonitorId(3),

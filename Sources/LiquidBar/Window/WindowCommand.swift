@@ -7,6 +7,7 @@ enum WindowCommand: String, CaseIterable, Codable, Sendable {
     case rightHalf = "right_half"
     case topHalf = "top_half"
     case bottomHalf = "bottom_half"
+    case undo
     case maximize
     case reasonableSize = "reasonable_size"
     case sendLeft = "send_left"
@@ -15,7 +16,7 @@ enum WindowCommand: String, CaseIterable, Codable, Sendable {
     /// Commands whose repeated presses step through a sequence of frames.
     var cycles: Bool {
         switch self {
-        case .leftHalf, .rightHalf, .topHalf, .bottomHalf: true
+        case .leftHalf, .rightHalf, .topHalf, .bottomHalf, .maximize, .reasonableSize: true
         default: false
         }
     }
@@ -39,6 +40,7 @@ struct WindowCommandHotkey: Codable, Equatable, Sendable {
     /// run side by side while LiquidBar's commands are tested. Raycast's ⌥⌘ becomes ⌃⌥ and
     /// its ⌃⌥⌘ becomes ⌃⌥⇧.
     static let defaults: [WindowCommandHotkey] = [
+        WindowCommandHotkey(command: .undo, shortcut: "ctrl+alt+cmd+z"),
         WindowCommandHotkey(command: .leftHalf, shortcut: "ctrl+alt+left"),
         WindowCommandHotkey(command: .rightHalf, shortcut: "ctrl+alt+right"),
         WindowCommandHotkey(command: .maximize, shortcut: "ctrl+alt+up"),
@@ -70,7 +72,8 @@ enum WindowCommandGeometry {
     static func targetFrame(
         for command: WindowCommand,
         in bounds: CGRect,
-        repeatIndex: Int
+        repeatIndex: Int,
+        original: CGRect? = nil
     ) -> CGRect? {
         guard bounds.width > 0, bounds.height > 0 else { return nil }
         let index = max(0, repeatIndex)
@@ -94,11 +97,14 @@ enum WindowCommandGeometry {
             default:
                 rect = CGRect(x: bounds.minX, y: y, width: bounds.width, height: height)
             }
+        case .undo: return nil
         case .maximize:
-            rect = bounds
+            rect = index % 2 == 1 ? original ?? bounds : bounds
         case .reasonableSize:
-            let width = (bounds.width * reasonableWidthFraction).rounded()
-            let height = (bounds.height * reasonableHeightFraction).rounded()
+            if index % 3 == 2, let original { return original }
+            let center = index % 3 == 1 ? original : nil
+            let width = min(bounds.width, center?.width ?? (bounds.width * reasonableWidthFraction).rounded())
+            let height = min(bounds.height, center?.height ?? (bounds.height * reasonableHeightFraction).rounded())
             rect = CGRect(
                 x: (bounds.midX - width / 2).rounded(),
                 y: (bounds.midY - height / 2).rounded(),

@@ -29,7 +29,16 @@ struct WindowServerSurface: Equatable, Sendable {
         self.isOnscreen = isOnscreen
     }
 
+    static func normalLayer(_ dict: [CFString: Any]) -> Self? {
+        guard (parseInt(dict[kCGWindowLayer as CFString]) ?? 0) == 0 else { return nil }
+        return Self(dict, layer: 0)
+    }
+
     init?(_ dict: [CFString: Any]) {
+        self.init(dict, layer: Self.parseInt(dict[kCGWindowLayer as CFString]) ?? 0)
+    }
+
+    private init?(_ dict: [CFString: Any], layer: Int) {
         guard let pid = Self.parsePid(dict[kCGWindowOwnerPID as CFString]),
               let windowId = WindowNumber.parse(dict[kCGWindowNumber as CFString]),
               let frame = Self.parseFrame(dict[kCGWindowBounds as CFString]) else {
@@ -40,7 +49,7 @@ struct WindowServerSurface: Equatable, Sendable {
         self.windowId = windowId
         ownerName = dict[kCGWindowOwnerName as CFString] as? String ?? ""
         title = dict[kCGWindowName as CFString] as? String ?? ""
-        layer = Self.parseInt(dict[kCGWindowLayer as CFString]) ?? 0
+        self.layer = layer
         self.frame = frame
         isOnscreen = Self.parseBool(dict[kCGWindowIsOnscreen as CFString]) ?? false
     }
@@ -56,6 +65,27 @@ struct WindowServerSurface: Equatable, Sendable {
 
     static func surfaces(from windowList: [[CFString: Any]]) -> [WindowServerSurface] {
         windowList.compactMap(Self.init)
+    }
+
+    static func firstNormalWindow(in rows: [[CFString: Any]], ownPid: pid_t,
+                                  ownWindows: () -> Set<UInt32>) -> Self? {
+        var allowed: Set<UInt32>?
+        for row in rows {
+            guard let surface = normalLayer(row) else { continue }
+            if surface.pid == ownPid {
+                if allowed == nil { allowed = ownWindows() }
+                guard allowed?.contains(surface.windowId) == true else { continue }
+            }
+            return surface
+        }
+        return nil
+    }
+
+    static func find(_ id: UInt32, in rows: [[CFString: Any]]) -> Self? {
+        for row in rows where WindowNumber.parse(row[kCGWindowNumber]) == id {
+            if let surface = Self(row) { return surface }
+        }
+        return nil
     }
 
     static func parsePid(_ value: Any?) -> pid_t? {

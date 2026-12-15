@@ -1,0 +1,1320 @@
+import AppKit
+
+/// Standalone checks using synthetic inventory and intercepted thumbnail requests.
+@main
+enum HeadlessChecks {
+    typealias Service = WindowThumbnailService
+
+    @MainActor static func checkWorkspaces() throws {
+        let area = CGRect(x: -1920, y: 25, width: 1920, height: 1000)
+        let original = CGRect(x: -1600, y: 75, width: 800, height: 500)
+        func target(_ command: WindowCommand, _ index: Int) -> CGRect? {
+            WindowCommandGeometry.targetFrame(for: command, in: area, repeatIndex: index, original: original)
+        }
+        precondition(target(.maximize, 0) == area && target(.maximize, 1) == original && target(.maximize, 2) == area)
+        precondition(target(.reasonableSize, 0)?.size == CGSize(width: 1152, height: 700))
+        precondition(target(.reasonableSize, 1) == CGRect(x: -1360, y: 275, width: 800, height: 500))
+        precondition(target(.reasonableSize, 2) == original && target(.reasonableSize, 3) == target(.reasonableSize, 0))
+        precondition(WindowCommandService.bindings(from: WindowCommandHotkey.defaults).count == WindowCommand.allCases.count)
+        precondition(!ZoneDragController.moved(original, original))
+        precondition(!ZoneDragController.moved(original, original.insetBy(dx: 15, dy: 0)))
+        precondition(ZoneDragController.moved(original, original.offsetBy(dx: 5, dy: 0)))
+        var library = WorkspaceLibrary()
+        library.selected = 1
+        let layout = library.layouts[1]
+        precondition(layout.valid)
+        let frames = layout.frames(in: area, padded: true)
+        precondition(frames[1].minX - frames[0].maxX == 8 && frames[2].minY - frames[1].maxY == 8)
+        precondition(area.maxX - frames[2].maxX == 8 && area.maxY - frames[2].maxY == 8)
+        precondition(layout.frames(in: area, padded: false)[1].size == CGSize(width: 384, height: 500))
+        library.showBadge = false
+        try checkZoneModel(area: area)
+
+        // Replay the real event handler: no monitors, panels or application windows.
+        var drops = [(CGRect, CGRect)]()
+        let controller = ZoneDragController(bounds: { [:] }) { _, _, origin, target in drops.append((origin, target)) }
+        controller.presentsOverlay = false
+        controller.testRegion = area
+        controller.useLibrary(library)
+        controller.resolveElement = { _, _ in AXUIElementCreateApplication(getpid()) }
+        func replay(window: CGRect, moves: [(CGPoint, NSEvent.ModifierFlags)], movesWindow: Bool = true,
+                    resizes: Bool = false) {
+            var current = window
+            let press = CGPoint(x: window.midX, y: window.minY + 10)
+            controller.windowAt = { _ in (42, 7, current) }
+            controller.boundsOf = { _ in current }
+            controller.handle(.down, at: press, flags: moves.first?.1 ?? [])
+            for (point, flags) in moves {
+                if movesWindow { current = window.offsetBy(dx: point.x - press.x, dy: point.y - press.y) }
+                if resizes { current = window.insetBy(dx: -20, dy: 0) }
+                controller.handle(.dragged, at: point, flags: flags)
+                RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+            }
+            controller.handle(.up, at: moves.last!.0, flags: moves.last!.1)
+        }
+        let zone2 = CGPoint(x: frames[2].midX, y: frames[2].midY)
+        let zone0 = CGPoint(x: frames[0].midX, y: frames[0].midY)
+        let start = CGPoint(x: original.midX, y: original.minY + 10)
+        func path(_ to: CGPoint, _ flags: NSEvent.ModifierFlags) -> [(CGPoint, NSEvent.ModifierFlags)] {
+            [(CGPoint(x: start.x + 6, y: start.y + 4), flags), (CGPoint(x: start.x + 40, y: start.y + 30), flags),
+             ((start + to) / 2, flags), (to, flags)]
+        }
+        replay(window: original, moves: path(zone2, .shift))
+        precondition(drops.count == 1 && drops[0].1 == frames[2], "shift drop \(drops)")
+        precondition(drops[0].0 == original, "undo keeps the frame from before the press")
+        replay(window: original, moves: path(zone2, []))                      // no Shift: no snap
+        replay(window: original, moves: path(zone2, .shift), movesWindow: false) // text selection
+        replay(window: original, moves: path(zone2, .shift), resizes: true)      // edge resize
+        precondition(drops.count == 1)
+        // Shift pressed only after the drag began still snaps.
+        replay(window: original, moves: [(CGPoint(x: start.x + 30, y: start.y), []),
+                                         (CGPoint(x: start.x + 60, y: start.y + 20), .shift),
+                                         (CGPoint(x: start.x + 70, y: start.y + 25), .shift), (zone2, .shift)])
+        precondition(drops.count == 2 && drops[1].1 == frames[2])
+        // Shift+Control spans from the anchor zone to the current zone.
+        var spanMoves = path(zone0, .shift)
+        let both: NSEvent.ModifierFlags = [.shift, .control]
+        let middle: CGPoint = (zone0 + zone2) / 2
+        spanMoves.append((zone0, both))
+        spanMoves.append((middle, both))
+        spanMoves.append((zone2, both))
+        replay(window: original, moves: spanMoves)
+        let everything = frames.reduce(frames[0]) { $0.union($1) }
+        precondition(drops.count == 3 && drops[2].1 == everything, "span \(drops[2].1) vs \(everything)")
+        // Near the shared border both zones are returned without Control.
+        let border = CGPoint(x: (frames[0].maxX + frames[1].minX) / 2, y: frames[1].midY)
+        replay(window: original, moves: path(border, .shift))
+        precondition(drops.count == 4 && drops[3].1 == frames[0].union(frames[1]), "border span \(drops[3].1)")
+        print("PASS Shift-drag events: late Shift, cancel, text selection, resize, Ctrl span and border span")
+        func slot(_ id: UInt32) -> WorkspaceSlot {
+            WorkspaceSlot(pid: 100, bundleId: "sample", windowId: id, title: "sensitive", frame: original,
+                          displayUUID: "screen", displayFrame: area)
+        }
+        let saved = slot(1).identified(by: slot(1))
+        precondition(saved.title.isEmpty)
+        precondition(WorkspaceSlot.matches([saved], live: [slot(2), slot(3)], exactOnly: false).isEmpty)
+        precondition(WorkspaceSlot.matches([saved], live: [slot(2)], exactOnly: true).isEmpty)
+        precondition(WorkspaceSlot.matches([saved], live: [slot(2)], exactOnly: false).first?.target.windowId == 2)
+        library.layouts[1].windows = [saved]
+        precondition(getenv("LIQUIDBAR_CONFIG_DIR") != nil)
+        try library.save()
+        let loaded = try WorkspaceLibrary.load()
+        precondition(loaded.layouts == library.layouts && loaded.selected == 1)
+        print("PASS: window cycles, Shift-drag movement, zones, workspace identity and persistence")
+    }
+
+    static func checkZoneModel(area: CGRect) throws {
+        typealias E = ZoneEditing
+        // Migration from the 10×10 cell grid, and a cell copy for older builds.
+        let legacy = Data(#"{"name":"Old","cells":[[[0,0],[8,10]],[[8,0],[2,5]],[[8,5],[2,5]]],"gap":8}"#.utf8)
+        let migrated = try JSONDecoder().decode(ZoneLayout.self, from: legacy)
+        precondition(migrated.zones == ZoneLayout.sidebar && migrated.sensitivity == 20, "\(migrated.zones)")
+        let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(migrated)) as! [String: Any]
+        precondition((encoded["cells"] as? [Any])?.count == 3 && encoded["zones"] != nil)
+        let roundTrip = try JSONDecoder().decode(ZoneLayout.self, from: JSONEncoder().encode(migrated))
+        precondition(roundTrip == migrated)
+
+        // Exact shared edges at every split, including odd percentages.
+        let thirds = E.columns(3)
+        let thirdFrames = ZoneGeometry.frames(thirds, in: area, spacing: 0)
+        precondition(thirdFrames[0].maxX == thirdFrames[1].minX && thirdFrames[1].maxX == thirdFrames[2].minX)
+        precondition(abs(thirdFrames[2].maxX - area.maxX) < 0.5)
+        let gapped = ZoneGeometry.frames(thirds, in: area, spacing: 9)
+        precondition(gapped[1].minX - gapped[0].maxX == 9 && gapped[0].minX - area.minX == 9)
+
+        // Hit test: inside, outer margin, border band and overlap.
+        let halves = ZoneGeometry.frames(E.columns(2), in: area, spacing: 16)
+        precondition(ZoneGeometry.zones(at: CGPoint(x: halves[0].midX, y: halves[0].midY), frames: halves, radius: 20) == [0])
+        precondition(ZoneGeometry.zones(at: CGPoint(x: halves[0].minX - 4, y: halves[0].midY), frames: halves, radius: 20).isEmpty)
+        let seam = CGPoint(x: (halves[0].maxX + halves[1].minX) / 2, y: halves[0].midY)
+        precondition(ZoneGeometry.zones(at: seam, frames: halves, radius: 20) == [0, 1])
+        precondition(ZoneGeometry.zones(at: seam, frames: halves, radius: 0).isEmpty)
+        let nested = [CGRect(x: 0, y: 0, width: 400, height: 400), CGRect(x: 100, y: 100, width: 100, height: 100)]
+        precondition(ZoneGeometry.zones(at: CGPoint(x: 150, y: 150), frames: nested, radius: 20) == [1], "smallest wins")
+
+        // Span: anchor latches on Control and grows to a rectangle.
+        let grid = ZoneGeometry.frames(E.grid(columns: 3, rows: 2), in: area, spacing: 8)
+        var span = ZoneSpan()
+        let center = { (i: Int) in CGPoint(x: grid[i].midX, y: grid[i].midY) }
+        precondition(span.update(at: center(0), frames: grid, radius: 20, selectMany: true) && span.selected == [0])
+        precondition(span.update(at: center(4), frames: grid, radius: 20, selectMany: true) && span.selected == [0, 1, 3, 4])
+        precondition(!span.update(at: center(4), frames: grid, radius: 20, selectMany: true), "no redraw without change")
+        precondition(span.update(at: center(5), frames: grid, radius: 20, selectMany: false) && span.selected == [5])
+
+        // Editor: split with minimum, splitters, drag clamping, merge closure and magnet.
+        precondition(E.split(E.columns(2), index: 0, at: 100, axis: .vertical, minimum: 500) == nil)
+        let split = E.split(E.columns(2), index: 1, at: 7_500, axis: .vertical, minimum: 500)!
+        precondition(split == [ZoneRect(0, 0, 5_000, 10_000), ZoneRect(5_000, 0, 7_500, 10_000), ZoneRect(7_500, 0, 10_000, 10_000)])
+        let quad = E.grid(columns: 2, rows: 2)
+        let lines = E.resizers(quad)
+        precondition(lines.count == 2, "a straight cross is one vertical and one horizontal splitter: \(lines)")
+        let vertical = lines.first { $0.axis == .vertical }!
+        precondition(vertical.before.count == 2 && vertical.after.count == 2)
+        let dragged = E.drag(quad, resizer: vertical, delta: 1_000, minimum: 500)
+        precondition(dragged[0].x1 == 6_000 && dragged[1].x0 == 6_000 && dragged[2].x1 == 6_000)
+        precondition(E.drag(quad, resizer: vertical, delta: 9_000, minimum: 500)[1].width == 500, "clamped at the minimum")
+        // A T-junction: the right column split horizontally gives a full-height splitter on x and a half splitter on y.
+        let tee = E.split(E.columns(2), index: 1, at: 5_000, axis: .horizontal, minimum: 500)!
+        precondition(E.resizers(tee).count == 2)
+        precondition(E.merge(quad, selection: [0, 1]) == [ZoneRect(0, 0, 10_000, 5_000), ZoneRect(0, 5_000, 5_000, 10_000),
+                                                         ZoneRect(5_000, 5_000, 10_000, 10_000)])
+        // Merging across an uneven column takes the whole closure.
+        let uneven = [ZoneRect(0, 0, 5_000, 5_000), ZoneRect(5_000, 0, 10_000, 10_000), ZoneRect(0, 5_000, 5_000, 10_000)]
+        precondition(E.closure([0, 1], zones: uneven)?.members.count == 3)
+        precondition(E.magnet(5_100, lines: [5_000], low: 0, high: 10_000) == 5_000)
+        precondition(E.magnet(3_000, lines: [5_000], low: 0, high: 10_000) == 3_000)
+        precondition(E.templates.allSatisfy { E.isValid($0.zones) })
+        print("PASS zone model: migration, exact edges, hit test, span, split, splitters, merge closure and magnet")
+    }
+
+    @MainActor static func checkDesktops() throws {
+        func display(_ id: UInt32) -> DisplayDescriptor {
+            .init(displayId: id, uuid: "D\(id)", name: "Screen", vendor: 0, model: 0, serial: 0,
+                  frame: .zero, isBuiltin: id == 1, isMain: id == 1)
+        }
+        let a: [String: Any] = ["ManagedSpaceID": 1, "uuid": "", "type": 0]
+        let b: [String: Any] = ["ManagedSpaceID": 8, "uuid": "test", "type": 0]
+        let full: [String: Any] = ["ManagedSpaceID": 77, "type": 4]
+        let displays = [display(1), display(2)]
+        func resolve(_ current: [String: Any]) -> [UInt32: DesktopLayout] {
+            DesktopLayout.resolve(displays: displays, monitors: [
+                ["Display Identifier": "Main", "Spaces": [a, full, b], "Current Space": current],
+                ["Display Identifier": "D2", "Spaces": [a], "Current Space": a]
+            ], separate: true)
+        }
+        let first = resolve(a)[1]!, second = resolve(b)[1]!, other = resolve(a)[2]!
+        precondition(first.number == 1 && second.number == 2 && second.spaces.count == 2)
+        let presentation = resolve(full)[1]!
+        precondition(presentation.current == nil && presentation.isNativeFullscreen && first.key != other.key)
+        precondition(presentation.inheritingDesktop(from: second).key == second.key)
+        precondition(presentation.inheritingDesktop(from: other).current == nil)
+        let panels = PanelManager()
+        precondition(panels.updateNativeFullscreen([1: presentation, 2: presentation], preview: true))
+        precondition(panels.fullscreenSuppressedDisplayIds == [1, 2])
+        precondition(panels.updateNativeFullscreen([1: first], preview: true))
+        precondition(panels.fullscreenSuppressedDisplayIds == [2]) // Missing display waits for inventory.
+        precondition(panels.updateNativeFullscreen(resolve(full), preview: false))
+        precondition(panels.fullscreenSuppressedDisplayIds == [2])
+        var library = WorkspaceLibrary()
+        library.assign(library.layouts[1].id, to: first.key)
+        library.names = [first.key: "Dev"]
+        precondition(library.badge(for: first) == "Dev · Sidecar")
+        precondition(library.layout(for: other).name == "Halves" && library.layout(for: second).name == "Halves")
+        library.assign(library.layouts[1].id, to: other.display)
+        let roundtrip = try JSONDecoder().decode(WorkspaceLibrary.self, from: JSONEncoder().encode(library))
+        precondition(roundtrip.layout(for: other).name == "Sidecar" && roundtrip.names == library.names)
+        library.layouts.removeLast()
+        precondition(library.layout(for: first).name == "Halves")
+        let slot = WorkspaceSlot(pid: 9, bundleId: "sample", windowId: 1, title: "", frame: .zero, displayUUID: "D1", displayFrame: .zero)
+        precondition(WorkspaceLaunch.missing([slot, slot], running: [], displays: ["D1"]) == ["sample"])
+        precondition(WorkspaceLaunch.missing([slot], running: ["sample"], displays: ["D1"]).isEmpty)
+        precondition(WorkspaceLaunch.missing([slot], running: [], displays: ["D2"]).isEmpty)
+        let actual = DesktopLayout.read()
+        print("PASS desktop assignments, launch filtering, display fallback. Displays", actual.count,
+              "desktop counts", actual.values.map { $0.spaces.count }, "active", actual.values.compactMap { $0.number })
+    }
+
+    @MainActor static func checkFullscreen() throws {
+        let displays: [UInt32: CGRect] = [
+            1: CGRect(x: 0, y: 0, width: 1710, height: 1112),
+            2: CGRect(x: -3840, y: 0, width: 3840, height: 2160)
+        ]
+        typealias Candidate = PanelManager.FullscreenCoverCandidate
+        let inset = Candidate(pid: 100, windowId: 7, ownerName: "Firefox", title: "Video", layer: 0,
+                              bounds: WindowBounds(x: 0, y: 38, width: 1710, height: 1074))
+        let normal = Candidate(pid: 100, windowId: 7, ownerName: "Firefox", layer: 0,
+                               bounds: WindowBounds(x: 0, y: 38, width: 1710, height: 1042))
+        let max4k = Candidate(pid: 101, windowId: 8, ownerName: "Editor", layer: 0,
+                              bounds: WindowBounds(x: -3840, y: 25, width: 3840, height: 2135))
+        let player = Candidate(pid: 102, windowId: 9, ownerName: "Safari", layer: 25,
+                               bounds: WindowBounds(x: -3840, y: 0, width: 3840, height: 2160))
+        func observe(_ candidates: [Candidate], _ confirmed: Set<UInt32> = []) -> PanelManager.FullscreenDisplayObservation {
+            PanelManager.fullscreenDisplayObservation(windows: [], candidates: candidates, displayBoundsById: displays,
+                currentProcessId: 1, confirmedInsetDisplays: confirmed, protectBrowsers: true)
+        }
+        precondition(observe([normal, max4k]) == .empty && observe([inset]) == .empty)
+        precondition(PanelManager.insetCandidates([normal, inset, player], displays: displays, currentProcessId: 1).keys.sorted() == [1])
+        precondition(PanelManager.fullscreenGeometryCandidatePids(candidates: [inset], displayBoundsById: displays, currentProcessId: 1) == [100])
+        precondition(observe([inset], [1]).mediaDisplayIds == [1])
+        precondition(observe([normal, player]).coveredDisplayIds == [2])
+        let browser = Candidate(pid: 104, windowId: 12, ownerName: "Safari", title: "YouTube",
+                                layer: 0, bounds: player.bounds)
+        let browsing = PanelManager.fullscreenDisplayObservation(
+            windows: [], candidates: [inset, browser], displayBoundsById: displays,
+            currentProcessId: 1, confirmedInsetDisplays: [1], mediaOnly: true)
+        precondition(browsing.mediaDisplayIds.isEmpty && browsing.videoCandidates.count == 2)
+        precondition(FullscreenProbe.fillsPlayer(inset.frame, in: inset.frame))
+        precondition(!FullscreenProbe.fillsPlayer(inset.frame.insetBy(dx: 0, dy: 50), in: inset.frame))
+        let portrait = inset.frame.insetBy(dx: 550, dy: 0)
+        let movie = inset.frame.insetBy(dx: 0, dy: 180)
+        for clip in [portrait, movie] {
+            precondition(FullscreenProbe.isPresentedVideo(clip, container: inset.frame, in: inset.frame))
+            precondition(!FullscreenProbe.isPresentedVideo(clip, container: nil, in: inset.frame))
+            precondition(!FullscreenProbe.isPresentedVideo(clip.offsetBy(dx: 80, dy: 0), container: inset.frame, in: inset.frame))
+        }
+        let custom = Candidate(pid: 999, windowId: 85, ownerName: "Custom Player", layer: 0, bounds: player.bounds)
+        let unknown = PanelManager.fullscreenDisplayObservation(windows: [], candidates: [custom],
+            displayBoundsById: displays, currentProcessId: 1, mediaOnly: true)
+        precondition(unknown.videoCandidates[2]?.pid == 999 && unknown.mediaDisplayIds.isEmpty)
+        let playing = PanelManager.fullscreenDisplayObservation(
+            windows: [], candidates: [inset, player], displayBoundsById: displays,
+            currentProcessId: 1, confirmedInsetDisplays: [1], mediaOnly: true)
+        precondition(playing.mediaDisplayIds == [2] && playing.videoCandidates.keys.sorted() == [1])
+        final class SyntheticVideo: @unchecked Sendable {
+            private let lock = NSLock()
+            private var playing = true
+            func next() -> Bool {
+                lock.withLock { defer { playing = false }; return playing }
+            }
+        }
+        let cache = FullscreenProbeCache(video: true) { [state = SyntheticVideo()] _ in state.next() }
+        let sameWindow = playing.videoCandidates
+        func settle() {
+            let limit = Date().addingTimeInterval(1)
+            while !cache.pending.isEmpty && Date() < limit {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.005))
+            }
+            precondition(cache.pending.isEmpty)
+        }
+        precondition(cache.update(sameWindow).isEmpty)
+        settle()
+        precondition(cache.update(sameWindow) == [1])
+        cache.invalidate(sources: [inset.pid])
+        _ = cache.update(sameWindow)
+        settle()
+        precondition(cache.update(sameWindow).isEmpty)
+        let vlc = Candidate(pid: 105, windowId: 13, ownerName: "VLC", layer: 0, bounds: player.bounds)
+        let native = PanelManager.fullscreenDisplayObservation(windows: [], candidates: [vlc],
+            displayBoundsById: displays, currentProcessId: 1, mediaOnly: true)
+        precondition(native.mediaDisplayIds == [2] && native.videoCandidates.isEmpty)
+        let video = observe([inset, player], [1])
+        let inventory = WindowListStabilizer()
+        func row(_ id: UInt32) -> WindowInfo {
+            WindowInfo(id: WindowId(id), bundleId: BundleId("demo"), appName: "Editor", title: "",
+                isHidden: false, isMinimized: false, monitorId: MonitorId(1), bounds: normal.bounds)
+        }
+        let suite = "liquidbar-check-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let desktop = WindowListStabilizer(defaults: defaults)
+        desktop.rememberDesktop([row(1),row(2),row(3)], displays: [1], excluding: [], now: 0)
+        desktop.noteSpaceChange(now: 1)
+        desktop.rememberDesktop([row(9)], displays: [1], excluding: [], now: 1.3)
+        _ = desktop.stabilize(observed: [row(9)], now: 1.3)
+        for instance in [desktop, WindowListStabilizer(defaults: defaults)] {
+            let ids = instance.desktopWindowIds(on: [1]) { display, owners in
+                precondition(display == 1 && owners == ["1":"demo","2":"demo","3":"demo"])
+                return [row(1), row(2), row(3)]
+            }
+            precondition(ids == [1,2,3])
+            let restored = instance.stabilize(observed: [row(9)], retainingInventoryOnDisplayIds: [1],
+                                              existingWindowIds: [1,3,9], now: 2)
+            precondition(restored.map { $0.id.raw } == [1,3,9])
+            precondition(instance.stabilize(observed: [row(4)], now: 3).count == 1)
+        }
+        print("PASS fullscreen transition, cold restore, closed window pruning and desktop exit")
+        _ = inventory.stabilize(observed: [row(1), row(2)], now: 0)
+        let during = inventory.stabilize(observed: [row(2)], retainingInventoryOnDisplayIds: [1], now: 1)
+        precondition(during.map { $0.id.raw } == [1,2])
+        precondition(inventory.stabilize(observed: [row(2)], now: 2).count == 1)
+        precondition(PanelManager.fullscreenSuppressedDisplayIds(observation: video, showBarInFullscreen: true) == [1,2])
+        precondition(PanelManager.fullscreenSuppressedDisplayIds(observation: video, showBarInFullscreen: true, revealMedia: true).isEmpty)
+        let mixed = PanelManager.FullscreenDisplayObservation(coveredDisplayIds: [1,2], mediaDisplayIds: [2])
+        precondition(PanelManager.fullscreenSuppressedDisplayIds(observation: mixed, showBarInFullscreen: false) == [1,2])
+        precondition(PanelManager.fullscreenSuppressedDisplayIds(observation: mixed, showBarInFullscreen: true) == [2])
+        var config = Config()
+        config.showBarInFullscreen = true
+        config.revealBarOverFullscreenMedia = true
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let decoded = try decoder.decode(Config.self, from: encoder.encode(config))
+        precondition(decoded.revealBarOverFullscreenMedia && decoded.showBarInFullscreen)
+        config.revealBarOverFullscreenMedia = false
+        config.hideOnlyFullscreenMedia = true
+        let mediaConfig = try decoder.decode(Config.self, from: encoder.encode(config))
+        precondition(mediaConfig.mediaOnlyFullscreen)
+        print("PASS media-only browsing, embedded video, separate Safari player and native player")
+        let surfaces = (0..<100).map { i in
+            Candidate(pid: pid_t(100 + i % 20), windowId: UInt32(30 + i), ownerName: "Editor",
+                      layer: 0, bounds: WindowBounds(x: 30, y: 75, width: 820, height: 600))
+        } + [player]
+        var samples: [Double] = []
+        for _ in 0..<300 {
+            let start = CACurrentMediaTime()
+            let result = observe(surfaces)
+            samples.append(1000 * (CACurrentMediaTime() - start))
+            precondition(result.coveredDisplayIds == [2])
+        }
+        samples.sort()
+        print("Fullscreen classifier 101 surfaces, two displays, median/p95 ms", samples[150], samples[285])
+        print("PASS full screen, menu inset, 4K maximized, per-display media and edge-reveal policies")
+    }
+
+    @MainActor static func main() throws {
+        precondition(NSApp == nil)
+        if CommandLine.arguments.contains("--finder-inventory") {
+            try checkFinderInventory()
+            return
+        }
+        if CommandLine.arguments.contains("--capture-bar") {
+            try captureBar()
+            return
+        }
+        checkDisplayScale()
+        try checkUsageAccuracy()
+        try checkFullscreen()
+        try checkDesktops()
+        try checkWorkspaces()
+        checkSnapshots()
+        checkFocus()
+        checkScheduler()
+        checkDelivery()
+        checkProgressiveFrames()
+        precondition(ProcessUsage.terminalName("??") == nil)
+        precondition(ProcessUsage.terminalName("ttys002") == "ttys002")
+        precondition(ProcessUsage.terminalName("256/1") == nil)
+        precondition(ProcessUsage.terminalName("1/16777216") == nil)
+        var terminal = stat()
+        if stat("/dev/null", &terminal) == 0 {
+            let raw = UInt32(bitPattern: terminal.st_rdev)
+            precondition(ProcessUsage.terminalName("\(raw >> 24)/\(raw & 0xffffff)") == "null")
+        }
+        checkQuietWork()
+        checkResizeLatency()
+        checkOpeningLatency()
+        if CommandLine.arguments.contains("--impact") { measureImpact() }
+        precondition(NSApp == nil)
+        print("PASS: inventory, focus, thumbnail scheduling, delivery and idle cleanup")
+        if let directory = CommandLine.arguments.dropFirst().first {
+            let output = URL(fileURLWithPath: directory)
+            try checkClaude(output)
+            try checkDrawer(output)
+        }
+    }
+
+    // Explicit opt-in only. Read only the installed LiquidBar's narrow panel.
+    // No permission requests, window activation, saved images or window titles.
+    @MainActor static func captureBar() throws {
+        guard CGPreflightScreenCaptureAccess(),
+              let bar = NSRunningApplication.runningApplications(withBundleIdentifier: "com.gradigit.LiquidBar").first,
+              bar.bundleURL?.standardizedFileURL == FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Applications/LiquidBar.app", isDirectory: true).standardizedFileURL,
+              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], 0) as? [[String: Any]],
+              let panel = windows.first(where: { item in
+                  guard item[kCGWindowOwnerPID as String] as? Int32 == bar.processIdentifier,
+                        let bounds = item[kCGWindowBounds as String] as? [String: NSNumber] else { return false }
+                  return (bounds["Width"]?.intValue ?? 0) > 500 && (bounds["Height"]?.intValue ?? 999) < 100
+              }), let id = panel[kCGWindowNumber as String] as? UInt32 else { throw CocoaError(.fileReadNoPermission) }
+        let service = Service()
+        service.pruneToLiveWindowIds([id])
+        let big = CGSize(width: 462, height: 260)
+        let small = CGSize(width: 320, height: 180)
+        var times = [Double]()
+        var hits = 0
+        func fetch(_ size: CGSize, producer: Service.ThumbnailProducer) throws {
+            guard !bar.isTerminated else { throw CocoaError(.fileReadUnknown) }
+            let before = service.cachedThumbnail(windowId: id, targetSizePoints: size)
+            let start = CACurrentMediaTime()
+            var fresh = false
+            service.captureWindowThumbnail(windowId: id, targetSizePoints: size, screenScale: 2, producer: producer) { image in
+                if let image, image !== before {
+                    times.append(1000 * (CACurrentMediaTime() - start))
+                    fresh = true
+                }
+            }
+            while !fresh && CACurrentMediaTime() - start < 3 {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.002))
+            }
+            guard fresh else { throw CocoaError(.fileReadUnknown) }
+        }
+        for _ in 0..<10 {
+            try autoreleasepool {
+                if service.cachedThumbnail(windowId: id, targetSizePoints: big) == nil {
+                    try fetch(big, producer: .prewarm)
+                }
+                RunLoop.current.run(until: Date().addingTimeInterval(0.85))
+                try fetch(small, producer: .interactive)
+                if service.cachedThumbnail(windowId: id, targetSizePoints: big) != nil { hits += 1 }
+            }
+        }
+        print("Real captures", times.count, "first ms", times[0], "median ms", times.sorted()[times.count / 2],
+              "large hits after hover", hits, "of 10")
+    }
+
+    @MainActor static func measureImpact() {
+        let service = Service()
+        let size = CGSize(width: 320, height: 180)
+        let image = NSImage(size: size)
+        service.debugCaptureHandler = { _ in preconditionFailure() }
+        service.pruneToLiveWindowIds([1])
+        service.debugStoreCachedThumbnail(windowId: 1, targetSizePoints: size, image: image)
+        var delivered = 0
+        let start = clock()
+        for _ in 0..<20000 {
+            service.captureWindowThumbnail(windowId: 1, targetSizePoints: size, screenScale: 2) {
+                if $0 === image { delivered += 1 }
+            }
+        }
+        precondition(delivered == 20000)
+        print("Cached delivery CPU us", Double(clock() - start) * 1e6 / Double(CLOCKS_PER_SEC) / Double(delivered))
+        func childMS() -> Double {
+            var usage = rusage()
+            precondition(getrusage(RUSAGE_CHILDREN, &usage) == 0)
+            func ms(_ t: timeval) -> Double { Double(t.tv_sec) * 1000 + Double(t.tv_usec) / 1000 }
+            return ms(usage.ru_utime) + ms(usage.ru_stime)
+        }
+        let wall = ProcessInfo.processInfo.systemUptime
+        let children = childMS()
+        let cpu = clock()
+        for _ in 0..<5 {
+            let result = ProcessUsage.sample()
+            precondition(result[.cpu]?.isEmpty == false && result[.ram]?.isEmpty == false)
+        }
+        print("Rankings mean ms, self CPU / child CPU / wall", Double(clock() - cpu) * 200 / Double(CLOCKS_PER_SEC),
+              (childMS() - children) / 5, (ProcessInfo.processInfo.systemUptime - wall) * 200)
+    }
+
+    @MainActor static func checkClaude(_ output: URL) throws {
+        let base = output.appendingPathComponent(UUID().uuidString)
+        let folder = base.appendingPathComponent("usage-profiles/claude")
+        let project = base.appendingPathComponent("projects/example")
+        for dir in [folder, project] { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
+        var names: [String: String] = [:]
+        for (index, name) in ["Personal", "Team"].enumerated() {
+            let owner = UUID(), session = UUID()
+            names[ClaudeUsageProfile.key(owner.uuidString)] = name
+            try JSONEncoder().encode(names).write(to: folder.appendingPathComponent("names.json"))
+            let file = project.appendingPathComponent(session.uuidString + ".jsonl")
+            var data = Data(String(repeating: "{\"type\":\"metadata\"}\n", count: index + 2).utf8)
+            data.append(try JSONEncoder().encode(["type": "session-owner","sessionId": session.uuidString,
+                                                  "accountUuid": owner.uuidString]))
+            data.append(10)
+            try data.write(to: file)
+            let input = Data("""
+            {"session_id":"\(session.uuidString)","transcript_path":"\(file.path)","rate_limits":{"seven_day":{"used_percentage":\(20 + index)}}}
+            """.utf8)
+            precondition(ClaudeUsageProfile.owner(of: input, settings: base) == owner)
+            let result = try CLI.ingestLiveClaudeUsage(input, base: base, settings: base, label: nil)
+            precondition(result.snapshot?.profileLabel == name)
+            try JSONEncoder().encode(["type": "session-owner", "sessionId": UUID().uuidString,
+                                      "accountUuid": owner.uuidString]).write(to: file)
+            precondition(ClaudeUsageProfile.owner(of: input, settings: base) == nil)
+        }
+        let text = UsageProfiles.claudeDetails(in: folder)
+        precondition(text == "Personal  7d 80%\nTeam  7d 79%")
+        // Exercise the actual puck with the script's isolated configuration.
+        if Config.configDirectory.standardizedFileURL.path == output.appendingPathComponent("profile").standardizedFileURL.path {
+            let isolated = Config.configDirectory.appendingPathComponent("usage-profiles")
+            try FileManager.default.copyItem(at: base.appendingPathComponent("usage-profiles"), to: isolated)
+            let config = Config(systemIndicatorClaudeEnabled: true)
+            let provider = AIUsageIndicatorProvider()
+            provider.apply(config: config)
+            let visual = provider.payload(config: config, screenId: nil).visuals[SystemIndicatorMetric.claude.id]
+            precondition(visual?.accounts.map(\.name) == ["Personal", "Team"] && visual?.valueText == "79%")
+            print("PASS: named account rows present before hover")
+        }
+        print("PASS: two Claude owners sharing one config, metadata preamble, independent labels and usage")
+    }
+
+    static func checkUsageAccuracy() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let fiveHour = AIUsageWindow(usedPercent: 80, durationMinutes: 300, resetsAt: now.addingTimeInterval(-60))
+        let weekly = AIUsageWindow(usedPercent: 60, durationMinutes: 10_080, resetsAt: now.addingTimeInterval(-3600))
+        let live = AIUsageWindow(usedPercent: 30, durationMinutes: 300, resetsAt: now.addingTimeInterval(600))
+        precondition(fiveHour.rolledOver(at: now).usedPercent == 0 && fiveHour.rolledOver(at: now).resetsAt == nil)
+        let nextWeek = weekly.rolledOver(at: now)
+        precondition(nextWeek.usedPercent == 0 && nextWeek.resetsAt == weekly.resetsAt!.addingTimeInterval(7 * 86_400))
+        precondition(live.rolledOver(at: now) == live)
+        let stale = AIUsageSnapshot(service: .claude, fiveHour: fiveHour, weekly: weekly, fetchedAt: now.addingTimeInterval(-7200))
+        precondition(stale.isUsable(at: now), "an elapsed window is full quota, not missing")
+        precondition(stale.current(at: now).displayWindow?.remainingPercent == 100)
+        precondition(!stale.isUsable(at: now.addingTimeInterval(15 * 86_400)))
+        precondition(AIUsageSnapshot(service: .codex, fiveHour: live, weekly: nil, fetchedAt: now).nextReset(after: now)
+            == live.resetsAt)
+
+        func line(_ time: String, _ used: Double, type: String = "token_count") -> String {
+            #"{"timestamp":"\#(time)","type":"event_msg","payload":{"type":"\#(type)","rate_limits":{"primary":{"used_percent":\#(used),"window_minutes":10080,"resets_at":1800500000},"secondary":{"used_percent":12.5,"window_minutes":300,"resets_at":1800010000}}}}"#
+        }
+        let tail = [
+            "partial\"rate_limits\": {", line("2026-12-15T09:00:00.000Z", 40),
+            line("2026-12-15T09:05:00.000Z", 41),
+            #"{"timestamp":"2026-12-15T09:06:00.000Z","type":"response_item","payload":{"type":"message","text":"rate_limits"}}"#,
+            #"{"timestamp":"2026-12-15T09:07:00.000Z","type":"event_msg","payload":{"type":"token_count","rate_li"#,
+        ].joined(separator: "\n")
+        guard let parsed = CodexRolloutWatcher.latestSnapshot(inTail: Data(tail.utf8)) else {
+            preconditionFailure("rollout rate limits not found")
+        }
+        precondition(parsed.weekly?.usedPercent == 41 && parsed.fiveHour?.usedPercent == 12.5)
+        precondition(abs(parsed.fetchedAt.timeIntervalSince1970 - 1_797_325_500) < 0.01, "\(parsed.fetchedAt)")
+        precondition(CodexRolloutWatcher.latestSnapshot(inTail: Data("no limits here".utf8)) == nil)
+
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("rollouts-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        for (day, name) in [("2026/12/14", "rollout-a.jsonl"), ("2026/12/15", "rollout-b.jsonl"), ("2026/12/15", "rollout-c.jsonl")] {
+            let folder = root.appendingPathComponent(day)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data((line("2026-12-15T09:00:00.000Z", 1) + "\n").utf8).write(to: folder.appendingPathComponent(name))
+        }
+        let older = root.appendingPathComponent("2026/12/15/rollout-b.jsonl").path
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -60)], ofItemAtPath: older)
+        precondition(CodexRolloutWatcher.newestRollout(in: root)?.lastPathComponent == "rollout-c.jsonl")
+        print("PASS usage accuracy: reset rollover, stale cutoff, Codex rollout tail parsing and newest session")
+    }
+
+    static func checkDisplayScale() {
+        let config = Config()
+        func scale(_ points: CGFloat, _ mm: CGFloat, builtIn: Bool = false, _ c: Config = Config()) -> CGFloat {
+            PanelManager.barScale(name: "Display", pointsWide: points, millimetersWide: mm, builtIn: builtIn, config: c)
+        }
+        precondition(scale(3840, 701) == 1.5, "32 inch 4K native \(scale(3840, 701))")
+        precondition(scale(2560, 699) == 1, "27 inch QHD")
+        precondition(scale(1920, 527) == 1, "24 inch 1080p")
+        precondition(scale(1710, 290, builtIn: true) == 1, "laptop stays at its native size")
+        precondition(scale(3840, 0) == 1 && scale(3840, 50) == 1, "missing or bogus EDID size")
+        precondition(scale(5120, 300) == 2, "clamped")
+        var off = Config(); off.autoScaleBarForDisplay = false
+        precondition(scale(3840, 701, off) == 1)
+        var named = Config(); named.displayBarScales = ["Display": 1.25]
+        precondition(scale(1710, 290, builtIn: true, named) == 1.25, "explicit override wins")
+        let big = config.scaledForDisplay(1.5)
+        precondition(big.effectiveTaskbarHeight == Int((CGFloat(config.effectiveTaskbarHeight) * 1.5).rounded()))
+        precondition(big.fontSize == Int((CGFloat(config.fontSize) * 1.5).rounded()) && big.iconSize > config.iconSize)
+        precondition(config.scaledForDisplay(1).taskbarHeight == config.taskbarHeight)
+        precondition(big.requiresPanelRebuild(comparedTo: config) && off.requiresPanelRebuild(comparedTo: config))
+        print("PASS display bar scale: 4K 1.5x, QHD and laptop 1x, overrides and bogus sizes")
+    }
+
+    @MainActor static func checkZoneOverlay() {
+        let region = CGRect(x: -1710, y: 38, width: 1710, height: 1042)
+        let layout = WorkspaceLibrary().layouts[1]
+        let frames = layout.frames(in: region, padded: true)
+        let view = ZoneOverlayView(layout: layout, region: region, reduceTransparency: false, reduceMotion: true)
+        let lens = view.subviews.compactMap { $0 as? NSGlassEffectView }.first!
+        precondition(lens.isHidden)
+        for (i, frame) in frames.enumerated() {
+            view.select(i)
+            precondition(!lens.isHidden && lens.frame == CGRect(x: frame.minX - region.minX,
+                y: region.maxY - frame.maxY, width: frame.width, height: frame.height))
+        }
+        let start = CACurrentMediaTime()
+        for index in 0..<300 { view.select(index % 3) }
+        let elapsed = (CACurrentMediaTime() - start) * 1000 / 300
+        precondition(view.subviews.first === lens)
+        view.select(nil)
+        precondition(lens.isHidden)
+        let solid = ZoneOverlayView(layout: layout, region: region, reduceTransparency: true,
+                                    reduceMotion: true, increaseContrast: true)
+        solid.select(1)
+        func countGlass(_ node: NSView) -> Int {
+            (node is NSGlassEffectView ? 1 : 0) + node.subviews.reduce(0) { $0 + countGlass($1) }
+        }
+        precondition(countGlass(solid) == 0 && countGlass(view) == 4)
+        let cells = (0..<100).map { CGRect(x: $0 % 10, y: $0 / 10, width: 1, height: 1) }
+        let dense = ZoneOverlayView(layout: ZoneLayout(name: "Grid", cells: cells), region: region,
+                                    reduceTransparency: false)
+        precondition(countGlass(dense) == 1)
+        print("PASS zone glass reuse, exact placement, dense grid, reduced transparency. Offscreen selection ms", elapsed)
+    }
+
+    @MainActor static func checkDrawer(_ output: URL) throws {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
+        checkZoneOverlay()
+        let renderer = NativeBarRenderer()
+        renderer.registerPanel(displayId: 1, barWidth: 300, barHeight: 32, scale: 2)
+        defer { renderer.shutdown() }
+        let indicator = TaskbarItem.customText(id: "workspace.1", text: "1/2 · Halves", screenId: 1)
+        for icons in [false, true] {
+            var cfg = Config()
+            cfg.iconsOnly = icons
+            renderer.updateItems([indicator], config: cfg, iconCache: IconCache(), displayId: 1)
+            guard let badge = renderer.snapshot(displayId: 1)?.items.first else { throw CocoaError(.fileReadUnknown) }
+            precondition(badge.title == "1/2 · Halves" && badge.titleRect.width > 48)
+        }
+        let preview = ZoneDragController.miniature(ZoneLayout(name: "Sidecar", zones: ZoneLayout.sidebar))
+        guard let image = preview.tiffRepresentation, let bitmap = NSBitmapImageRep(data: image) else { throw CocoaError(.fileReadUnknown) }
+        try bitmap.representation(using: .png, properties: [:])?.write(to: output.appendingPathComponent("sidecar.png"))
+        print("PASS desktop badge text, icon-only mode and offscreen layout miniature")
+        let rows = ProcessUsage.parse("""
+            10 1 4.2 300 ?? /bin/codex
+            11 10 106.6 41200 ?? /Applications/Chrome Helper
+            12 1 46.5 3200000 ?? /Applications/Firefox
+            13 1 19.4 450000 ?? /usr/bin/WindowServer
+            14 1 14.7 651233 ?? /Applications/Ghostty
+            15 1 8.8 6019 ?? /usr/bin/Long name for a process that would otherwise overflow
+            """)
+        let session = AgentProcessSession(id: UUID(), service: "Codex", title: "Review dashboard and browser workers")
+        let leaders = ProcessUsage.leaders(rows: rows, metric: .cpu, sessions: [10: session]) { _ in nil }
+        precondition(leaders.count == 5 && leaders.first?.amount == ProcessUsage.cpuText(110.8))
+        precondition(ProcessUsage.cpuText(170.3, cores: 10) == "17.0%" && ProcessUsage.cpuText(100, cores: 10) == "10.0%")
+        let ram = ProcessUsage.leaders(rows: rows, metric: .ram) { _ in "Project" }
+        precondition(ram.first?.name == "Firefox")
+        let cache = PuckLeaders { [.cpu: leaders, .ram: ram] }
+        let first = cache.refresh()
+        precondition(first != nil && cache.refresh() == first)
+        let deadline = Date().addingTimeInterval(1)
+        while cache.cached(.cpu).isEmpty && Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.005))
+        }
+        precondition(cache.cached(.cpu) == leaders && cache.cached(.ram) == ram && cache.refresh() == nil)
+        print("PASS: shared CPU and RAM sample, simultaneous requests and repeat hover")
+        var visuals: [String: SystemIndicatorVisual] = [:]
+        for (metric, value, text) in [(SystemIndicatorMetric.cpu, 38, "38%"), (.gpu, 24, "24%"),
+                                     (.ram, 72, "72%"), (.thermal, 54, "54°C"), (.claude, 67, "67%")] {
+            visuals[metric.id] = SystemIndicatorVisual(metric: metric, mode: .graph, label: metric.label,
+                valueText: text, valuePercent: Float(value), history: [15,21,17,24,42,32,29,53,44,38,31,15,20,35,84,68,74,39,32,26,33,48,Float(value)],
+                severity: 0.2, toolTipOverride: metric == .claude ? "Work\nWeekly   67% remaining\n5 hours   88% remaining" : nil)
+        }
+        let panel = NSWindow(contentRect: .zero, styleMask: [.borderless], backing: .buffered, defer: false)
+        let view = MetricDrawer()
+        panel.contentView = view
+        func render(_ name: String, _ data: MetricDrawerContent, dark: Bool = true) throws {
+            panel.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            panel.setContentSize(data.size)
+            view.update(data)
+            for side in [Position.top, .bottom, .left, .right] {
+                let screen = NSRect(x: -1440, y: 0, width: 1440, height: 900)
+                let frame = TaskbarToolTipPanel.frame(size: data.size, anchorRect: NSRect(x: -50, y: 4, width: 44, height: 32),
+                                                     screenFrame: screen, position: side)
+                precondition(screen.contains(frame))
+            }
+            guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { throw CocoaError(.fileWriteUnknown) }
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            try bitmap.representation(using: .png, properties: [:])?.write(to: output.appendingPathComponent(name + ".png"))
+        }
+        var cpu = visuals["system.cpu"]!
+        let zero = [UInt32](repeating: 0, count: Int(CPU_STATE_MAX))
+        var ticks = zero
+        ticks[Int(CPU_STATE_USER)] = 24
+        ticks[Int(CPU_STATE_NICE)] = 3
+        ticks[Int(CPU_STATE_SYSTEM)] = 11
+        ticks[Int(CPU_STATE_IDLE)] = 62
+        cpu.cpuShare = CPUShare(previous: zero, current: ticks)
+        precondition(cpu.cpuShare?.user == 27 && cpu.cpuShare?.system == 11 && cpu.cpuShare?.idle == 62)
+        precondition(CPUShare(previous: zero, current: zero) == nil)
+        var wrapped = zero
+        wrapped[Int(CPU_STATE_USER)] = UInt32.max
+        precondition(CPUShare(previous: wrapped, current: zero)?.active == 100)
+        precondition(MetricDrawerContent(cpu, visuals: visuals).breakdown.count == 3)
+        let bar = NativeBarView(frame: NSRect(x: 0, y: 0, width: 300, height: 32))
+        bar.configure(scale: 2)
+        renderer.updateItems([.customText(id: cpu.metric.id, text: "38%", screenId: 1),
+                              .customText(id: "ordinary", text: "Notes", screenId: 1)],
+                             config: Config(), iconCache: IconCache(), displayId: 1, systemIndicatorVisuals: visuals)
+        guard let snapshot = renderer.snapshot(displayId: 1) else { throw CocoaError(.fileReadUnknown) }
+        bar.applySnapshot(snapshot, fontSize: 13, barHeight: 32, systemIndicatorVisuals: visuals)
+        let initialLayers = bar.debugRetainedLayerOrder()
+        let fixture: [TaskbarItem] = [1, 2].map {
+            .window(id: WindowId($0), bundleId: "com.example.fixture", title: "Test", appName: "Example",
+                    isHidden: false, isMinimized: false, screenId: 1)
+        }
+        func layout(_ items: [TaskbarItem], focus: UInt32? = nil, dot: Bool = false,
+                    tabbed: Bool = false) -> NativeBarSnapshot {
+            var config = Config()
+            config.iconsOnly = false
+            config.tabbedTaskbarEnabled = tabbed
+            config.focusIndicatorStyle = dot ? .dot : .tile
+            renderer.updateItems(items, config: config, iconCache: IconCache(), displayId: 1,
+                                 focus: FocusInfo(windowId: focus, bundleId: nil, tabGroupId: nil))
+            var result = renderer.snapshot(displayId: 1)!
+            result.items[0].icon = NSImage(systemSymbolName: "folder.fill", accessibilityDescription: nil)
+            return result
+        }
+        let pair = layout(fixture, focus: 1)
+        do {
+            // Bottom-edge press: delivered straight to the bar, never to window activation.
+            let edgeBar = NativeBarView(frame: NSRect(x: 0, y: 0, width: 300, height: 32))
+            edgeBar.configure(scale: 2)
+            edgeBar.applySnapshot(pair, fontSize: 13, barHeight: 32)
+            let host = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 32),
+                                styleMask: .borderless, backing: .buffered, defer: true)
+            host.contentView = NSView(frame: NSRect(x: 0, y: 0, width: 300, height: 32))
+            host.contentView!.addSubview(edgeBar)
+            var clicked: [Int] = []
+            edgeBar.onItemClicked = { index, _ in clicked.append(index) }
+            var active = false
+            let root = host.contentView!.superview ?? host.contentView!
+            func press(_ type: NSEvent.EventType, x: CGFloat, y: CGFloat) -> Bool {
+                let event = NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: y), modifierFlags: [],
+                                               timestamp: 0, windowNumber: host.windowNumber, context: nil,
+                                               eventNumber: 0, clickCount: 1, pressure: 1)!
+                return LiquidBarPanel.routePrimaryPress(event, root: root, bar: edgeBar, active: &active)
+            }
+            let target = edgeBar.debugItemRects().first!.midX
+            precondition(press(.leftMouseDown, x: target, y: 0.02) && active)
+            precondition(press(.leftMouseUp, x: target, y: 0.02) && !active)
+            precondition(clicked == [0], "edge click \(clicked)")
+            precondition(!press(.leftMouseUp, x: target, y: 0.02) && !press(.leftMouseDragged, x: target, y: 1))
+            precondition(!press(.leftMouseDown, x: target, y: 40), "outside the bar stays with AppKit")
+            print("PASS bottom-edge press reaches bar view")
+        }
+        let single = layout([fixture[1]], focus: 2)
+        let unfocused = layout([fixture[1]])
+        let dot = layout([fixture[1]], focus: 2, dot: true)
+        bar.applySnapshot(pair, fontSize: 13, barHeight: 32)
+        precondition(bar.prepareClose(in: [3]) == nil)
+        let unchanged = bar.prepareClose(in: [1])!
+        unchanged(.balancedSpring)
+        precondition(bar.debugRetainedLayerOrder() == initialLayers)
+        // Same two-window to one-window reflow in each arm.
+        func replay(_ animate: Bool) -> Double {
+            let started = clock()
+            for _ in 0..<30 {
+                bar.applySnapshot(pair, fontSize: 13, barHeight: 32)
+                let close = animate ? bar.prepareClose(in: [1]) : nil
+                bar.applySnapshot(single, fontSize: 13, barHeight: 32)
+                close?(.balancedSpring)
+            }
+            return Double(clock() - started) * 1000 / Double(CLOCKS_PER_SEC) / 30
+        }
+        let before = replay(false)
+        let animated = (replay(true) + replay(true)) / 2
+        // Let the last rapid close finish before timing the unanimated arm.
+        CATransaction.flush()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+        let baseline = (before + replay(false)) / 2
+        print("Offscreen snapshot CPU ms baseline", baseline, "with close feedback", animated)
+        // Offscreen layers discard animations at commit. Inspect the pending
+        // transaction, then commit and verify that its layers are released.
+        CATransaction.begin()
+        bar.applySnapshot(pair, fontSize: 13, barHeight: 32)
+        let close = bar.prepareClose(in: [1])!
+        bar.applySnapshot(single, fontSize: 13, barHeight: 32)
+        close(.balancedSpring)
+        precondition(bar.debugRetainedLayerOrder() == initialLayers + ["close-glint"])
+        let root = bar.layer!
+        let glint = root.sublayers!.first { $0.name == "close-glint" }!
+        precondition(glint.sublayers?.first?.animation(forKey: "gather") != nil,
+                     "glint keys \(glint.animationKeys() ?? []) child \(glint.sublayers?.count ?? 0) icon \(pair.items[0].icon != nil) child keys \(glint.sublayers?.first?.animationKeys() ?? [])")
+        precondition(glint.animation(forKey: "pinch")?.duration == 0.24)
+        let survivor = root.sublayers!.flatMap { $0.sublayers ?? [] }.first { $0.name == "item-window-2" }
+        precondition(survivor?.animation(forKey: "close-slide") != nil)
+        let label = bar.subviews.flatMap { $0.subviews }.first { !$0.isHidden && $0 is NSTextField }
+        precondition(label?.layer?.animation(forKey: "close-slide") != nil)
+        func checkFocusMotion(_ snapshot: NativeBarSnapshot) {
+            let index = snapshot.decorations.firstIndex { $0.kind == .focus }!
+            let plate = root.sublayers![0].sublayers![index]
+            guard let itemMove = survivor?.animation(forKey: "close-slide") as? CABasicAnimation,
+                  let plateMove = plate.animation(forKey: "close-slide") as? CABasicAnimation,
+                  let itemStart = itemMove.fromValue as? CGPoint, let itemEnd = itemMove.toValue as? CGPoint,
+                  let plateStart = plateMove.fromValue as? CGPoint, let plateEnd = plateMove.toValue as? CGPoint else {
+                preconditionFailure("The focus highlight jumped ahead of the surviving item")
+            }
+            precondition(itemMove.beginTime == plateMove.beginTime && itemMove.duration == plateMove.duration)
+            // The icon tracks the leading edge. The tile and dot track the
+            // center, so a widened surviving item has a shorter center path.
+            let widthChange = snapshot.items[0].rect.width - pair.items[1].rect.width
+            precondition(abs((itemStart.x - itemEnd.x) - (plateStart.x - plateEnd.x) - widthChange / 2) < 1)
+            precondition(abs(plateStart.x - pair.items[1].rect.midX) < 1)
+            precondition(abs(plateEnd.x - snapshot.items[0].rect.midX) < 1)
+            precondition(plate.animation(forKey: "close-focus") != nil)
+        }
+        checkFocusMotion(single)
+        let startTime = survivor!.animation(forKey: "close-slide")!.beginTime
+        bar.applySnapshot(unfocused, fontSize: 13, barHeight: 32)
+        bar.applySnapshot(dot, fontSize: 13, barHeight: 32)
+        checkFocusMotion(dot)
+        precondition(survivor!.animation(forKey: "close-slide")!.beginTime == startTime)
+        CATransaction.commit()
+        CATransaction.flush()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+        precondition(bar.debugRetainedLayerOrder() == initialLayers)
+        precondition(survivor?.animation(forKey: "close-slide") == nil)
+        CATransaction.begin()
+        let alreadyFocused = layout(fixture, focus: 2)
+        bar.applySnapshot(alreadyFocused, fontSize: 13, barHeight: 32)
+        let backgroundClose = bar.prepareClose(in: [1])!
+        bar.applySnapshot(single, fontSize: 13, barHeight: 32)
+        backgroundClose(.balancedSpring)
+        let focusIndex = single.decorations.firstIndex { $0.kind == .focus }!
+        let retainedFocus = root.sublayers![0].sublayers![focusIndex]
+        precondition(retainedFocus.animation(forKey: "close-slide") != nil)
+        precondition(retainedFocus.animation(forKey: "close-focus") == nil)
+        CATransaction.commit()
+        CATransaction.flush()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+
+        CATransaction.begin()
+        let tabs = layout(fixture, focus: 1, tabbed: true)
+        let expanded = layout([fixture[1]], focus: 2, tabbed: true)
+        bar.applySnapshot(tabs, fontSize: 13, barHeight: 32)
+        let expand = bar.prepareClose(in: [1])!
+        bar.applySnapshot(expanded, fontSize: 13, barHeight: 32)
+        expand(.balancedSpring)
+        let tileIndex = expanded.decorations.firstIndex { $0.kind == .focus }!
+        let tile = root.sublayers![0].sublayers![tileIndex]
+        let scale = tile.animation(forKey: "close-width") as? CABasicAnimation
+        guard let ratio = (scale?.fromValue as? NSNumber)?.doubleValue else {
+            preconditionFailure("Missing focus tile expansion \(tabs.items[1].rect.width) to \(tile.bounds.width)")
+        }
+        precondition(ratio < 1 && abs(ratio * tile.bounds.width - tabs.items[1].rect.width) < 1)
+        precondition(scale?.beginTime == survivor?.animation(forKey: "close-slide")?.beginTime)
+        CATransaction.commit()
+        CATransaction.flush()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+        precondition(tile.animationKeys()?.isEmpty != false)
+
+        func replayOpen(_ animate: Bool) -> Double {
+            let started = clock()
+            for _ in 0..<30 {
+                bar.applySnapshot(single, fontSize: 13, barHeight: 32)
+                let open = animate ? bar.prepareOpen(in: [1]) : nil
+                bar.applySnapshot(pair, fontSize: 13, barHeight: 32)
+                open?(.balancedSpring)
+            }
+            return Double(clock() - started) * 1000 / Double(CLOCKS_PER_SEC) / 30
+        }
+        let openBefore = replayOpen(false)
+        let openAnimated = (replayOpen(true) + replayOpen(true)) / 2
+        CATransaction.flush()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.32))
+        print("Offscreen opening CPU ms baseline", (openBefore + replayOpen(false)) / 2, "with motion", openAnimated)
+
+        // Open a folder ahead of another window, then deliver focus late.
+        CATransaction.begin()
+        bar.applySnapshot(single, fontSize: 13, barHeight: 32)
+        let open = bar.prepareOpen(in: [1])
+        bar.applySnapshot(alreadyFocused, fontSize: 13, barHeight: 32)
+        open(.balancedSpring)
+        let incoming = root.sublayers!.flatMap { $0.sublayers ?? [] }.first { $0.name == "item-window-1" }!
+        let lift = incoming.animation(forKey: "open-lift") as! CABasicAnimation
+        precondition(lift.duration == 0.20 && incoming.animation(forKey: "open-fade") != nil)
+        precondition((lift.fromValue as! CGPoint).y == (lift.toValue as! CGPoint).y - 5)
+        precondition(survivor?.animation(forKey: "close-slide")?.beginTime == lift.beginTime)
+        precondition(survivor?.animation(forKey: "open-fade") == nil)
+        bar.applySnapshot(pair, fontSize: 13, barHeight: 32)
+        let newFocus = root.sublayers![0].sublayers![pair.decorations.firstIndex { $0.kind == .focus }!]
+        let newTitle = bar.subviews.flatMap { $0.subviews }.first { !$0.isHidden && $0 is NSTextField }!.layer!
+        for part in [newFocus, newTitle, incoming] {
+            precondition(part.animation(forKey: "open-lift")?.beginTime == lift.beginTime)
+            let fade = part.animation(forKey: "open-fade") as! CABasicAnimation
+            precondition(fade.duration == lift.duration && (fade.fromValue as! NSNumber).floatValue > 0)
+        }
+        CATransaction.commit()
+        CATransaction.flush()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.32))
+        precondition(incoming.animationKeys()?.isEmpty != false)
+        bar.prepareOpen(in: [1])(.balancedSpring)
+        precondition(incoming.animation(forKey: "open-lift") == nil)
+        print("PASS opening item, neighbor motion, late focus, duplicate suppression and cleanup")
+        bar.applySnapshot(snapshot, fontSize: 13, barHeight: 32, systemIndicatorVisuals: visuals)
+        do {
+            // Quitting an app removes several windows in one refresh. Each animates.
+            let three: [TaskbarItem] = [1, 2, 3].map {
+                .window(id: WindowId($0), bundleId: "com.example.fixture", title: "Test", appName: "Example",
+                        isHidden: false, isMinimized: false, screenId: 1)
+            }
+            let quitBar = NativeBarView(frame: NSRect(x: 0, y: 0, width: 300, height: 32))
+            quitBar.configure(scale: 2)
+            let quitLayers = quitBar.debugRetainedLayerOrder()
+            CATransaction.begin()
+            quitBar.applySnapshot(layout(three, focus: 1), fontSize: 13, barHeight: 32)
+            let quit = quitBar.prepareClose(in: [1, 2])!
+            quitBar.applySnapshot(layout([three[2]], focus: 3), fontSize: 13, barHeight: 32)
+            quit(.balancedSpring)
+            precondition(quitBar.debugRetainedLayerOrder() == quitLayers + ["close-glint", "close-glint"],
+                         "quit glints \(quitBar.debugRetainedLayerOrder())")
+            CATransaction.commit()
+            CATransaction.flush()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.35))
+            precondition(quitBar.debugRetainedLayerOrder() == quitLayers)
+            precondition(!EventLoop.isLiveWindowOwner(getpid(), destroying: [getpid(): 0]))
+            precondition(!EventLoop.isLiveWindowOwner(0, destroying: [:]))
+            print("PASS multi-window quit animates every closing item")
+        }
+        print("PASS close feedback, late focus, preserved selection, tab expansion and cleanup")
+        bar.setTestHoverIndex(0)
+        precondition(bar.debugPendingToolTipIndex == 0)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.04))
+        precondition(bar.debugPendingToolTipIndex == nil)
+        bar.setTestHoverIndex(1)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.04))
+        precondition(bar.debugPendingToolTipIndex == 1)
+        bar.setTestHoverIndex(nil)
+        precondition(bar.debugPendingToolTipIndex == nil)
+        print("PASS: immediate puck dispatch, ordinary tooltip delay, cancellation")
+        try render("instant", MetricDrawerContent(cpu, visuals: visuals))
+        if let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+            let start = clock()
+            for _ in 0..<40 { view.cacheDisplay(in: view.bounds, to: bitmap) }
+            print("Mean CPU ms per warm offscreen summary draw", Double(clock() - start) * 1000 / Double(CLOCKS_PER_SEC) / 40)
+        }
+        try render("cpu", MetricDrawerContent(cpu, visuals: visuals, leaders: leaders))
+        try render("ram", MetricDrawerContent(visuals["system.ram"]!, visuals: visuals, leaders: ram), dark: false)
+        try render("agent", MetricDrawerContent(visuals["system.claude"]!, visuals: visuals, profiles: "Personal   5h 42% · 7d 60%"))
+        var claude = visuals["system.claude"]!
+        claude.toolTipOverride = "Personal\nWeekly: 67% left · resets 12/16/26, 3:00 AM"
+        let weekly = AIUsageWindow(usedPercent: 33, durationMinutes: 10080, resetsAt: Date().addingTimeInterval(240000))
+        var primary = AIUsageSnapshot(service: .claude, fiveHour: nil, weekly: weekly, fetchedAt: Date())
+        var secondary = primary
+        secondary.fetchedAt = Date().addingTimeInterval(-90000)
+        secondary.weekly?.usedPercent = 58
+        claude.accounts = [.init(name: "Personal", reading: primary, named: true),
+                           .init(name: "Team", reading: secondary, named: true)]
+        let accounts = MetricDrawerContent(claude, visuals: visuals)
+        precondition(accounts.lines.isEmpty && accounts.accounts.map(\.name) == ["Personal", "Team"])
+        try render("accounts", accounts)
+        primary.fiveHour = .init(usedPercent: 18, durationMinutes: 300, resetsAt: Date().addingTimeInterval(3600))
+        claude.accounts[0] = .init(name: "Personal", reading: primary, named: true)
+        try render("account-windows", MetricDrawerContent(claude, visuals: visuals), dark: false)
+        cpu.valueText = "--"
+        cpu.valuePercent = nil
+        try render("missing", MetricDrawerContent(cpu, visuals: [:]))
+        view.update(nil)
+        precondition(view.content == nil && !panel.isVisible && !app.isActive)
+        print("PASS: hidden metric drawer, process ranking, missing data, placement and dismissal")
+    }
+
+    @MainActor static func checkProgressiveFrames() {
+        let bar = NSRect(x: 0, y: 0, width: 1200, height: 32)
+        precondition(EventLoop.approachingBar(bar, from: .init(x: 50, y: 140), to: .init(x: 45, y: 50)))
+        precondition(!EventLoop.approachingBar(bar, from: .init(x: 50, y: 45), to: .init(x: 45, y: 50)))
+        let service = Service()
+        let big = CGSize(width: 462, height: 260)
+        let small = CGSize(width: 320, height: 180)
+        service.pruneToLiveWindowIds([7])
+        let image = NSImage(size: small)
+        service.debugStoreCachedThumbnail(windowId: 7, targetSizePoints: small, image: image)
+        precondition(service.firstFrame(windowId: 7, targetSizePoints: big) === image)
+        precondition(service.cachedThumbnail(windowId: 7, targetSizePoints: big) == nil)
+        precondition(!service.prepareIfMissing(windowId: 7, size: big, scale: 2))
+        var calls = 0
+        service.debugCaptureHandler = { _ in calls += 1 }
+        service.prefetchWindowThumbnail(windowId: 7, targetSizePoints: big, screenScale: 2)
+        precondition(calls == 1)
+        service.debugStoreCachedThumbnail(windowId: 7, targetSizePoints: big, image: NSImage(size: big))
+        func size(_ target: CGSize) -> CGSize {
+            service.refreshRequest(.init(key: Service.requestKey(windowId: 7, targetSizePoints: target),
+                windowId: 7, targetSizePoints: target, screenScale: 2, producer: .interactive, generation: 0)).targetSizePoints
+        }
+        precondition(size(small) == big)
+        precondition(size(.init(width: 260, height: 250)) == .init(width: 260, height: 250))
+        service.pruneToLiveWindowIds([])
+        precondition(service.firstFrame(windowId: 7, targetSizePoints: small) == nil)
+        let rows = ProcessUsage.parse("10 1 1.0 200 ?? codex         \n11 10 2.0 500 ?? worker      ", compact: true)
+        precondition(rows[10]?.agent == "Codex" && rows[11]?.name == "worker")
+        let fixture = ProcessUsage.parse("""
+        10 1 2.5 500 ?? /opt/claude/versions/2.0
+        11 10 7.5 100 ?? /bin/worker
+        12 1 10.0 100 ?? /Applications/터미널 도구
+        13 13 1.0 30 ?? /bin/cycle
+        14 1 4.0 40 ?? /bin/test
+        15 1 5.0 50 ?? /bin/WindowServer
+        16 1 6.0 60 ?? /bin/other
+        """)
+        let leaders = ProcessUsage.leaders(rows: fixture, metric: .cpu) { _ in nil }
+        precondition(leaders.map(\.score) == [10, 10, 6, 5, 4])
+        precondition(leaders[0].name == "Claude #10" && leaders[1].name == "터미널 도구" && leaders[3].name == "WindowServer")
+        print("PASS progressive display, independent prewarm, compatible refresh, pruning and compact process names")
+    }
+
+    // Opt-in, read-only. Never launch Finder, open folders or log window titles.
+    @MainActor static func checkFinderInventory() throws {
+        guard AXIsProcessTrusted(), getenv("LIQUIDBAR_DISABLE_AX_QUERIES") == nil,
+              let finder = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first
+        else { throw CocoaError(.fileReadNoPermission) }
+        let observer = AXObserverService()
+        observer.start { _ in }
+        let limit = Date().addingTimeInterval(2)
+        while observer.debugFinderNotifications.isEmpty && Date() < limit {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+        }
+        let events = observer.debugFinderNotifications
+        observer.stop()
+        guard !events.isEmpty else { throw CocoaError(.fileReadUnknown) }
+        print("Finder registered creation", events.contains(kAXWindowCreatedNotification),
+              "focus", events.contains(kAXFocusedWindowChangedNotification),
+              "main", events.contains(kAXMainWindowChangedNotification))
+        let manager = WindowManager()
+        let config = Config()
+        let initial = manager.enumerate(config: config)
+        let expected = Set(initial.map { $0.id.raw })
+        var results = [[Double](), [Double]()]
+        for b in [0, 1, 1, 0, 0, 1, 1, 0] {
+            let start = CACurrentMediaTime()
+            if b == 0 { manager.invalidateEnumerationCaches() }
+            else { manager.invalidateCreationSources([finder.processIdentifier]) }
+            let windows = manager.enumerate(config: config)
+            let ms = (CACurrentMediaTime() - start) * 1000
+            results[b].append(ms)
+            print("Inventory", b, "ms", ms, "same IDs", Set(windows.map { $0.id.raw }) == expected)
+        }
+        for group in results {
+            let sorted = group.sorted()
+            print("Median ms", (sorted[1] + sorted[2]) / 2)
+        }
+    }
+
+    @MainActor static func checkResizeLatency() {
+        let service = AXObserverService()
+        let queue = WindowRefreshQueue()
+        let reference = WindowRefreshQueue()
+        let workspace = WindowRefreshQueue()
+        let start = CACurrentMediaTime()
+        var oldMS = 0.0
+        var elapsed = [Double]()
+        reference.schedule(after: 0.02) {
+            workspace.schedule(after: 0.03) { oldMS = (CACurrentMediaTime() - start) * 1000 }
+        }
+        let receive: AXObserverService.EventHandler = { batch in
+            precondition(batch.requiresImmediateRefresh)
+            queue.schedule(after: batch.requiresImmediateRefresh ? 0 : 0.03) {
+                elapsed.append((CACurrentMediaTime() - start) * 1000)
+            }
+        }
+        service.debugEnqueue(.titleChanged, deliver: receive)
+        service.debugEnqueue(.windowResized, deliver: receive)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.08))
+        for _ in 0..<50 { service.debugEnqueue(.windowResized, deliver: receive) }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+        service.stop()
+        precondition(elapsed.count == 1 && elapsed[0] < oldMS)
+        let drag = AXObserverService.EventBatch(reasons: [.windowResized], sourcePids: [],
+            notifications: [], observedGeometryChangeWhilePrimaryButtonDown: true)
+        precondition(!drag.requiresImmediateRefresh)
+        print("Synthetic resize queue ms former quiet", oldMS, "current", elapsed[0])
+    }
+
+    @MainActor static func checkOpeningLatency() {
+        let service = AXObserverService()
+        let queue = WindowRefreshQueue()
+        let reference = WindowRefreshQueue()
+        let referenceWorkspace = WindowRefreshQueue()
+        var batches = [Set<AXObserverService.EventReason>]()
+        var elapsed = [Double]()
+        var oldMS = 0.0
+        let start = CACurrentMediaTime()
+        // Replay the former quiet 20 + 30 ms path on independent queues.
+        reference.schedule(after: 0.02) {
+            referenceWorkspace.schedule(after: 0.03) {
+                oldMS = (CACurrentMediaTime() - start) * 1000
+            }
+        }
+        let receive: AXObserverService.EventHandler = { batch in
+            batches.append(batch.reasons)
+            queue.schedule(after: batch.reasons.contains(.windowCreated) ? 0 : 0.03) {
+                elapsed.append((CACurrentMediaTime() - start) * 1000)
+            }
+            queue.schedule(after: 0.03) { preconditionFailure("Late activity postponed creation") }
+        }
+        service.debugEnqueue(.titleChanged, deliver: receive)
+        service.debugEnqueue(.windowCreated, deliver: receive)
+        service.debugEnqueue(.windowResized, deliver: receive)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.10))
+        precondition(batches == [[.titleChanged, .windowCreated, .windowResized]])
+        precondition(elapsed.count == 1 && elapsed[0] < oldMS)
+        print("Synthetic creation queue ms former quiet", oldMS, "current", elapsed[0])
+        // A title waiting behind the 250 ms throttle cannot trap a creation.
+        service.debugEnqueue(.titleChanged, deliver: receive)
+        for _ in 0..<50 { service.debugEnqueue(.windowCreated, deliver: receive) }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.12))
+        precondition(batches.count == 2 && batches[1] == [.windowCreated, .titleChanged])
+        precondition(elapsed.count == 2 && elapsed[1] - elapsed[0] >= 79)
+        precondition(AXObserverService.flushDelay(now: 100.01, lastFlushAt: 100, minimumDelay: 0,
+                                                  minimumFlushInterval: 0.08) > 0.069)
+        service.debugEnqueue(.titleChanged, deliver: receive)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.06))
+        precondition(batches.count == 2)
+        service.stop()
+        queue.schedule(after: 0) { preconditionFailure("Cancelled refresh ran") }
+        queue.cancel()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.12))
+        precondition(batches.count == 2)
+        let finder = AXObserverService()
+        var reasons = [AXObserverService.EventBatch]()
+        let record: AXObserverService.EventHandler = { reasons.append($0) }
+        finder.debugEnqueue(.titleChanged, deliver: record)
+        finder.debugEnqueue(.mainWindowChanged, finder: true, deliver: record)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+        finder.debugEnqueue(.windowCreated, finder: true, deliver: record)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.03))
+        precondition(reasons.count == 2 && reasons.last?.creationSources == [42])
+        let mixed = AXObserverService.EventBatch(reasons: [.windowCreated, .applicationHidden],
+                                                 sourcePids: [42], notifications: [])
+        precondition(mixed.creationSources == nil && mixed.invalidatesEnumerationCaches)
+        finder.stop()
+        print("PASS creation priority, Finder focus before creation, batching, title throttling and cancellation")
+    }
+
+    @MainActor static func checkQuietWork() {
+        for observing in [false, true] {
+            for fast in [false, true] {
+                for quiet in [0.0, 9.99, 10, 3600] {
+                    for drag in [false, true] {
+                        let cadence = EventLoop.pollCadence(
+                            quietSeconds: quiet, observing: observing, dragging: drag, needsFastTick: fast
+                        )
+                        let slow = observing && quiet >= 10 && !fast && !drag
+                        precondition(cadence.tick == (drag ? 0.1 : slow ? 0.5 : 0.2))
+                        precondition(cadence.fallback == (slow ? 2 : 0.8))
+                    }
+                }
+            }
+        }
+        let service = Service()
+        let small = CGSize(width: 180, height: 100)
+        let big = CGSize(width: 360, height: 200)
+        let wide = CGSize(width: 400, height: 80)
+        let now = CFAbsoluteTimeGetCurrent()
+        service.pruneToLiveWindowIds(Set(1...10))
+        for id: UInt32 in 1...10 {
+            let image = NSImage(size: small)
+            service.debugStoreCachedThumbnail(windowId: id, targetSizePoints: small, image: image, capturedAt: now - 120)
+            service.debugStoreLastGoodThumbnail(windowId: id, image: image, sizePoints: small, capturedAt: now - 120)
+            let size = id == 9 ? wide : big
+            service.debugStoreLastGoodThumbnail(windowId: id, image: NSImage(size: size), sizePoints: size,
+                                                capturedAt: now - (id == 10 ? 130 : 110))
+        }
+        let before = service.memorySummary()
+        service.releaseIdleResources(now: now)
+        let after = service.memorySummary()
+        precondition(before.cacheEntries == 10 && after.cacheEntries == 0)
+        precondition(before.lastGoodEntries == 20 && after.lastGoodEntries == 12)
+        precondition(before.lastGoodBytes - after.lastGoodBytes == 8 * 180 * 100 * 16)
+        for id: UInt32 in 1...10 {
+            precondition(service.cachedThumbnail(windowId: id, targetSizePoints: small)?.size == (id < 9 ? big : small))
+        }
+        service.releaseIdleResources(now: now + 600)
+        precondition(service.memorySummary().lastGoodEntries == 12)
+        print("Synthetic last-good bytes: \(before.lastGoodBytes) -> \(after.lastGoodBytes)")
+    }
+
+    @MainActor static func checkSnapshots() {
+        var inventory: [[CFString: Any]]? = [[kCGWindowNumber: NSNumber(value: 1)]]
+        let manager = WindowManager(allWindowListProvider: { inventory })
+        precondition(manager.existingWindowIds(in: [1, 2]) == [1])
+        inventory = [[kCGWindowNumber: NSNumber(value: 2)]]
+        precondition(manager.existingWindowIds(in: [1, 2], since: .infinity) == [2])
+        inventory = nil
+        precondition(manager.existingWindowIds(in: [1, 2], since: .infinity) == nil)
+        let store = WindowStateStore()
+        let config = Config()
+        func window(_ id: UInt32, x: Double = 0) -> WindowInfo {
+            WindowInfo(id: WindowId(id), bundleId: BundleId("example.app"), appName: "Example",
+                       title: "Document", isHidden: false, isMinimized: false, monitorId: MonitorId(1),
+                       bounds: WindowBounds(x: x, width: 600, height: 400))
+        }
+        let initial = [window(1), window(2), window(3, x: 900)]
+        let folder = WindowInfo(id: WindowId(5), bundleId: BundleId("com.apple.finder"), appName: "Finder",
+                                title: "Folder", isHidden: false, isMinimized: false,
+                                monitorId: MonitorId(1), bounds: initial[0].bounds)
+        precondition(EventLoop.needsFinderRetry(previous: [1], current: initial))
+        precondition(EventLoop.needsFinderRetry(previous: [5], current: [folder]))
+        precondition(!EventLoop.needsFinderRetry(previous: [1], current: initial + [folder]))
+        let minimized = WindowInfo(id: WindowId(4), bundleId: BundleId("example.app"), appName: "Example",
+                                   title: "Minimized", isHidden: false, isMinimized: true,
+                                   monitorId: MonitorId(1), bounds: initial[0].bounds)
+        precondition(EventLoop.openingWindows(added: [2, 3, 4], order: [1, 2], windows: initial + [minimized]) == [3])
+        precondition(store.update(windows: initial, config: config))
+        precondition(store.logicalWindows().map(\.id.raw) == [1, 3])
+        let revision = store.revision
+        precondition(!store.update(windows: initial, config: config))
+        precondition(store.revision == revision)
+        var moved = initial
+        moved[2] = window(3, x: 950)
+        precondition(!store.update(windows: moved, config: config))
+        precondition(store.logicalWindows().last?.bounds.x == 950)
+        moved[1] = window(2, x: -900)
+        precondition(store.update(windows: moved, config: config))
+        precondition(store.logicalWindows().count == 3)
+        store.reorder(from: 0, to: 3)
+        precondition(store.logicalWindows().map(\.id.raw) == [2, 3, 1])
+        precondition(store.reorderSubset(orderedWindowIds: [1, 2]))
+        precondition(store.getWindows().map(\.id.raw) == [1, 3, 2])
+        precondition(store.applyPreferredWindowOrder([3, 2, 1]))
+        precondition(store.logicalWindows().map(\.id.raw) == [3, 2, 1])
+        precondition(store.update(windows: [], config: config))
+        precondition(store.logicalWindows().isEmpty && store.getWindows().isEmpty)
+    }
+
+    static func checkFocus() {
+        var rows: [[CFString: Any]] = [[kCGWindowNumber: 3]]
+        for i in 1...100 {
+            rows.append([kCGWindowNumber: i, kCGWindowOwnerPID: i < 5 ? 42 : 43,
+                         kCGWindowLayer: i == 1 ? 2 : 0,
+                         kCGWindowBounds: ["X": 0.0, "Y": 0.0, "Width": 640.0, "Height": 480.0]])
+        }
+        let all = WindowServerSurface.surfaces(from: rows)
+        for id in UInt32(0)...101 {
+            precondition(WindowServerSurface.find(id, in: rows) == all.first { $0.windowId == id })
+        }
+        var calls = 0
+        let own = WindowServerSurface.firstNormalWindow(in: rows, ownPid: 42) { calls += 1; return [4] }
+        precondition(own?.windowId == 4 && calls == 1)
+        precondition(WindowServerSurface.firstNormalWindow(in: rows, ownPid: 42) { [] }?.windowId == 5)
+        precondition(WindowServerSurface.firstNormalWindow(in: rows, ownPid: 43) { fatalError() }?.windowId == 2)
+    }
+
+    @MainActor static func checkScheduler() {
+        let size = CGSize(width: 320, height: 180)
+        let producers: [Service.ThumbnailProducer] = [.interactive, .groupPreview, .overflowShelf, .prewarm]
+        for offset in 0..<16 {
+            var queue = Service.ThumbnailRequestScheduler(maxConcurrentCaptures: 1, maxQueuedRequests: 24)
+            var reference: [Service.CaptureRequest] = []
+            var key = Service.requestKey(windowId: 1, targetSizePoints: size)
+            for i in 1...80 {
+                let id = UInt32(i)
+                let request = Service.CaptureRequest(
+                    key: Service.requestKey(windowId: id, targetSizePoints: size), windowId: id,
+                    targetSizePoints: size, screenScale: 2, producer: producers[(i * i + offset * i + offset) % 4],
+                    generation: 0
+                )
+                let result = queue.enqueue(request)
+                if i == 1 { precondition(result.dispatch == [request]); continue }
+                reference.append(request)
+                if reference.count > 24 {
+                    let worst = reference.map { Service.ThumbnailRequestScheduler.priority(for: $0.producer) }.max()!
+                    let oldest = reference.firstIndex { Service.ThumbnailRequestScheduler.priority(for: $0.producer) == worst }!
+                    precondition(result.droppedQueued == [reference.remove(at: oldest)])
+                }
+            }
+            for expected in reference.sorted(by: {
+                Service.ThumbnailRequestScheduler.priority(for: $0.producer) <
+                    Service.ThumbnailRequestScheduler.priority(for: $1.producer)
+            }) {
+                precondition(queue.finish(key) == [expected])
+                key = expected.key
+            }
+            precondition(queue.finish(key).isEmpty && queue.inFlightRequestCount == 0)
+        }
+    }
+
+    @MainActor static func checkDelivery() {
+        let service = Service()
+        let size = CGSize(width: 320, height: 180)
+        let image = NSImage(size: size)
+        var dispatched: [Service.CaptureRequest] = []
+        service.debugCaptureHandler = { dispatched.append($0) }
+        service.pruneToLiveWindowIds([1])
+        service.debugScheduleCapture(windowId: 1, targetSizePoints: size, producer: .prewarm) { _ in
+            fatalError("A retired consumer received a thumbnail")
+        }
+        service.pruneToLiveWindowIds([])
+        service.pruneToLiveWindowIds([1])
+        var delivered = 0
+        service.debugScheduleCapture(windowId: 1, targetSizePoints: size, producer: .interactive) {
+            precondition($0 === image)
+            delivered += 1
+        }
+        precondition(dispatched.count == 1)
+        service.debugFinishRetiredCapture(dispatched[0])
+        precondition(dispatched.count == 2 && delivered == 0)
+        service.debugCompleteCapture(dispatched[1], image: image)
+        precondition(delivered == 1 && service.memorySummary().inFlightRequests == 0)
+        service.debugStoreCachedThumbnail(windowId: 1, targetSizePoints: size, image: image)
+        service.captureWindowThumbnail(windowId: 1, targetSizePoints: size, screenScale: 2) {
+            precondition($0 === image)
+            delivered += 1
+        }
+        precondition(dispatched.count == 2 && delivered == 2)
+        precondition(Service.shareableContentLookup(windowInCache: false, contentAge: 0.25,
+                     timeSinceFetchFailure: nil, queuedBeforeFetch: true) == .failFast)
+        precondition(Service.shareableContentLookup(windowInCache: false, contentAge: 0.25,
+                     timeSinceFetchFailure: nil) == .fetchAfter(0.75))
+    }
+}
+
+private func + (lhs: CGPoint, rhs: CGPoint) -> CGPoint { CGPoint(x: lhs.x + rhs.x, y: lhs.y + rhs.y) }
+private func / (lhs: CGPoint, rhs: CGFloat) -> CGPoint { CGPoint(x: lhs.x / rhs, y: lhs.y / rhs) }

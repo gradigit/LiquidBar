@@ -177,6 +177,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func showSettings() {
         SettingsWindowController.showSettings()
+        SettingsWindowController.shared?.onWorkspaces = { [weak self] in
+            self?.eventLoop?.windowCommandService?.showWorkspaces()
+        }
         SettingsWindowController.shared?.windowCommandHotkeyFailuresProvider = { [weak self] in
             MainActor.assumeIsolated {
                 self?.eventLoop?.windowCommandService?.hotkeyFailures ?? [:]

@@ -116,6 +116,9 @@ final class NativeBarView: NSView {
     private var systemIndicatorToolTipKeys: Set<String> = []
     private var systemIndicatorToolTipTextByMetricId: [String: String] = [:]
     private var hoverToolTipPanel: TaskbarToolTipPanel?
+    private var metricPanel: TaskbarToolTipPanel?
+    private var metricVisuals: [String: SystemIndicatorVisual] = [:]
+    private var nearResourcePucks = false
     private var hoverToolTipWorkItem: DispatchWorkItem?
     private var detailTask: Task<Void, Never>?
     private var detailText = ""
@@ -191,6 +194,7 @@ final class NativeBarView: NSView {
     func configureToolTipAppearance(theme: Theme, glassStyle: GlassStyle) {
         hideHoverToolTip()
         hoverToolTipPanel = nil
+        metricPanel = nil
         toolTipTheme = theme
         toolTipGlassStyle = glassStyle
     }
@@ -321,6 +325,9 @@ final class NativeBarView: NSView {
         // setNeedsDisplay on the empty decoration container only costs a display pass.
         // Space/occlusion recovery still calls it directly.
         updateNativeTextItems(snapshot.nativeTextItems, fontSize: fontSize, barHeight: barHeight)
+        // A late focus notification can replace the decoration layer or change
+        // tab widths during reflow. Join the same timeline without restarting it.
+        if let itemMotion { syncItemMotion(itemMotion) }
     }
 
     private func updateItemToolTips(
@@ -349,6 +356,7 @@ final class NativeBarView: NSView {
             keyByIndex[index] = key
         }
 
+        metricVisuals = visuals
         systemIndicatorToolTipTextByMetricId = textByMetricId
         itemToolTipTextByKey = textByKey
         systemIndicatorToolTipKeys = systemKeys
@@ -376,31 +384,73 @@ final class NativeBarView: NSView {
             }
         }
         hoverToolTipWorkItem = workItem
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: workItem)
+        if visual(at: index) != nil {
+            // Next turn lets layout settle and cancels an exit in the same event.
+            DispatchQueue.main.async(execute: workItem)
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: workItem)
+        }
+    }
+
+    private func visual(at index: Int) -> SystemIndicatorVisual? {
+        guard items.indices.contains(index), case .customText(let id, _, _) = items[index] else { return nil }
+        return metricVisuals[id]
+    }
+
+    func approachingWindow(at point: NSPoint) -> WindowId? {
+        guard let window, window.isVisible, !window.ignoresMouseEvents else { return nil }
+        let local = convert(window.convertPoint(fromScreen: point), from: nil)
+        let projected = NSPoint(x: max(bounds.minX + 1, min(local.x, bounds.maxX - 1)),
+                                y: max(bounds.minY + 1, min(local.y, bounds.maxY - 1)))
+        guard let index = indexForPoint(projected), items.indices.contains(index),
+              case .window(let id, _, _, _, false, false, _) = items[index] else { return nil }
+        return id
+    }
+
+    func prepareResourceHover(at point: NSPoint) {
+        guard let window, window.isVisible, !window.ignoresMouseEvents,
+              window.frame.insetBy(dx: -115, dy: -115).contains(point) else {
+            nearResourcePucks = false
+            return
+        }
+        let close = items.indices.contains { index in
+            guard let metric = visual(at: index)?.metric, metric == .cpu || metric == .ram,
+                  let rect = screenRectForVisualItem(at: index) else { return false }
+            return rect.insetBy(dx: -115, dy: -115).contains(point)
+        }
+        if close && !nearResourcePucks { PuckLeaders.shared.refresh() }
+        nearResourcePucks = close
     }
 
     private func showHoverToolTip(for index: Int) {
         hoverToolTipWorkItem = nil
         pendingToolTipIndex = nil
+        if let metric = visual(at: index)?.metric, metric == .cpu || metric == .ram,
+           hoveredIndex == index, window?.isVisible == true {
+            // Overlap a cold inventory with first-time glass panel creation.
+            PuckLeaders.shared.refresh()
+        }
         drawHoverToolTip(for: index)
         guard visibleToolTipIndex == index, items.indices.contains(index),
               case .customText(let id, _, _) = items[index],
               let metric = SystemIndicatorMetric.allCases.first(where: { $0.id == id }),
-              [.cpu, .ram, .claude, .codex].contains(metric) else { return }
+              [.cpu, .ram, .codex].contains(metric) else { return }
         let key = visibleToolTipKey
         detailTask = Task { [weak self] in
+            if metric == .codex {
+                do { try await Task.sleep(for: .milliseconds(110)) } catch { return }
+            }
             repeat {
                 guard self?.window?.isVisible == true else { self?.hideHoverToolTip(); return }
-                let details: String
                 if metric == .cpu || metric == .ram {
-                    details = await Task.detached(priority: .utility) { ProcessUsage.sample(metric) }.value
+                    await PuckLeaders.shared.refresh()?.value
                 } else {
                     let profiles = await UsageProfiles.shared.details(for: metric)
-                    details = profiles.isEmpty ? "" : L10n.tr("Usage remaining") + "\n" + profiles
+                    guard !Task.isCancelled else { return }
+                    self?.detailText = profiles
                 }
                 guard !Task.isCancelled, self?.visibleToolTipKey == key else { return }
                 guard self?.window?.isVisible == true else { self?.hideHoverToolTip(); return }
-                self?.detailText = details
                 self?.drawHoverToolTip(for: index)
                 try? await Task.sleep(for: .seconds(metric == .cpu || metric == .ram ? 3 : 30))
             } while !Task.isCancelled
@@ -416,14 +466,21 @@ final class NativeBarView: NSView {
               let screen = parentWindow.screen else { return }
 
         let panel: TaskbarToolTipPanel
-        if let existing = hoverToolTipPanel {
+        var dashboard: MetricDrawerContent?
+        if let visual = visual(at: index) {
+            dashboard = MetricDrawerContent(visual, visuals: metricVisuals,
+                                           leaders: PuckLeaders.shared.cached(visual.metric), profiles: detailText)
+            panel = metricPanel ?? TaskbarToolTipPanel(theme: toolTipTheme, glassStyle: toolTipGlassStyle, dashboard: true)
+            metricPanel = panel
+        } else if let existing = hoverToolTipPanel {
             panel = existing
         } else {
             panel = TaskbarToolTipPanel(theme: toolTipTheme, glassStyle: toolTipGlassStyle)
             hoverToolTipPanel = panel
         }
         panel.show(
-            text: detailText.isEmpty ? text : text + "\n" + detailText,
+            text: text,
+            dashboard: dashboard,
             anchorRect: anchorRect,
             on: screen,
             position: orientation,
@@ -440,8 +497,10 @@ final class NativeBarView: NSView {
             if visibleToolTipIndex != nil { hideHoverToolTip() }
             return
         }
-        if visibleToolTipKey != key {
+        if visibleToolTipKey != key || (metricPanel?.isVisible == true) != (visual(at: index) != nil) {
             scheduleHoverToolTip(for: index)
+        } else if visual(at: index) != nil {
+            drawHoverToolTip(for: index)
         }
     }
 
@@ -455,6 +514,7 @@ final class NativeBarView: NSView {
         visibleToolTipIndex = nil
         visibleToolTipKey = nil
         hoverToolTipPanel?.hide()
+        metricPanel?.hide()
     }
 
     private func makeItemContainerLayer(key: String) -> CALayer {
@@ -959,6 +1019,7 @@ final class NativeBarView: NSView {
 
     /// Every input that affects how a native text label is configured.
     private struct NativeTextLabelKey: Equatable {
+        let itemIndex: Int
         let title: String
         let x: Float
         let maxWidth: Float
@@ -979,6 +1040,7 @@ final class NativeBarView: NSView {
             backingScale: CGFloat,
             boundsHeight: CGFloat
         ) {
+            itemIndex = item.itemIndex
             title = item.title
             x = item.x
             maxWidth = item.maxWidth
@@ -1109,6 +1171,9 @@ final class NativeBarView: NSView {
         }
         return .reorder(from: sourceIndex, to: finalInsertionIndex, dropIndex: dropIndex)
     }
+
+    // Internal test hook (top-left item coordinates).
+    func debugItemRects() -> [NSRect] { dragRects().map(\.rect) }
 
     // Internal test hook (uses view coordinates).
     func debugInsertionIndexForDrag(at point: NSPoint) -> Int {
@@ -1244,6 +1309,262 @@ final class NativeBarView: NSView {
         dragState = nil
     }
 
+    // Only retain a weak handle so rapid closes can replace the previous glint.
+    private var closeGlints: [CALayer] = []
+
+    private struct ItemMotion {
+        let frames: [String: CGRect]
+        let previousFocus: String?
+        var entering: Set<String> = []
+        let start: CFTimeInterval
+        let duration: CFTimeInterval
+        var curve = CAMediaTimingFunction(controlPoints: 0.42, 0, 0.24, 1)
+    }
+    private var itemMotion: ItemMotion?
+
+    private func windowKey(at index: Int?) -> String? {
+        guard let index, items.indices.contains(index),
+              case .window(let id, _, _, _, _, _, _) = items[index] else { return nil }
+        return "window-\(id.raw)"
+    }
+
+    static var itemMotionEnabled: Bool {
+        !SystemAccessibilityPreferences.reduceMotion && !ProcessInfo.processInfo.isLowPowerModeEnabled
+    }
+
+    func closingWindow(in ids: Set<UInt32>) -> UInt32? {
+        for case .window(let id, _, _, _, _, _, _) in items where ids.contains(id.raw) {
+            return id.raw
+        }
+        return nil
+    }
+
+    private func motionFrames() -> [String: CGRect] {
+        itemLayerPool.mapValues { layer in
+            itemMotion == nil ? layer.frame : (layer.presentation()?.frame ?? layer.frame)
+        }
+    }
+
+    func prepareOpen(in ids: Set<UInt32>) -> (AnimationProfile) -> Void {
+        let oldFrames = motionFrames()
+        let previousFocus = windowKey(at: appliedDecorations.first { $0.kind == .focus }?.itemIndex)
+        return { [weak self] profile in
+            guard let self else { return }
+            let entering = Set(ids.compactMap { id -> String? in
+                let key = "window-\(id)"
+                guard oldFrames[key] == nil, let layer = self.itemLayerPool[key],
+                      layer.frame.intersects(self.bounds) else { return nil }
+                return key
+            })
+            guard !entering.isEmpty else { return }
+            let duration: Double = switch profile {
+            case .snappyMinimal: 0.14
+            case .balancedSpring: 0.20
+            case .richExpressive: 0.26
+            }
+            let start = CACurrentMediaTime()
+            let motion = ItemMotion(frames: oldFrames, previousFocus: previousFocus,
+                                    entering: entering, start: start, duration: duration,
+                                    curve: CAMediaTimingFunction(controlPoints: 0.18, 0.78, 0.24, 1))
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            self.itemMotion = motion
+            CATransaction.setCompletionBlock { [weak self] in
+                MainActor.assumeIsolated {
+                    if self?.itemMotion?.start == start { self?.itemMotion = nil }
+                }
+            }
+            self.syncItemMotion(motion)
+            CATransaction.commit()
+        }
+    }
+
+    // Carry the source icon and geometry across the synchronous reflow. All
+    // hit testing uses the new layout immediately. Never capture window pixels.
+    func prepareClose(in ids: Set<UInt32>) -> ((AnimationProfile) -> Void)? {
+        // Quitting an app removes all of its windows at once. Animate each one
+        // (bounded) under a single neighbour motion.
+        var keys: [String] = []
+        for case .window(let id, _, _, _, _, _, _) in items where ids.contains(id.raw) {
+            let key = "window-\(id.raw)"
+            guard let container = itemLayerPool[key], container.frame.intersects(bounds) else { continue }
+            keys.append(key)
+            if keys.count == Self.maxSimultaneousCloses { break }
+        }
+        guard !keys.isEmpty else { return nil }
+        let previousFocus = windowKey(at: appliedDecorations.first { $0.kind == .focus }?.itemIndex)
+        let oldFrames = motionFrames()
+        let closing = keys.map { (key: $0, frame: oldFrames[$0] ?? itemLayerPool[$0]!.frame, icon: iconLayerPool[$0]) }
+        return { [weak self] profile in
+            guard let self else { return }
+            let gone = closing.filter { self.itemLayerPool[$0.key] == nil }
+            guard !gone.isEmpty else { return }
+            self.playCloseFeedback(gone.map { ($0.frame, $0.icon) }, oldFrames: oldFrames,
+                                   previousFocus: previousFocus, profile: profile)
+        }
+    }
+
+    static let maxSimultaneousCloses = 8
+
+    private func playCloseFeedback(_ closing: [(rect: CGRect, icon: CALayer?)],
+                                   oldFrames: [String: CGRect], previousFocus: String?, profile: AnimationProfile) {
+        let duration: Double = switch profile {
+        case .snappyMinimal: 0.17
+        case .balancedSpring: 0.24
+        case .richExpressive: 0.30
+        }
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for glint in closeGlints { glint.removeFromSuperlayer() }
+        closeGlints.removeAll()
+        let start = CACurrentMediaTime()
+        var rims: [CALayer] = []
+        for (rect, icon) in closing {
+            let frame = rect.intersection(bounds).insetBy(dx: 1, dy: 1)
+            guard frame.width >= 6, frame.height >= 6 else { continue }
+            rims.append(addCloseGlint(in: frame, icon: icon, start: start, duration: duration))
+        }
+        closeGlints = rims
+        let motion = ItemMotion(frames: oldFrames, previousFocus: previousFocus,
+                                 start: start, duration: duration)
+        itemMotion = motion
+        syncItemMotion(motion)
+        CATransaction.setCompletionBlock { [weak self] in
+            MainActor.assumeIsolated {
+                if self?.itemMotion?.start == start { self?.itemMotion = nil }
+                for rim in rims { rim.removeFromSuperlayer() }
+            }
+        }
+        CATransaction.commit()
+    }
+
+    private func addCloseGlint(in frame: CGRect, icon: CALayer?, start: CFTimeInterval, duration: Double) -> CALayer {
+        let rim = CAGradientLayer()
+        rim.name = "close-glint"
+        rim.frame = frame
+        rim.contentsScale = retainedRootLayer.contentsScale
+        rim.cornerRadius = min(frame.width, frame.height) * 0.46
+        rim.borderWidth = 1 / max(1, rim.contentsScale)
+        rim.borderColor = NSColor.white.withAlphaComponent(0.52).cgColor
+        rim.startPoint = CGPoint(x: 0.15, y: 1)
+        rim.endPoint = CGPoint(x: 0.85, y: 0)
+        rim.backgroundColor = NSColor(white: 0.13, alpha: SystemAccessibilityPreferences.reduceTransparency ? 1 : 0.84).cgColor
+        rim.colors = [0.54, 0.18, 0.07, 0.30].map { NSColor.white.withAlphaComponent($0).cgColor }
+        rim.locations = [0, 0.27, 0.65, 1]
+        rim.opacity = 0
+        retainedRootLayer.addSublayer(rim)
+
+        // Pruning detached this layer from its old item. Reuse its rendered
+        // contents and let the icon travel toward the middle of the capsule.
+        if let icon, icon.superlayer == nil, !icon.isHidden {
+            let travel = CABasicAnimation(keyPath: "position")
+            travel.fromValue = icon.position
+            icon.position = CGPoint(x: rim.bounds.midX, y: rim.bounds.midY)
+            travel.toValue = icon.position
+            travel.duration = duration
+            travel.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            rim.addSublayer(icon)
+            icon.add(travel, forKey: "gather")
+        }
+
+        let pinch = CABasicAnimation(keyPath: "transform")
+        pinch.fromValue = CATransform3DIdentity
+        let vertical = orientation.isVertical
+        pinch.toValue = CATransform3DMakeScale(vertical ? 0.55 : 0.14, vertical ? 0.14 : 0.55, 1)
+        pinch.timingFunction = CAMediaTimingFunction(controlPoints: 0.48, 0.0, 0.34, 1)
+        pinch.duration = duration
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 1
+        fade.toValue = 0
+        fade.duration = duration
+        fade.timingFunction = CAMediaTimingFunction(name: .easeIn)
+        pinch.beginTime = start
+        fade.beginTime = start
+        rim.add(pinch, forKey: "pinch")
+        rim.add(fade, forKey: "fade")
+        return rim
+    }
+
+    private func syncItemMotion(_ motion: ItemMotion) {
+        guard CACurrentMediaTime() < motion.start + motion.duration else { return }
+
+        func animate(_ layer: CALayer, _ key: String, _ path: String, from: Any, to: Any) {
+            let animation = CABasicAnimation(keyPath: path)
+            animation.fromValue = from
+            animation.toValue = to
+            animation.beginTime = motion.start
+            animation.duration = motion.duration
+            animation.timingFunction = motion.curve
+            layer.add(animation, forKey: key)
+        }
+
+        func slide(_ layer: CALayer, key: String?, focus: Bool = false) {
+            // AppKit reuses label layers by index. Never let an entrance
+            // animation follow the label into a different window's slot.
+            if let key, motion.entering.contains(key) {
+                layer.removeAnimation(forKey: "close-slide")
+                if focus {
+                    layer.removeAnimation(forKey: "close-focus")
+                    layer.removeAnimation(forKey: "close-width")
+                }
+                var origin = layer.position
+                switch orientation {
+                case .bottom: origin.y -= 5
+                case .top: origin.y += 5
+                case .left: origin.x -= 5
+                case .right: origin.x += 5
+                }
+                animate(layer, "open-lift", "position", from: origin, to: layer.position)
+                // Keep the original fade alive across focus-only rebuilds so
+                // replacing position animations cannot finish the transaction early.
+                if layer.animation(forKey: "open-fade")?.beginTime != motion.start {
+                    animate(layer, "open-fade", "opacity", from: layer.opacity * 0.25, to: layer.opacity)
+                }
+                return
+            }
+            layer.removeAnimation(forKey: "open-lift")
+            layer.removeAnimation(forKey: "open-fade")
+            guard let key, let old = motion.frames[key], let frame = itemLayerPool[key]?.frame else {
+                layer.removeAnimation(forKey: "close-slide")
+                return
+            }
+            // Titles and icons use the leading edge. The focus tile spans the
+            // whole slot, and the dot sits at its center even as tabs expand.
+            let dx = focus && !orientation.isVertical ? old.midX - frame.midX : old.minX - frame.minX
+            let dy = old.minY - frame.minY
+            if abs(dx) + abs(dy) > 0.5 {
+                animate(layer, "close-slide", "position",
+                        from: CGPoint(x: layer.position.x + dx, y: layer.position.y + dy), to: layer.position)
+            } else {
+                layer.removeAnimation(forKey: "close-slide")
+            }
+            guard focus else { return }
+            if !orientation.isVertical, frame.width > 0, abs(layer.bounds.width - frame.width) < 1,
+               abs(old.width - frame.width) > 0.5 {
+                animate(layer, "close-width", "transform.scale.x", from: old.width / frame.width, to: 1)
+            } else {
+                layer.removeAnimation(forKey: "close-width")
+            }
+            if key != motion.previousFocus {
+                animate(layer, "close-focus", "opacity", from: 0, to: layer.opacity)
+            } else {
+                layer.removeAnimation(forKey: "close-focus")
+            }
+        }
+
+        for (key, layer) in itemLayerPool where key.hasPrefix("window-") {
+            slide(layer, key: key)
+        }
+        for (label, identity) in zip(nativeTextLabels, nativeTextLabelKeys) where !label.isHidden {
+            if let layer = label.layer { slide(layer, key: windowKey(at: identity?.itemIndex)) }
+        }
+        for (decoration, layer) in zip(appliedDecorations, decorationContainerLayer.sublayers ?? [])
+            where decoration.kind == .focus {
+            slide(layer, key: windowKey(at: decoration.itemIndex), focus: true)
+        }
+    }
+
     override func otherMouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         guard let index = indexForPoint(point) else { return }
@@ -1307,6 +1628,10 @@ final class NativeBarView: NSView {
     }
 
     override func mouseExited(with event: NSEvent) {
+        clearBarHover()
+    }
+
+    func clearBarHover() {
         middleClickHoverSuppressionPoint = nil
         lastCursorPosition = nil
         onCursorMoved?(nil)
@@ -1341,6 +1666,10 @@ final class NativeBarView: NSView {
     }
 
     // MARK: - Context Menu
+
+    @objc private func openDesktopLayout(_ item: NSMenuItem) {
+        onItemClicked?(item.tag, .left)
+    }
 
     override func menu(for event: NSEvent) -> NSMenu? {
         tabPickerRequest?.cancel()
@@ -1383,7 +1712,11 @@ final class NativeBarView: NSView {
             return menu
 
         case .customText(let id, _, _):
-            if userCustomItemIds.contains(id) {
+            if id.hasPrefix("workspace.") {
+                let open = menu.addItem(withTitle: "Choose Desktop Layout…", action: #selector(openDesktopLayout(_:)), keyEquivalent: "")
+                open.target = self
+                open.tag = index
+            } else if userCustomItemIds.contains(id) {
                 let edit = NSMenuItem(title: L10n.tr("Edit Label…"), action: #selector(contextEditCustomItem(_:)), keyEquivalent: "")
                 edit.target = self
                 edit.tag = index

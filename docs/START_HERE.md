@@ -9,8 +9,11 @@ Read this before changing code.
 - Primary branch: `main`
 - License: MIT
 - CI: GitHub Actions runs `swift test -c debug` on `macos-26`
-- Package: SwiftPM executable target `LiquidBar` plus test target
-  `LiquidBarTests`
+- Package: SwiftPM executable targets `LiquidBar` and `LiquidScope` (the
+  bundled process inspector), library target `LiquidScopeCore`, and test
+  target `LiquidBarTests`
+- Console checks that open no windows: `./scripts/check_headless.sh`,
+  `./scripts/check_scope.sh`, `./scripts/check_scope_view.sh`
 - Current release line: `v1.1.0`
 - Runtime baseline: native AppKit panels with retained AppKit/Core Animation
   rendering, not a permanent full-surface GPU render loop

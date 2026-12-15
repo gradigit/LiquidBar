@@ -4,6 +4,15 @@ import Testing
 
 @Suite("Window order book")
 struct WindowOrderBookTests {
+    @Test func stablePollRefreshesTitlesForLaterHandoff() {
+        var book = WindowOrderBook(order: [1, 2])
+        book.reconcile(live: [w(1), w(2)], existence: nil, now: 0)
+        book.reconcile(live: [w(1, "com.test.app", "Renamed"), w(2)], existence: nil, now: 1)
+        book.reconcile(live: [], existence: [], now: 2)
+        book.reconcile(live: [w(3, "com.test.app", "Renamed")], existence: nil, now: 100)
+        #expect(book.order == [3, 2])
+    }
+
     private func w(_ id: UInt32, _ bundle: String = "com.test.app", _ title: String? = nil) -> WindowInfo {
         makeTestWindow(id: id, bundle: bundle, title: title ?? "Window \(id)")
     }

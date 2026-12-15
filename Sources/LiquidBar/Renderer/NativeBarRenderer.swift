@@ -1686,6 +1686,8 @@ final class NativeBarRenderer {
                 width = hasInlineProviderIcon
                     ? inlineBrandedSystemIndicatorTileWidth
                     : systemIndicatorTileWidth
+            } else if case .customText(let id, let text, _) = item, id.hasPrefix("workspace.") {
+                width = computeAutoWidthNoIcon(config: config, title: text, fontSize: Float(config.fontSize), minimumWidth: 54)
             } else if forceIconOnly || iconsOnly || tabbedCollapse || alwaysIconOnly {
                 width = iconOnlyWidth(item: item, config: config, iconSize: iconSize)
             } else if uniformSizing {

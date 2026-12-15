@@ -18,15 +18,14 @@ struct SettingsWindowControllerTests {
 
         let contentView = try #require(window.contentView)
         let checkbox = try findButton(title: L10n.tr("Show menu bar icon"), in: contentView)
-        let fullscreenCheckbox = try findButton(
-            title: L10n.tr("Reveal bar in app full screen"),
-            in: contentView
-        )
-
+        let fullscreen = try findPopup(withItems: localized([
+            "Always hide the bar", "Reveal at edge except in browsers and players", "Reveal at edge in all apps",
+            "Hide only for full-screen media"
+        ]), in: contentView)
         #expect(checkbox.state == .off)
-        #expect(fullscreenCheckbox.state == .on)
-        #expect(fullscreenCheckbox.toolTip == L10n.tr(
-            "Reveal the bar from the screen edge in app full screen. Full-screen video stays unobstructed."
+        #expect(fullscreen.indexOfSelectedItem == 1)
+        #expect(fullscreen.toolTip == L10n.tr(
+            "Applies only to the full-screen display. Maximized windows keep the bar."
         ))
 
         let labels = recursiveSubviews(of: contentView).compactMap { ($0 as? NSTextField)?.stringValue }

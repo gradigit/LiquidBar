@@ -22,8 +22,60 @@ final class WindowListStabilizer {
     private var spaceChangeAt: CFAbsoluteTime? = nil
     private var lastNonEmpty: [WindowInfo] = []
 
-    init(config: Config = Config()) {
+    // Keep the last desktop independent of the visible Space. A transition can
+    // publish just the browser (or a new player ID) before fullscreen is known.
+    private var desktop: [UInt32: [WindowInfo]] = [:]
+    private var reducedAt: [UInt32: CFAbsoluteTime] = [:]
+    private let defaults: UserDefaults?
+    private var saved: [String: [String: String]]
+    private static let snapshotKey = "fullscreenDesktopWindows.v1"
+
+    init(config: Config = Config(), defaults: UserDefaults? = nil) {
+        self.defaults = defaults
+        saved = defaults?.dictionary(forKey: Self.snapshotKey) as? [String: [String: String]] ?? [:]
         self.config = config
+    }
+
+    func rememberDesktop(_ windows: [WindowInfo], displays: [UInt32], excluding: Set<UInt32>,
+                         now: CFAbsoluteTime) {
+        for display in displays where !excluding.contains(display) {
+            let rows = windows.filter { $0.monitorId.raw == display }
+            let key = String(display)
+            let oldCount = desktop[display]?.count ?? saved[key]?.count ?? 0
+            if rows.count < oldCount {
+                if reducedAt[display] == nil { reducedAt[display] = now }
+                if now - (reducedAt[display] ?? now) < 1.25 { continue }
+            }
+            reducedAt.removeValue(forKey: display)
+            let previous = desktop[display]
+            desktop[display] = rows
+            guard let defaults else { continue }
+            if let previous, previous.elementsEqual(rows, by: {
+                $0.id == $1.id && $0.bundleId == $1.bundleId
+            }) { continue }
+            // Never persist document names or page titles.
+            var owners: [String: String] = [:]
+            for row in rows where !row.bundleId.raw.isEmpty {
+                owners[String(row.id.raw)] = row.bundleId.raw
+            }
+            if saved[key] != owners {
+                saved[key] = owners
+                defaults.set(saved, forKey: Self.snapshotKey)
+            }
+        }
+    }
+
+    func desktopWindowIds(on displays: Set<UInt32>,
+                          restore: (UInt32, [String: String]) -> [WindowInfo]?) -> Set<UInt32> {
+        var ids = Set<UInt32>()
+        for display in displays {
+            reducedAt.removeValue(forKey: display)
+            if desktop[display] == nil, let owners = saved[String(display)], !owners.isEmpty {
+                desktop[display] = restore(display, owners)
+            }
+            if let rows = desktop[display] { ids.formUnion(rows.map { $0.id.raw }) }
+        }
+        return ids
     }
 
     func noteSpaceChange(now: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()) {
@@ -36,7 +88,7 @@ final class WindowListStabilizer {
         existingWindowIds: Set<UInt32>? = nil,
         now: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()
     ) -> [WindowInfo] {
-        if !retainingInventoryOnDisplayIds.isEmpty, !lastNonEmpty.isEmpty {
+        if !retainingInventoryOnDisplayIds.isEmpty {
             let merged = mergingRetainedInventory(
                 observed: observed,
                 displayIds: retainingInventoryOnDisplayIds,
@@ -97,10 +149,12 @@ final class WindowListStabilizer {
         merged.reserveCapacity(lastNonEmpty.count + observed.count)
         var includedIds = Set<UInt32>()
 
-        for previous in lastNonEmpty where displayIds.contains(previous.monitorId.raw) {
+        let lastById = Dictionary(lastNonEmpty.map { ($0.id.raw, $0) }, uniquingKeysWith: { a, _ in a })
+        let baseline = displayIds.sorted().flatMap { desktop[$0] ?? [] }
+        for previous in baseline + lastNonEmpty where displayIds.contains(previous.monitorId.raw) {
             let id = previous.id.raw
-            guard existingWindowIds?.contains(id) != false else { continue }
-            merged.append(observedById[id] ?? previous)
+            guard !includedIds.contains(id), existingWindowIds?.contains(id) != false else { continue }
+            merged.append(observedById[id] ?? lastById[id] ?? previous)
             includedIds.insert(id)
         }
 

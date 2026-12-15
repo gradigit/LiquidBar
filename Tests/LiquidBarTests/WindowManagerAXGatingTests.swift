@@ -294,6 +294,26 @@ struct WindowManagerAXGatingTests {
         #expect(WindowLogicalIdentity.deduped([chromeSurface, real]).map(\.id.raw) == [10])
     }
 
+    @Test func logicalIdentityKeepsWebAppOverTitledChromeWindow() {
+        // Maximized web app (title equals its app name) with an ordinary Chrome
+        // window inside it, or with identical maximized bounds. Both must stay.
+        let webApp = entry(
+            id: 10,
+            pid: 42,
+            bundleId: "com.google.Chrome.app.aaaabbbbccccddddeeeeffffgggghhhh",
+            title: "v2 ops console",
+            appName: "v2 ops console",
+            bounds: WindowBounds(x: 0, y: 30, width: 2560, height: 1378)
+        ).info
+        for bounds in [WindowBounds(x: 1056, y: 30, width: 1504, height: 1042), webApp.bounds] {
+            let browser = entry(id: 20, pid: 99, bundleId: "com.google.Chrome", title: "What's New",
+                                appName: "Google Chrome", bounds: bounds).info
+            #expect(!WindowLogicalIdentity.isLikelySameWindow(webApp, browser))
+            #expect(WindowLogicalIdentity.deduped([browser, webApp]).map(\.id.raw) == [20, 10])
+            #expect(WindowLogicalIdentity.deduped([webApp, browser]).map(\.id.raw) == [10, 20])
+        }
+    }
+
     @Test func logicalIdentityPreservesUnrelatedLowInformationSurface() {
         let real = entry(
             id: 10,

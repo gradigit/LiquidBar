@@ -22,8 +22,15 @@ SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 
 cd "$ROOT_DIR"
 
-swift build -c release >/dev/null
-BIN_DIR="$(swift build -c release --show-bin-path)"
+build_args=(-c release)
+if [[ -n "${LIQUIDBAR_BUILD_JOBS:-}" ]]; then
+  build_args+=(-j "$LIQUIDBAR_BUILD_JOBS" -Xswiftc -num-threads -Xswiftc "$LIQUIDBAR_BUILD_JOBS")
+fi
+if [[ -n "${LIQUIDBAR_BUILD_SCRATCH:-}" ]]; then
+  build_args+=(--scratch-path "$LIQUIDBAR_BUILD_SCRATCH")
+fi
+swift build "${build_args[@]}" >/dev/null
+BIN_DIR="$(swift build "${build_args[@]}" --show-bin-path)"
 BIN_PATH="${BIN_DIR}/LiquidBar"
 
 if [[ ! -x "$BIN_PATH" ]]; then
@@ -107,6 +114,7 @@ if [[ "$SIGN_IDENTITY" != "-" ]]; then
   codesign_args+=(--timestamp)
 fi
 
+bash "$ROOT_DIR/scripts/embed_liquidscope.sh" "$APP_PATH" "$BIN_DIR" "${codesign_args[@]}"
 codesign "${codesign_args[@]}" "$APP_PATH" >/dev/null
 codesign --verify --strict --verbose=2 "$APP_PATH" >/dev/null
 

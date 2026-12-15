@@ -8,6 +8,7 @@ import ApplicationServices
 final class WindowCommandService {
     enum Outcome: Equatable {
         case moved(CGRect)
+        case nothingToUndo, restoredWorkspace, failed
         case accessibilityNotTrusted
         case noFocusedWindow
         case noDisplay
@@ -29,6 +30,53 @@ final class WindowCommandService {
     private let configProvider: () -> Config
     private var registry: HotkeyRegistry?
     private var lastAction: LastAction?
+    private var cycleOrigin: CGRect?
+    private enum Change {
+        case window(AXUIElement, pid_t, CGRect)
+        case workspace([WorkspaceSlot])
+    }
+    private var history: [Change] = []
+    private(set) lazy var zones = ZoneDragController(bounds: placementBoundsProvider) { [weak self] element, pid, before, target in
+        guard let self else { return }
+        self.lastAction = nil
+        if let actual = AccessibilityService.setAXFrameForCommand(element, pid: pid, frame: target),
+           !WindowCommandGeometry.framesMatch(before, actual) {
+            self.remember(.window(element, pid, before))
+        }
+    }
+
+    private func remember(_ change: Change) {
+        if history.count >= 32 { history.removeFirst() }
+        history.append(change)
+    }
+
+    func showWorkspaces() {
+        zones.showEditor { [weak self] slots in
+            guard let self else { return "Window commands unavailable" }
+            let result = WorkspaceSlot.restore(slots, placement: self.placementBoundsProvider())
+            self.lastAction = nil
+            if !result.previous.isEmpty { self.remember(.workspace(result.previous)) }
+            return result.message
+        }
+    }
+
+    private func undo() -> Outcome {
+        lastAction = nil
+        while let change = history.popLast() {
+            switch change {
+            case let .window(element, pid, frame):
+                guard AccessibilityService.axFrame(of: element) != nil else { continue }
+                guard DisplayNumbering.currentDisplays().contains(where: { $0.frame.intersects(frame) }),
+                      let actual = AccessibilityService.setAXFrameForCommand(element, pid: pid, frame: frame)
+                else { remember(change); return .failed }
+                return .moved(actual)
+            case let .workspace(slots):
+                let result = WorkspaceSlot.restore(slots, placement: placementBoundsProvider(), exactOnly: true)
+                return result.success ? .restoredWorkspace : .failed
+            }
+        }
+        return .nothingToUndo
+    }
 
     /// Bindings that failed to register on the last `configure`, by command name.
     private(set) var hotkeyFailures: [String: OSStatus] = [:]
@@ -43,11 +91,14 @@ final class WindowCommandService {
 
     func configure(with config: Config) {
         guard config.windowCommandsEnabled else {
+            zones.stop()
+            history.removeAll()
             registry?.unregisterAll()
             hotkeyFailures = [:]
             lastAction = nil
             return
         }
+        zones.start()
         if registry == nil {
             registry = HotkeyRegistry { [weak self] name in
                 MainActor.assumeIsolated {
@@ -87,6 +138,7 @@ final class WindowCommandService {
 
     private func run(_ command: WindowCommand) -> Outcome {
         guard AXIsProcessTrusted() else { return .accessibilityNotTrusted }
+        if command == .undo { return undo() }
         guard let focused = AccessibilityService.focusedWindowForCommand() else { return .noFocusedWindow }
         guard let current = AccessibilityService.axFrame(of: focused.element) else { return .frameUnreadable }
 
@@ -120,21 +172,26 @@ final class WindowCommandService {
                 currentFrame: current,
                 lastAction: lastAction
             )
+            if repeatIndex == 0 { cycleOrigin = current }
             guard let frame = WindowCommandGeometry.targetFrame(
                 for: command,
                 in: sourceBounds,
-                repeatIndex: repeatIndex
+                repeatIndex: repeatIndex,
+                original: cycleOrigin
             ) else {
                 return .noDisplay
             }
             target = frame
         }
 
-        let achieved = AccessibilityService.setAXFrameForCommand(
+        guard let achieved = AccessibilityService.setAXFrameForCommand(
             focused.element,
             pid: focused.pid,
             frame: target
-        ) ?? target
+        ) else { return .failed }
+        if !WindowCommandGeometry.framesMatch(achieved, current) {
+            remember(.window(focused.element, focused.pid, current))
+        }
         lastAction = LastAction(
             command: command,
             element: focused.element,

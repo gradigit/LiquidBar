@@ -59,8 +59,9 @@ top; app controls stay at the bottom.
 CPU, GPU, memory, thermal, Codex, and Claude Code indicators can live inside the
 bar. Codex and Claude are independent, reorderable app-icon tiles that show the
 remaining percentage at a glance, reveal quota windows and reset times on hover,
-and open their app when clicked. Claude connects from Preferences without
-discarding an existing Claude Code status line. See
+and open their app when clicked. Connect Claude in **Preferences →
+Appearance → System Indicators → Claude Bridge** without discarding an
+existing Claude Code status line. See
 [AI Usage Indicators](docs/AI_USAGE_INDICATORS.md).
 
 ### Preferences
@@ -91,22 +92,39 @@ multi-monitor behavior, language, previews, permissions, diagnostics, and plugin
   treatments, hover states, and focus indicators tuned for modern macOS.
 - **System indicators:** CPU, GPU, RAM, optional temperature, and independent
   Codex and Claude Code usage-left tiles with compact presentation modes.
-  Hover CPU or RAM for the five largest consumers. Where local session records
-  identify an agent, the row includes its session and descendant processes.
-  Hover Claude or Codex for per-profile usage. Claude profiles appear as they
-  report through the status-line bridge. Codex also checks signed-in profiles
-  in named `.codex-*` homes and shows their sign-in status.
+  Hover a system puck for a live chart and nearby readings. CPU and RAM add
+  the five largest consumers from one shared sample, requested on approach.
+  Where local session records identify an agent, the row includes its session
+  and descendant processes. Hover Claude or Codex for per-profile usage. See
+  [AI Usage Indicators](docs/AI_USAGE_INDICATORS.md).
+- **LiquidScope** *(next release)*: click CPU, GPU or RAM to open a process
+  inspector with app grouping, a **Tree** view with subtree totals,
+  **Stop Tree**, agent sessions and storage checks. See
+  [LiquidScope](docs/LIQUIDSCOPE.md).
 - **Multi-monitor support:** choose all displays, main display only, or
-  per-display window behavior.
-- **Window commands (experimental, off by default):** global hotkeys for left,
-  right, top and bottom half, maximize, a centred "reasonable size", and sending
-  a window to the display on its left or right. Sizes stay above the bar, and
-  repeated presses cycle sizes (½ → ⅔ → ⅓ for left and right; half → right
-  quarter → left quarter for top and bottom). Enable it and number your
-  displays in **Preferences -> Windows**; keys live in `window_command_hotkeys`.
-- **Optional fullscreen access:** reveal the bar from its screen edge in regular
-  app full-screen Spaces without permanently covering app content. Known media
-  fullscreen surfaces stay unobstructed.
+  per-display window behavior. *(Next release)* On dense external displays,
+  such as a 32" 4K at native resolution, the bar grows to about the same
+  physical size as on a 27" QHD. Turn off **Enlarge bar on dense external
+  displays (e.g. 4K)** in **Preferences → General**, or set a scale per display
+  name with `display_bar_scales`, for example `{"Studio Display": 1.25}`.
+- **Window management** *(next release, off by default)*: hotkeys for halves,
+  maximize and sending windows between displays, Shift-drag snapping into
+  zones with Shift+Control to span zones, a full-screen zone editor, saved
+  workspaces and a layout per desktop. See
+  [Window Management](docs/WINDOW_MANAGEMENT.md).
+- **Full Screen** in **Preferences → General** hides the bar on the covered
+  display by default. Choose edge reveal for regular apps while protecting
+  browsers and players, or enable edge reveal everywhere. Browser protection
+  covers full-screen browsing as well as video. *(Next release)* Choose **Hide only for
+  full-screen media** to keep the bar visible in ordinary full-screen apps
+  and browsers. This recognizes dedicated players, separate browser player
+  surfaces and accessible videos filling the browser window. A site that
+  masks the video element may leave the bar visible.
+  Each display keeps its last desktop window list during fullscreen. To restore
+  that list after a relaunch, LiquidBar saves window IDs and bundle identifiers
+  locally and checks them against live windows. It needs to have seen the
+  desktop first. macOS still manages the underlying Spaces. A maximized window
+  below the menu bar alone does not trigger the full-screen policy.
 - **Custom items:** pinned apps, files, folders, URLs, spacers, launcher items,
   and user-defined tab groups.
 - **Stable pinned apps:** global pinned apps are the v1 default. Per-Space
@@ -126,6 +144,9 @@ multi-monitor behavior, language, previews, permissions, diagnostics, and plugin
 | Choose a tab in Ghostty or Terminal | Option-click the window or app group, or right-click and choose **Choose Terminal Tab…** |
 | Close a taskbar window | Middle-click its taskbar item |
 | Open preferences | Menu bar icon or taskbar context menu |
+| Snap a window into a zone *(next release)* | Hold Shift while dragging its title bar |
+| Span several zones *(next release)* | Hold Shift and Control while dragging |
+| Window commands *(next release, off by default)* | `⌃⌥←/→/↑/↓`, `⌃⌥⇧` + arrows, undo `⌃⌥⌘Z`. See [Window Management](docs/WINDOW_MANAGEMENT.md#window-commands) |
 
 The switcher hotkey is configurable. If you do not want LiquidBar to intercept
 Cmd-Tab, change `switcher_hotkey` or disable `switcher_enabled` in config.
@@ -136,7 +157,10 @@ LiquidBar can run with different feature sets, but the full taskbar/switcher
 experience uses macOS privacy permissions:
 
 - **Accessibility** is used for window actions such as focus, hide, minimize,
-  close, and optional window resizing around the bar.
+  close, and optional window resizing around the bar. Window commands, zone
+  snapping and workspace restore also use it to move and resize windows. While
+  zones are enabled, LiquidBar watches mouse button and modifier-key events
+  globally to detect a Shift-drag. It never records keystrokes.
 - **Screen Recording** is used to capture window thumbnails for previews and
   the switcher. LiquidBar uses static thumbnails, not a constant recording loop.
 - **Input Monitoring** is used only when a global shortcut needs to intercept
@@ -144,7 +168,9 @@ experience uses macOS privacy permissions:
 - **Automation** may appear for optional provider/media-control actions that
   control another app.
 
-Other system-facing features are narrower in scope: update checks read GitHub
+Other system-facing features are narrower in scope: the Codex and Claude tiles
+read only usage percentages (see [AI Usage Indicators](docs/AI_USAGE_INDICATORS.md)),
+desktop layouts read the macOS Spaces preferences, update checks read GitHub
 release metadata from the canonical `gradigit/LiquidBar` repository, Launch at
 Login uses a user-visible LaunchAgent, and Dock auto-hide changes the standard
 macOS Dock preference only when that setting is enabled.
@@ -172,6 +198,11 @@ Accessibility for window control, Screen Recording for thumbnails, and Input
 Monitoring for the Cmd-Tab switcher. See [Permissions And Trust](#permissions-and-trust)
 and [Release Trust](#release-trust) before installing unsigned/ad-hoc builds.
 
+If macOS says the app cannot be opened because it is from an unidentified
+developer, open **System Settings → Privacy & Security**, scroll to the message
+about LiquidBar and click **Open Anyway**. This is needed once for ad-hoc
+signed releases.
+
 ## Build And Run
 
 Run from source:
@@ -180,6 +211,17 @@ Run from source:
 swift build
 swift test -c debug
 swift run LiquidBar
+```
+
+`swift run` starts the bar without the bundled LiquidScope inspector. Build
+the app bundle below to include it.
+
+Console checks that open no windows, useful while you keep working:
+
+```sh
+./scripts/check_headless.sh      # bar, zones, usage parsing and more
+./scripts/check_scope.sh         # LiquidScope collector and attribution
+./scripts/check_scope_view.sh    # LiquidScope table and tree view, offscreen
 ```
 
 Build the real release-mode app bundle locally:
@@ -224,7 +266,7 @@ The v1 default config enables the icon-first taskbar, right-aligned system
 indicators, Cmd-Tab switcher, all-display switcher scope, and Liquid Glass
 styling. Developer performance logging is disabled by default.
 
-Change the app language in **Preferences -> General -> System -> Language**.
+Change the app language in **Preferences → General → System → Language**.
 Choose System, English, or Korean.
 
 Set `LIQUIDBAR_CONFIG_DIR` during development or tests to isolate config and
@@ -239,6 +281,9 @@ LIQUIDBAR_CONFIG_DIR="$(mktemp -d)" swift run LiquidBar
 - `CONTRIBUTING.md`: contribution workflow
 - `SECURITY.md`: security reporting, permissions, and release trust model
 - `docs/START_HERE.md`: fresh-session onboarding packet
+- `docs/WINDOW_MANAGEMENT.md`: window commands, zones, the zone editor and desktop layouts
+- `docs/LIQUIDSCOPE.md`: the bundled process inspector
+- `docs/AI_USAGE_INDICATORS.md`: Codex and Claude usage tiles and the Claude status-line bridge
 - `docs/ARCHITECTURE.md`: source map and runtime flow
 - `docs/DEVELOPMENT.md`: local setup and common development commands
 - `docs/TESTING.md`: SwiftPM, UI, visual regression, and release-oriented test flows
@@ -268,6 +313,12 @@ fullscreen, display-change, and window-identity hardening. Initial binaries may
 be ad-hoc signed and clearly labeled unsigned/ad-hoc while Developer ID
 notarization remains pending. Sidebar mode, provider plugins, per-Space pinning,
 and window layout memory remain experimental.
+
+`main` is ahead of the latest release. Features marked *next release* in this
+README are on `main` and not yet in the v1.1.0 download: LiquidScope, window
+management (commands, zones and the zone editor, workspaces and desktop
+layouts), bar scaling for dense displays, and Codex usage updates from session
+files.
 
 ## License
 

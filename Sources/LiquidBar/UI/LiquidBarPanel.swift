@@ -288,7 +288,40 @@ final class LiquidBarPanel: NSPanel {
         default:
             break
         }
+        if routePrimaryPressToBar(event) { return }
         super.sendEvent(event)
+    }
+
+    /// True while a primary press that started on the bar is delivered directly.
+    private var directPrimaryPress = false
+
+    /// The bar never becomes key, so AppKit's window-level mouse-down handling adds
+    /// nothing. After a display wake it was seen to divert clicks in the bottom ~3 pt
+    /// into a failed `makeKeyWindow` attempt without calling the view. Deliver the
+    /// whole down/drag/up sequence to the bar view instead.
+    private func routePrimaryPressToBar(_ event: NSEvent) -> Bool {
+        guard let bar = barView, let root = contentView?.superview ?? contentView else { return false }
+        return Self.routePrimaryPress(event, root: root, bar: bar, active: &directPrimaryPress)
+    }
+
+    static func routePrimaryPress(_ event: NSEvent, root: NSView, bar: NativeBarView, active: inout Bool) -> Bool {
+        switch event.type {
+        case .leftMouseDown:
+            guard let hit = root.hitTest(root.convert(event.locationInWindow, from: nil)),
+                  hit === bar || hit.isDescendant(of: bar) else { return false }
+            active = true
+            bar.mouseDown(with: event)
+            return true
+        case .leftMouseDragged where active:
+            bar.mouseDragged(with: event)
+            return true
+        case .leftMouseUp where active:
+            active = false
+            bar.mouseUp(with: event)
+            return true
+        default:
+            return false
+        }
     }
 
     private func barContentRect(in bounds: NSRect) -> NSRect {
@@ -664,9 +697,11 @@ final class LiquidBarPanel: NSPanel {
     }
 
     func setSpaceSuppressed(_ suppressed: Bool) {
-        guard isSpaceSuppressed != suppressed else { return }
+        // AppKit can order a panel back in while moving between Spaces.
+        guard isSpaceSuppressed != suppressed || (suppressed && isVisible) else { return }
         isSpaceSuppressed = suppressed
         if suppressed {
+            barView?.clearBarHover()
             orderOut(nil)
         } else {
             orderFrontRegardless()

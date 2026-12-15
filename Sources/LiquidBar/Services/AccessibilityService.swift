@@ -156,17 +156,10 @@ final class AccessibilityService {
             kCGNullWindowID
         ) as? [[CFString: Any]] else { return nil }
 
-        let ownPid = ProcessInfo.processInfo.processIdentifier
-        let ownSwitcherWindowIds = ownAppSwitcherWindowIds()
-        for surface in WindowServerSurface.surfaces(from: windowList) {
-            guard surface.layer == 0 else { continue }
-            if surface.pid == ownPid, !ownSwitcherWindowIds.contains(surface.windowId) {
-                continue
-            }
-            return (pid: surface.pid, windowId: surface.windowId)
-        }
-
-        return nil
+        guard let surface = WindowServerSurface.firstNormalWindow(
+            in: windowList, ownPid: getpid(), ownWindows: { ownAppSwitcherWindowIds() }
+        ) else { return nil }
+        return (pid: surface.pid, windowId: surface.windowId)
     }
 
     static func isOwnAppSwitcherWindow(_ window: NSWindow) -> Bool {
@@ -310,7 +303,7 @@ final class AccessibilityService {
         let needsResize: Bool
     }
 
-    struct RestorableWindowSnapshot: Equatable, Sendable {
+    struct RestorableWindowSnapshot: Codable, Equatable, Sendable {
         let pid: pid_t
         let bundleId: String
         let windowId: UInt32
@@ -862,6 +855,7 @@ final class AccessibilityService {
         }
 
         let appEl = AXUIElementCreateApplication(liveWindow.pid)
+        AXUIElementSetMessagingTimeout(appEl, 0.25)
         guard let axWindows = copyAXWindows(for: liveWindow.pid, appElement: appEl, cache: &axWindowsByPID) else {
             return WindowFrameRestoreResult(outcome: .accessibilityWindowsUnavailable)
         }
@@ -1189,11 +1183,8 @@ final class AccessibilityService {
             kCGNullWindowID
         ) as? [[CFString: Any]] else { return nil }
 
-        for surface in WindowServerSurface.surfaces(from: windowList) {
-            guard surface.windowId == windowId else { continue }
-            return (surface.pid, surface.frame, surface.title)
-        }
-        return nil
+        guard let surface = WindowServerSurface.find(windowId, in: windowList) else { return nil }
+        return (surface.pid, surface.frame, surface.title)
     }
 
     /// Find a window that may be off-screen (minimized/hidden)
@@ -1203,11 +1194,8 @@ final class AccessibilityService {
             kCGNullWindowID
         ) as? [[CFString: Any]] else { return nil }
 
-        for surface in WindowServerSurface.surfaces(from: windowList) {
-            guard surface.windowId == windowId else { continue }
-            return (surface.pid, surface.frame, surface.title)
-        }
-        return nil
+        guard let surface = WindowServerSurface.find(windowId, in: windowList) else { return nil }
+        return (surface.pid, surface.frame, surface.title)
     }
 
     private static func focusAXWindow(
@@ -1874,6 +1862,25 @@ extension AccessibilityService {
         return (window, pid)
     }
 
+    /// The app window whose frame matches a WindowServer frame. Tries the focused
+    /// window first, which is the dragged window in nearly every title-bar move.
+    static func windowElement(pid: pid_t, matching frame: CGRect) -> AXUIElement? {
+        guard AXIsProcessTrusted() else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        func matches(_ element: AXUIElement) -> Bool {
+            axFrame(of: element).map { framesAreClose($0, frame, tolerance: 6) } ?? false
+        }
+        var value: CFTypeRef?
+        if AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &value) == .success,
+           let focused = axElement(from: value), matches(focused) {
+            return focused
+        }
+        guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success,
+              let windows = value as? [AXUIElement] else { return nil }
+        return windows.first(where: matches)
+    }
+
     static func axFrame(of element: AXUIElement) -> CGRect? {
         guard let position = getAXPosition(element), let size = getAXSize(element) else { return nil }
         return CGRect(origin: position, size: size)
@@ -2033,5 +2040,87 @@ extension AccessibilityService {
             }
         }
         return moved
+    }
+}
+
+extension AccessibilityService {
+    // Hit-test geometry and roles only. A custom play button can be a sibling
+    // of the video instead of its descendant. Bound work independently of page size.
+    nonisolated static func confirmsVideo(_ probe: FullscreenProbe) -> Bool {
+        guard AXIsProcessTrusted() else { return false }
+        let app = AXUIElementCreateApplication(probe.pid)
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.08
+        let frame = probe.frame
+        let keys = [kAXRoleAttribute, kAXSubroleAttribute, kAXParentAttribute,
+                    kAXPositionAttribute, kAXSizeAttribute] as CFArray
+        var remaining = 14
+        func ready(_ element: AXUIElement) -> Bool {
+            let time = deadline - ProcessInfo.processInfo.systemUptime
+            guard time > 0.001, remaining > 0 else { return false }
+            AXUIElementSetMessagingTimeout(element, Float(min(time, 0.04)))
+            return true
+        }
+        func read(_ element: AXUIElement) -> (role: String, parent: AXUIElement?, rect: CGRect?)? {
+            guard ready(element) else { return nil }
+            remaining -= 1
+            var values: CFArray?
+            guard AXUIElementCopyMultipleAttributeValues(element, keys, [], &values) == .success,
+                  let values, let fields = values as? [Any], fields.count == 5,
+                  let role = fields[0] as? String else { return nil }
+            var origin = CGPoint.zero, size = CGSize.zero
+            var rect: CGRect?
+            if let pos = axValue(from: fields[3] as AnyObject), let dim = axValue(from: fields[4] as AnyObject),
+               AXValueGetValue(pos, .cgPoint, &origin), AXValueGetValue(dim, .cgSize, &size) {
+                rect = CGRect(origin: origin, size: size)
+            }
+            return (fields[1] as? String == "AXVideo" ? "AXVideo" : role, axElement(at: 2, in: values), rect)
+        }
+        var checkedGroup = false
+        for point in [CGPoint(x: frame.midX, y: frame.midY),
+                      CGPoint(x: frame.midX, y: frame.minY + frame.height * 0.32)] {
+            var hit: AXUIElement?
+            guard ready(app), AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success,
+                  var element = hit else { break }
+            for _ in 0..<7 {
+                guard let node = read(element) else { break }
+                if node.role == "AXVideo", let video = node.rect {
+                    if FullscreenProbe.fillsPlayer(video, in: frame) { return true }
+                    guard let parent = node.parent, let group = read(parent), group.role == "AXGroup" else { return false }
+                    return FullscreenProbe.isPresentedVideo(video, container: group.rect, in: frame)
+                }
+                if node.role == "AXWindow" || node.role == "AXWebArea" { break }
+                if !checkedGroup, node.role == "AXGroup", let rect = node.rect,
+                   FullscreenProbe.fillsPlayer(rect, in: frame), ready(element) {
+                    checkedGroup = true
+                    var children: CFArray?
+                    if AXUIElementCopyAttributeValues(element, kAXChildrenAttribute as CFString, 0, 5, &children) == .success,
+                       let children {
+                        for index in 0..<CFArrayGetCount(children) {
+                            guard let child = axElement(at: index, in: children), let item = read(child),
+                                  item.role == "AXVideo", let video = item.rect else { continue }
+                            if FullscreenProbe.isPresentedVideo(video, container: rect, in: frame) { return true }
+                        }
+                    }
+                }
+                guard let parent = node.parent else { break }
+                element = parent
+            }
+        }
+        return false
+    }
+
+    /// Match the actual frame so another fullscreen window from the same app on
+    /// a different monitor cannot hide the bar here. Run off the event loop.
+    nonisolated static func confirmsFullscreen(pid: pid_t, frame: CGRect) -> Bool {
+        guard AXIsProcessTrusted() else { return false }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.12)
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &value) == .success,
+              let window = axElement(from: value) else { return false }
+        AXUIElementSetMessagingTimeout(window, 0.12)
+        guard getAXBool(window, attribute: "AXFullScreen" as CFString) == true,
+              let origin = getAXPosition(window), let size = getAXSize(window) else { return false }
+        return framesAreClose(CGRect(origin: origin, size: size), frame, tolerance: 3)
     }
 }

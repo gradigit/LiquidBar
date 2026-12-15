@@ -19,8 +19,10 @@ final class TaskbarToolTipPanel: NSPanel {
 
     private let rootView = NSView()
     private let textLabel = NSTextField(labelWithString: "")
+    private let drawer: MetricDrawer?
 
-    init(theme: Theme, glassStyle: GlassStyle) {
+    init(theme: Theme, glassStyle: GlassStyle, dashboard: Bool = false) {
+        drawer = dashboard ? MetricDrawer() : nil
         super.init(
             contentRect: NSRect(x: 0, y: 0, width: 80, height: 28),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -46,7 +48,8 @@ final class TaskbarToolTipPanel: NSPanel {
         }
 
         rootView.wantsLayer = true
-        rootView.layer?.cornerRadius = Self.cornerRadius
+        let radius: CGFloat = dashboard ? 20 : Self.cornerRadius
+        rootView.layer?.cornerRadius = radius
         rootView.layer?.masksToBounds = true
         rootView.layer?.borderWidth = 0.5
         rootView.layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
@@ -57,11 +60,17 @@ final class TaskbarToolTipPanel: NSPanel {
             style: glassStyle,
             reduceTransparency: SystemAccessibilityPreferences.reduceTransparency,
             testSolidBackgroundLuma: nil,
-            cornerRadiusOverride: Self.cornerRadius
+            cornerRadiusOverride: radius
         ).view
         glass.frame = rootView.bounds
         glass.autoresizingMask = [.width, .height]
         rootView.addSubview(glass)
+        if let drawer {
+            drawer.frame = rootView.bounds
+            drawer.autoresizingMask = [.width, .height]
+            rootView.addSubview(drawer)
+            return
+        }
 
         textLabel.font = NSFont.systemFont(ofSize: 12, weight: .medium)
         textLabel.textColor = .labelColor
@@ -79,14 +88,21 @@ final class TaskbarToolTipPanel: NSPanel {
 
     func show(
         text: String,
+        dashboard: MetricDrawerContent? = nil,
         anchorRect: NSRect,
         on screen: NSScreen,
         position: Position,
         parentWindow: NSWindow
     ) {
-        let layout = textLayout(for: text)
-        let size = layout.panelSize
-        textLabel.frame = layout.labelFrame
+        let size: NSSize
+        if let drawer, let dashboard {
+            drawer.update(dashboard)
+            size = dashboard.size
+        } else {
+            let layout = textLayout(for: text)
+            size = layout.panelSize
+            textLabel.frame = layout.labelFrame
+        }
 
         let targetFrame = Self.frame(
             size: size,
@@ -94,7 +110,8 @@ final class TaskbarToolTipPanel: NSPanel {
             screenFrame: screen.frame,
             position: position
         )
-        setFrame(targetFrame, display: true)
+        if frame != targetFrame { setFrame(targetFrame, display: true) }
+        if isVisible && parent === parentWindow { return }
         level = NSWindow.Level(rawValue: parentWindow.level.rawValue + 1)
 
         if parent !== parentWindow {
@@ -104,9 +121,19 @@ final class TaskbarToolTipPanel: NSPanel {
 
         let wasVisible = isVisible
         let animate = !wasVisible && !SystemAccessibilityPreferences.reduceMotion
-        alphaValue = animate ? 0 : 1
+        alphaValue = animate && drawer == nil ? 0 : 1
         orderFrontRegardless()
         guard animate else { return }
+        if drawer != nil {
+            let vertical = position == .bottom || position == .top
+            let slide = CABasicAnimation(keyPath: vertical ? "transform.translation.y" : "transform.translation.x")
+            slide.fromValue = (position == .bottom || position == .left) ? -7 : 7
+            slide.toValue = 0
+            slide.duration = 0.13
+            slide.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            rootView.layer?.add(slide, forKey: "reveal")
+            return
+        }
 
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.10
@@ -116,6 +143,8 @@ final class TaskbarToolTipPanel: NSPanel {
     }
 
     func hide() {
+        drawer?.update(nil)
+        guard isVisible || parent != nil else { return }
         alphaValue = 0
         orderOut(nil)
         parent?.removeChildWindow(self)

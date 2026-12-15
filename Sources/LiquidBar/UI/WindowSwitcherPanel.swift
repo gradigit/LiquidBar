@@ -3,7 +3,7 @@ import QuartzCore
 
 @MainActor
 final class WindowSwitcherPanel: NSPanel {
-    private struct EntryMetrics {
+    private struct EntryMetrics: Equatable {
         var width: CGFloat
         var height: CGFloat
         var thumbnailHeight: CGFloat
@@ -99,6 +99,7 @@ final class WindowSwitcherPanel: NSPanel {
         private var subtitleBottomConstraint: NSLayoutConstraint!
         private var trackingArea: NSTrackingArea?
         private var selected = false
+        private var appliedMetrics: EntryMetrics?
         private var hovered = false
         private var currentScale: CGFloat = 1
         private var currentBackgroundAlpha: CGFloat = 0
@@ -296,22 +297,20 @@ final class WindowSwitcherPanel: NSPanel {
         }
 
         func update(entry: Entry, selected: Bool, metrics: EntryMetrics) {
-            iconView.image = entry.icon
-            if let thumbnail = entry.thumbnail {
-                thumbnailView.image = thumbnail
-            } else if thumbnailView.image == nil {
-                thumbnailView.image = nil
-            }
-            titleLabel.stringValue = entry.title
-            subtitleLabel.stringValue = entry.appName
-            alphaValue = entry.isDimmed ? 0.58 : 1.0
+            if iconView.image !== entry.icon { iconView.image = entry.icon }
+            updateThumbnail(entry.thumbnail)
+            if titleLabel.stringValue != entry.title { titleLabel.stringValue = entry.title }
+            if subtitleLabel.stringValue != entry.appName { subtitleLabel.stringValue = entry.appName }
+            let alpha: CGFloat = entry.isDimmed ? 0.58 : 1.0
+            if alphaValue != alpha { alphaValue = alpha }
+            guard appliedMetrics != metrics || self.selected != selected else { return }
             self.selected = selected
             apply(metrics: metrics, animateScale: false)
             updateChrome(animated: false)
         }
 
         func updateThumbnail(_ image: NSImage?) {
-            guard let image else { return }
+            guard let image, thumbnailView.image !== image else { return }
             thumbnailView.image = image
         }
 
@@ -327,6 +326,7 @@ final class WindowSwitcherPanel: NSPanel {
         }
 
         private func apply(metrics: EntryMetrics, animateScale: Bool) {
+            appliedMetrics = metrics
             widthConstraint.constant = metrics.width
             heightConstraint.constant = metrics.height
             thumbnailLeadingConstraint.constant = metrics.thumbnailInset
@@ -578,56 +578,43 @@ final class WindowSwitcherPanel: NSPanel {
         entryAspectRatioByWindowId = Dictionary(uniqueKeysWithValues: entries.map {
             ($0.windowId, Entry.normalizedAspectRatio($0.aspectRatio))
         })
-        if nextWindowIds == orderedWindowIds,
-           nextWindowIds.allSatisfy({ entryViews[$0] != nil }) {
-            for (index, entry) in entries.enumerated() {
-                let entryMetrics = metricsForEntry(at: index, entry: entry)
-                let view = entryViews[entry.windowId]
-                view?.update(
-                    entry: entry,
-                    selected: entry.windowId == selectedWindowId,
-                    metrics: entryMetrics
-                )
+        // A focus switch usually moves just one card. Apply removals before
+        // insertions and retain moved views so their images survive the move.
+        if nextWindowIds != orderedWindowIds {
+            for change in nextWindowIds.difference(from: orderedWindowIds) {
+                switch change {
+                case let .remove(_, id, _):
+                    guard let view = entryViews[id] else { continue }
+                    stackView.removeArrangedSubview(view)
+                    view.removeFromSuperview()
+                    if entryAspectRatioByWindowId[id] == nil { entryViews.removeValue(forKey: id) }
+                case let .insert(index, id, _):
+                    let view = entryViews[id] ?? EntryView(
+                        windowId: id,
+                        metrics: metricsForEntry(at: index, entry: entries[index]),
+                        floatingSurface: layoutStyle == .heroCarousel,
+                        usesCardGlass: layoutStyle == .heroCarousel
+                    )
+                    view.translatesAutoresizingMaskIntoConstraints = false
+                    view.onClick = { [weak self] windowId in
+                        self?.onEntryClick?(windowId)
+                    }
+                    entryViews[id] = view
+                    stackView.insertArrangedSubview(view, at: index)
+                }
             }
-            documentWidthConstraint?.constant = documentWidth(forEntryCount: entries.count, selectedIndex: boundedSelected)
-            documentView.needsLayout = true
-            effectContainer.setAccessibilityLabel("Window Switcher \(max(1, boundedSelected + 1)) of \(max(entries.count, 1))")
-            if ensureSelectedVisible {
-                documentView.layoutSubtreeIfNeeded()
-                ensureSelectedEntryVisible(index: boundedSelected, animated: false)
-            }
-            return
+            orderedWindowIds = nextWindowIds
         }
-
-        let reusableViews = entryViews
-        for view in stackView.arrangedSubviews {
-            stackView.removeArrangedSubview(view)
-            view.removeFromSuperview()
-        }
-        entryViews.removeAll(keepingCapacity: true)
-        orderedWindowIds = nextWindowIds
 
         for (index, entry) in entries.enumerated() {
-            let entryMetrics = metricsForEntry(at: index, entry: entry)
-            let view = reusableViews[entry.windowId] ?? EntryView(
-                windowId: entry.windowId,
-                metrics: entryMetrics,
-                floatingSurface: layoutStyle == .heroCarousel,
-                usesCardGlass: layoutStyle == .heroCarousel
+            entryViews[entry.windowId]?.update(
+                entry: entry,
+                selected: entry.windowId == selectedWindowId,
+                metrics: metricsForEntry(at: index, entry: entry)
             )
-            view.translatesAutoresizingMaskIntoConstraints = false
-            view.onClick = { [weak self] windowId in
-                self?.onEntryClick?(windowId)
-            }
-            let selected = (entry.windowId == selectedWindowId)
-            view.update(entry: entry, selected: selected, metrics: entryMetrics)
-            entryViews[entry.windowId] = view
-            stackView.addArrangedSubview(view)
         }
-
-        documentWidthConstraint?.constant = documentWidth(forEntryCount: entries.count, selectedIndex: boundedSelected)
-        documentView.needsLayout = true
-
+        let width = documentWidth(forEntryCount: entries.count, selectedIndex: boundedSelected)
+        if documentWidthConstraint?.constant != width { documentWidthConstraint?.constant = width }
         effectContainer.setAccessibilityLabel("Window Switcher \(max(1, boundedSelected + 1)) of \(max(entries.count, 1))")
         if ensureSelectedVisible {
             documentView.layoutSubtreeIfNeeded()
@@ -657,10 +644,6 @@ final class WindowSwitcherPanel: NSPanel {
         guard !isVisible else { return }
         update(entries: entries, selectedIndex: selectedIndex, ensureSelectedVisible: false)
         prepareFrame(on: screen)
-        contentView?.layoutSubtreeIfNeeded()
-        effectContainer.layoutSubtreeIfNeeded()
-        scrollView.layoutSubtreeIfNeeded()
-        scrollView.documentView?.layoutSubtreeIfNeeded()
     }
 
     func show(on screen: NSScreen?) {
@@ -706,6 +689,7 @@ final class WindowSwitcherPanel: NSPanel {
                 layer.add(spring, forKey: "liquidbar.switcher.springIn")
             }
         } else {
+            effectContainer.layer?.removeAnimation(forKey: "liquidbar.switcher.scaleOut")
             alphaValue = 1
             effectContainer.layer?.transform = CATransform3DIdentity
             orderFrontRegardless()
@@ -721,16 +705,16 @@ final class WindowSwitcherPanel: NSPanel {
             min(visibleFrame.width - 30, metrics.maxPanelWidth, visibleFrame.width * metrics.maxVisibleWidthFraction)
         )
         let minWidth = min(metrics.minPanelWidth, maxWidth)
-        let naturalW = metrics.panelInset * 2 + documentWidth(forEntryCount: max(orderedWindowIds.count, 1), selectedIndex: selectedIndex)
+        let contentWidth = documentWidthConstraint?.constant ?? documentWidth(
+            forEntryCount: max(orderedWindowIds.count, 1), selectedIndex: selectedIndex
+        )
+        let naturalW = metrics.panelInset * 2 + contentWidth
         let width = max(minWidth, min(maxWidth, naturalW))
         let height = metrics.panelHeight
 
-        setFrame(NSRect(x: 0, y: 0, width: width, height: height), display: false)
-        let origin = NSPoint(
-            x: visibleFrame.midX - width / 2,
-            y: visibleFrame.midY - height / 2
-        )
-        setFrameOrigin(origin)
+        let targetFrame = NSRect(x: visibleFrame.midX - width / 2, y: visibleFrame.midY - height / 2,
+                                 width: width, height: height)
+        if frame != targetFrame { setFrame(targetFrame, display: false) }
         ensureSelectedEntryVisible(index: selectedIndex, animated: false)
     }
 

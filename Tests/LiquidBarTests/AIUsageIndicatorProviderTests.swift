@@ -125,7 +125,7 @@ struct AIUsageIndicatorProviderTests {
         #expect(CLI.claudeStatusLineText(snapshot).contains("7d 59% left"))
     }
 
-    @Test func staleOrResetCacheIsNotPresented() throws {
+    @Test func staleCacheIsNotPresentedAndResetCacheShowsFullQuota() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("liquidbar-ai-stale-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -140,7 +140,12 @@ struct AIUsageIndicatorProviderTests {
 
         #expect(AIUsageCache.read(service: .codex, directory: directory, maxAge: 500, now: Date(timeIntervalSince1970: 1_400)) != nil)
         #expect(AIUsageCache.read(service: .codex, directory: directory, maxAge: 500, now: Date(timeIntervalSince1970: 1_600)) == nil)
-        #expect(AIUsageCache.read(service: .codex, directory: directory, now: Date(timeIntervalSince1970: 2_001)) == nil)
+        // After its reset the window is known to be back at full quota.
+        let reset = try #require(AIUsageCache.read(service: .codex, directory: directory, now: Date(timeIntervalSince1970: 2_001)))
+        #expect(reset.weekly?.remainingPercent == 100)
+        #expect(reset.weekly?.resetsAt == Date(timeIntervalSince1970: 2_000 + 604_800))
+        #expect(AIUsageCache.read(service: .codex, directory: directory,
+                                  now: fetchedAt.addingTimeInterval(AIUsageSnapshot.maximumAge + 1)) == nil)
     }
 
     @Test func codexCacheCanBeClearedAfterLogout() throws {
