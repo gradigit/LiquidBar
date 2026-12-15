@@ -1208,6 +1208,8 @@ final class EventLoop {
 
             // Update known state
             knownWindowIds = liveWindowIds
+            onScreenBarWindowIds = Set(windowStateStore.getWindows().lazy
+                .filter { !$0.isHidden && !$0.isMinimized }.map(\.id.raw))
             updateWindowPositions(windows)
             maybeRefreshWindowLayoutMemoryStableSnapshot(now: now, observedWindowCount: windows.count)
 
@@ -2415,23 +2417,49 @@ final class EventLoop {
         return ids
     }
 
-    /// WindowServer can still list a window for a moment after its app reports the close.
-    /// Re-check shortly instead of waiting for the 0.8 to 2 s fallback poll. Runs only
-    /// after a close, so idle cost is unchanged.
+    /// After an app reports a destroyed element, WindowServer can keep listing a closed
+    /// window for a moment, so the poll that follows may still see it and the next one is
+    /// up to 2 s away. Watch the on-screen list cheaply (one WindowServer read, no AX) and
+    /// refresh as soon as a window that was on screen at the last poll is gone. Destroyed
+    /// tooltips and menus cost at most these reads, never a full refresh.
     private let closeFollowUp = WindowRefreshQueue()
-    nonisolated static let closeFollowUpDelays: [TimeInterval] = [0.06, 0.12, 0.25]
+    nonisolated static let closeFollowUpDelays: [TimeInterval] = [0.03, 0.07, 0.15, 0.25]
+    /// Bar windows that were on screen at the last poll.
+    private var onScreenBarWindowIds: Set<UInt32> = []
 
-    private func scheduleCloseFollowUps(step: Int = 0) {
-        guard step < Self.closeFollowUpDelays.count, !isPollingPausedWhileInactive else { return }
+    private func startCloseWatch() {
         // A chain already running covers this close too. Restarting it would let a busy
         // app keep pushing the first check back.
-        if step == 0, closeFollowUp.isPending { return }
+        guard !closeFollowUp.isPending else { return }
+        scheduleCloseWatch(step: 0)
+    }
+
+    private func scheduleCloseWatch(step: Int) {
+        guard step < Self.closeFollowUpDelays.count, !isPollingPausedWhileInactive,
+              !onScreenBarWindowIds.isEmpty else { return }
         closeFollowUp.schedule(after: Self.closeFollowUpDelays[step]) { [weak self] in
             guard let self else { return }
-            self.markWindowRefreshNeeded(invalidateCaches: false)
-            self.pollAndUpdate(forceRender: false)
-            self.scheduleCloseFollowUps(step: step + 1)
+            let onScreen = Self.onScreenWindowIds()
+            if Self.barWindowVanished(baseline: self.onScreenBarWindowIds, onScreen: onScreen) {
+                self.markWindowRefreshNeeded(invalidateCaches: false)
+                self.pollAndUpdate(forceRender: false)
+            } else {
+                self.scheduleCloseWatch(step: step + 1)
+            }
         }
+    }
+
+    /// True when a window that was on screen at the last poll no longer is. Nil means
+    /// the list could not be read, which never triggers a refresh.
+    nonisolated static func barWindowVanished(baseline: Set<UInt32>, onScreen: Set<UInt32>?) -> Bool {
+        guard let onScreen, !onScreen.isEmpty else { return false }
+        return !baseline.isSubset(of: onScreen)
+    }
+
+    nonisolated static func onScreenWindowIds() -> Set<UInt32>? {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+            as? [[CFString: Any]] else { return nil }
+        return Set(list.compactMap { ($0[kCGWindowNumber as CFString] as? NSNumber)?.uint32Value })
     }
 
     /// Processes that just reported window destruction over AX, or quit.
@@ -5714,10 +5742,7 @@ final class EventLoop {
     private func handleAXEventBatch(_ batch: AXObserverService.EventBatch) {
         if batch.reasons.contains(.windowDestroyed) {
             noteWindowDestroySources(batch.sourcePids)
-            scheduleCloseFollowUps()
-        } else if batch.reasons.contains(.unknownDestroyed) {
-            // No recorded windows for this app: keep the earlier close signal, not the urgency.
-            noteWindowDestroySources(batch.sourcePids)
+            startCloseWatch()
         }
         if Self.shouldCancelWindowLayoutMemoryRestoreForUserDrag(
             isRestoreActive: isWindowLayoutMemoryRestoreActive,
@@ -5734,7 +5759,7 @@ final class EventLoop {
         if batch.triggersWindowAdjustmentCheck {
             pendingAXWindowAdjustmentCheck = true
         }
-        if batch.invalidatesVideoProbes {
+        if batch.requiresImmediateRefresh {
             panelManager.videoProbes.invalidate(sources: batch.sourcePids)
         }
         retryFinderCreationIfNeeded(batch)

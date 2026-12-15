@@ -597,6 +597,12 @@ enum HeadlessChecks {
         precondition(EventLoop.stillInactive([sleep, session], displaysAsleep: false, sessionOnConsole: false) == [session])
         precondition(EventLoop.stillInactive([session], displaysAsleep: true, sessionOnConsole: true).isEmpty)
         print("PASS pause reasons follow the live display and session state")
+        precondition(EventLoop.barWindowVanished(baseline: [1, 2], onScreen: [1, 2, 3]) == false)
+        precondition(EventLoop.barWindowVanished(baseline: [1, 2], onScreen: [1, 3]))
+        precondition(EventLoop.barWindowVanished(baseline: [1], onScreen: nil) == false, "unreadable list never refreshes")
+        precondition(EventLoop.barWindowVanished(baseline: [1], onScreen: []) == false, "empty list during a Space switch")
+        precondition(EventLoop.onScreenWindowIds() != nil)
+        print("PASS close watch triggers only when an on-screen bar window disappears")
         // The real WindowServer lookup, read only: it must return the frame of a listed window.
         if let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[CFString: Any]],
            let entry = list.first(where: { ($0[kCGWindowLayer as CFString] as? Int) == 0 }),

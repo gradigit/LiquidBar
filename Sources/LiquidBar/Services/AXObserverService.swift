@@ -48,13 +48,7 @@ final class AXObserverService {
 
     enum EventReason: Hashable, Sendable {
         case windowCreated
-        /// A window the app showed was destroyed.
         case windowDestroyed
-        /// Any other element (tooltip, menu, popover, web content) was destroyed.
-        case elementDestroyed
-        /// An element of an app with no recorded windows was destroyed. It may have been
-        /// a window, so it still counts as a close signal, without the urgent path.
-        case unknownDestroyed
         case windowMoved
         case windowResized
         case windowMiniaturized
@@ -85,15 +79,8 @@ final class AXObserverService {
             self.observedGeometryChangeWhilePrimaryButtonDown = observedGeometryChangeWhilePrimaryButtonDown
         }
 
-        /// The reasons that invalidated video probes before window closes became urgent.
-        var invalidatesVideoProbes: Bool {
-            reasons.contains(.windowCreated) || reasons.contains(.focusChanged)
-                || reasons.contains(.mainWindowChanged)
-                || (!observedGeometryChangeWhilePrimaryButtonDown && reasons.contains(.windowResized))
-        }
-
         var requiresImmediateRefresh: Bool {
-            reasons.contains(.windowCreated) || reasons.contains(.windowDestroyed) || reasons.contains(.focusChanged)
+            reasons.contains(.windowCreated) || reasons.contains(.focusChanged)
                 || reasons.contains(.mainWindowChanged)
                 || (!observedGeometryChangeWhilePrimaryButtonDown && reasons.contains(.windowResized))
         }
@@ -109,8 +96,6 @@ final class AXObserverService {
             !reasons.isDisjoint(with: [
                 .windowCreated,
                 .windowDestroyed,
-                .elementDestroyed,
-                .unknownDestroyed,
                 .windowMiniaturized,
                 .windowDeminiaturized,
                 .applicationHidden,
@@ -185,40 +170,6 @@ final class AXObserverService {
     }
 
     private var entriesByPid: [pid_t: Entry] = [:]
-
-    /// Window elements each observed app has shown. The destroyed notification fires for
-    /// every element, so only a match here counts as a window close. Read from the AX
-    /// callback, so guarded by a lock.
-    private let knownWindowsLock = NSLock()
-    nonisolated(unsafe) private var knownWindowsByPid: [pid_t: [AXUIElement]] = [:]
-    nonisolated static let maxKnownWindowsPerApp = 64
-
-    nonisolated private func rememberWindow(_ element: AXUIElement, pid: pid_t) {
-        knownWindowsLock.lock()
-        defer { knownWindowsLock.unlock() }
-        var windows = knownWindowsByPid[pid] ?? []
-        guard !windows.contains(where: { CFEqual($0, element) }) else { return }
-        windows.append(element)
-        if windows.count > Self.maxKnownWindowsPerApp { windows.removeFirst(windows.count - Self.maxKnownWindowsPerApp) }
-        knownWindowsByPid[pid] = windows
-    }
-
-    /// Classifies a destroyed element of `pid`, removing it when it was a recorded window.
-    nonisolated private func classifyDestroyed(_ element: AXUIElement, pid: pid_t) -> EventReason {
-        knownWindowsLock.lock()
-        defer { knownWindowsLock.unlock() }
-        guard var windows = knownWindowsByPid[pid], !windows.isEmpty else { return .unknownDestroyed }
-        guard let index = windows.firstIndex(where: { CFEqual($0, element) }) else { return .elementDestroyed }
-        windows.remove(at: index)
-        knownWindowsByPid[pid] = windows
-        return .windowDestroyed
-    }
-
-    nonisolated private func forgetApp(_ pid: pid_t) {
-        knownWindowsLock.lock()
-        knownWindowsByPid.removeValue(forKey: pid)
-        knownWindowsLock.unlock()
-    }
     var hasInstalledObservers: Bool { !entriesByPid.isEmpty }
     private var observerBackoff = ObserverBackoffState()
     private var onEvent: EventHandler?
@@ -455,19 +406,11 @@ final class AXObserverService {
 
         guard !registered.isEmpty else { return nil }
 
-        // Seed the app's current windows. Later ones arrive through created and focus events.
-        var value: CFTypeRef?
-        if AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &value) == .success,
-           let windows = value as? [AXUIElement] {
-            for window in windows.prefix(Self.maxKnownWindowsPerApp) { rememberWindow(window, pid: pid) }
-        }
-
         return Entry(observer: observer, appElement: appElement, notifications: registered)
     }
 
     private func removeObserver(for pid: pid_t) {
         guard let entry = entriesByPid.removeValue(forKey: pid) else { return }
-        forgetApp(pid)
 
         for note in entry.notifications {
             _ = AXObserverRemoveNotification(entry.observer, entry.appElement, note as CFString)
@@ -511,22 +454,7 @@ final class AXObserverService {
         // Coalesce updates on the main actor.
         var pid: pid_t = 0
         let sourcePid: pid_t? = AXUIElementGetPid(element, &pid) == .success && pid > 0 ? pid : nil
-        var reason = Self.reason(for: notification)
-        if let sourcePid {
-            switch notification {
-            case kAXWindowCreatedNotification, kAXFocusedWindowChangedNotification, kAXMainWindowChangedNotification,
-                 kAXWindowMovedNotification, kAXWindowResizedNotification,
-                 kAXWindowMiniaturizedNotification, kAXWindowDeminiaturizedNotification:
-                // For these the element is the window itself.
-                rememberWindow(element, pid: sourcePid)
-            case kAXUIElementDestroyedNotification:
-                reason = classifyDestroyed(element, pid: sourcePid)
-            default:
-                break
-            }
-        } else if reason == .windowDestroyed {
-            reason = .elementDestroyed
-        }
+        let reason = Self.reason(for: notification)
         let observedGeometryChangeWhilePrimaryButtonDown =
             (reason == .windowMoved || reason == .windowResized)
             && MouseTracker.isPrimaryButtonDown
@@ -561,8 +489,7 @@ final class AXObserverService {
         let finderFocus = sourcePid != nil && sourcePid == finderPID &&
             (reason == .mainWindowChanged || reason == .focusChanged)
         let resize = reason == .windowResized && !observedGeometryChangeWhilePrimaryButtonDown
-        // A closed window should leave the bar at once; the close animation waits on this.
-        let urgent = reason == .windowCreated || reason == .windowDestroyed || finderFocus || resize
+        let urgent = reason == .windowCreated || finderFocus || resize
         let promote = finderFocus && !pendingFinderFocus
         pendingFinderFocus = pendingFinderFocus || finderFocus
         guard firstReason || (urgent && inserted) || promote else { return }
@@ -575,11 +502,7 @@ final class AXObserverService {
         events.schedule(after: delay) { [weak self] in
             guard let self else { return }
             self.lastFlushAt = CFAbsoluteTimeGetCurrent()
-            // Creations and closes share the urgent spacing, so a burst of closes
-            // (an app quitting with many windows) cannot flood the main thread.
-            if self.pendingReasons.contains(.windowCreated) || self.pendingReasons.contains(.windowDestroyed) {
-                self.lastCreationAt = self.lastFlushAt
-            }
+            if self.pendingReasons.contains(.windowCreated) { self.lastCreationAt = self.lastFlushAt }
             if self.pendingReasons.contains(.windowResized) { self.lastResizeAt = self.lastFlushAt }
             if self.pendingFinderFocus { self.lastFinderFocusAt = self.lastFlushAt }
             self.pendingFinderFocus = false
