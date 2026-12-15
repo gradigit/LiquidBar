@@ -56,30 +56,61 @@ enum DisplayNumbering {
         assignments: [DisplayNumberAssignment]
     ) -> [CGDirectDisplayID: Int] {
         let origin = referenceOrigin(displays)
-        var pairs: [(cost: Double, displayId: CGDirectDisplayID, number: Int)] = []
+        func compatible(_ display: DisplayDescriptor, _ assignment: DisplayNumberAssignment) -> Bool {
+            guard display.vendor == assignment.vendor, display.model == assignment.model else { return false }
+            return display.serial == 0 || assignment.serial == 0 || display.serial == assignment.serial
+        }
+        func offset(_ display: DisplayDescriptor) -> CGPoint {
+            CGPoint(x: Double(display.frame.minX - origin.x), y: Double(display.frame.minY - origin.y))
+        }
+        // Greedy lowest-cost matching with every current position moved by `shift`.
+        func match(shift: CGPoint) -> (result: [CGDirectDisplayID: Int], cost: Double) {
+            var pairs: [(cost: Double, displayId: CGDirectDisplayID, number: Int)] = []
+            for display in displays {
+                for assignment in assignments where compatible(display, assignment) {
+                    let dx = Double(offset(display).x + shift.x) - assignment.offsetX
+                    let dy = Double(offset(display).y + shift.y) - assignment.offsetY
+                    var cost = (dx * dx + dy * dy).squareRoot()
+                    if display.uuid != assignment.uuid { cost += uuidMismatchCost }
+                    pairs.append((cost, display.displayId, assignment.number))
+                }
+            }
+            pairs.sort {
+                if $0.cost != $1.cost { return $0.cost < $1.cost }
+                if $0.number != $1.number { return $0.number < $1.number }
+                return $0.displayId < $1.displayId
+            }
+            var result: [CGDirectDisplayID: Int] = [:]
+            var used = Set<Int>()
+            var total = 0.0
+            for pair in pairs where result[pair.displayId] == nil && !used.contains(pair.number) {
+                result[pair.displayId] = pair.number
+                used.insert(pair.number)
+                total += pair.cost
+            }
+            return (result, total)
+        }
+        // macOS re-bases global coordinates when the built-in display goes away (lid
+        // closed), so saved offsets can all be off by one shift. Try the shifts that line
+        // up each compatible pair and keep the one that matches most displays most closely.
+        var shifts = [CGPoint.zero]
         for display in displays {
-            for assignment in assignments {
-                guard display.vendor == assignment.vendor, display.model == assignment.model else { continue }
-                if display.serial != 0, assignment.serial != 0, display.serial != assignment.serial { continue }
-                let dx = Double(display.frame.minX - origin.x) - assignment.offsetX
-                let dy = Double(display.frame.minY - origin.y) - assignment.offsetY
-                var cost = (dx * dx + dy * dy).squareRoot()
-                if display.uuid != assignment.uuid { cost += uuidMismatchCost }
-                pairs.append((cost, display.displayId, assignment.number))
+            for assignment in assignments where compatible(display, assignment) {
+                shifts.append(CGPoint(x: assignment.offsetX - offset(display).x,
+                                      y: assignment.offsetY - offset(display).y))
             }
         }
-        pairs.sort {
-            if $0.cost != $1.cost { return $0.cost < $1.cost }
-            if $0.number != $1.number { return $0.number < $1.number }
-            return $0.displayId < $1.displayId
+        var best = match(shift: .zero)
+        for shift in shifts.dropFirst() {
+            let candidate = match(shift: shift)
+            if candidate.result.count > best.result.count
+                || (candidate.result.count == best.result.count && candidate.cost < best.cost - 0.5) {
+                best = candidate
+            }
         }
 
-        var result: [CGDirectDisplayID: Int] = [:]
-        var usedNumbers = Set<Int>()
-        for pair in pairs where result[pair.displayId] == nil && !usedNumbers.contains(pair.number) {
-            result[pair.displayId] = pair.number
-            usedNumbers.insert(pair.number)
-        }
+        var result = best.result
+        var usedNumbers = Set(result.values)
 
         // Numbers saved for displays that are not connected stay reserved for them.
         usedNumbers.formUnion(assignments.map(\.number))

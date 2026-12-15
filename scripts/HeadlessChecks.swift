@@ -576,6 +576,16 @@ enum HeadlessChecks {
         let older = root.appendingPathComponent("2026/12/15/rollout-b.jsonl").path
         try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -60)], ofItemAtPath: older)
         precondition(CodexRolloutWatcher.newestRollout(in: root)?.lastPathComponent == "rollout-c.jsonl")
+        // Start and stop the watcher while files change. Must never touch a freed watcher.
+        let liveRollout = root.appendingPathComponent("2026/12/15/rollout-live.jsonl")
+        for cycle in 0..<25 {
+            var watcher: CodexRolloutWatcher? = CodexRolloutWatcher(sessionsDirectory: root) { _ in }
+            watcher?.start()
+            try Data((line("2026-12-15T10:00:\(String(format: "%02d", cycle)).000Z", Double(cycle)) + "\n").utf8).write(to: liveRollout)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.004))
+            watcher?.stop()
+            watcher = nil
+        }
         print("PASS usage accuracy: reset rollover, stale cutoff, Codex rollout tail parsing and newest session")
     }
 
@@ -610,6 +620,24 @@ enum HeadlessChecks {
         let lenient = try! decoder.decode(Config.self, from: JSONSerialization.data(withJSONObject: object))
         precondition(lenient.windowCommandHotkeys.map(\.command) == [.leftHalf] && lenient.taskbarPosition == .top)
         print("PASS unknown hotkey entries are skipped, the rest of the config loads")
+        // Lid closed: two identical externals keep their numbers after macOS re-bases coordinates.
+        func screen(_ id: UInt32, _ uuid: String, _ frame: CGRect, builtIn: Bool = false) -> DisplayDescriptor {
+            DisplayDescriptor(displayId: id, uuid: uuid, name: builtIn ? "Built-in" : "Monitor", vendor: builtIn ? 1 : 2,
+                              model: builtIn ? 1 : 7, serial: 0, frame: frame, isBuiltin: builtIn, isMain: id == 1)
+        }
+        let open = [screen(1, "L", CGRect(x: 0, y: 0, width: 1710, height: 1112), builtIn: true),
+                    screen(2, "A", CGRect(x: -2560, y: -1440, width: 2560, height: 1440)),
+                    screen(3, "B", CGRect(x: 0, y: -1440, width: 2560, height: 1440))]
+        let saved = DisplayNumbering.assignments(displays: open, numbers: [1: 1, 2: 2, 3: 3])
+        let closed = [screen(2, "A", CGRect(x: 0, y: 0, width: 2560, height: 1440)),
+                      screen(3, "B", CGRect(x: 2560, y: 0, width: 2560, height: 1440))]
+        let numbers = DisplayNumbering.resolveNumbers(displays: closed, assignments: saved)
+        precondition(numbers == [2: 2, 3: 3], "lid closed numbering \(numbers)")
+        // Same lid-closed layout with swapped UUIDs still follows position.
+        let swapped = [screen(2, "B", closed[0].frame), screen(3, "A", closed[1].frame)]
+        precondition(DisplayNumbering.resolveNumbers(displays: swapped, assignments: saved) == [2: 2, 3: 3])
+        precondition(DisplayNumbering.resolveNumbers(displays: open, assignments: saved) == [1: 1, 2: 2, 3: 3])
+        print("PASS display numbers survive the lid closing and swapped UUIDs")
     }
 
     static func checkDisplayScale() {

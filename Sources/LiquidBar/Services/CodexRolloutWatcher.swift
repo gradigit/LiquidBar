@@ -10,6 +10,7 @@ final class CodexRolloutWatcher: @unchecked Sendable {
     private let sessionsDirectory: URL
     private let handler: Handler
     private let queue = DispatchQueue(label: "com.gradigit.LiquidBar.codex-rollout", qos: .utility)
+    private static let queueKey = DispatchSpecificKey<Bool>()
     private var stream: FSEventStreamRef?
 
     /// Enough for several turns of tool output after the last rate-limit record.
@@ -18,6 +19,7 @@ final class CodexRolloutWatcher: @unchecked Sendable {
     init(sessionsDirectory: URL = CodexRolloutWatcher.defaultSessionsDirectory, handler: @escaping Handler) {
         self.sessionsDirectory = sessionsDirectory
         self.handler = handler
+        queue.setSpecific(key: Self.queueKey, value: true)
     }
 
     deinit { stop() }
@@ -55,12 +57,19 @@ final class CodexRolloutWatcher: @unchecked Sendable {
         }
     }
 
+    /// Waits for a callback already running on `queue`, so none can touch this
+    /// watcher after its owner releases it.
     func stop() {
         guard let stream else { return }
-        FSEventStreamStop(stream)
-        FSEventStreamInvalidate(stream)
-        FSEventStreamRelease(stream)
         self.stream = nil
+        let teardown = {
+            FSEventStreamStop(stream)
+            FSEventStreamInvalidate(stream)
+            FSEventStreamRelease(stream)
+        }
+        // Already on the queue (a final release inside a callback): no callback can
+        // be running concurrently, and waiting on the queue would deadlock.
+        if DispatchQueue.getSpecific(key: Self.queueKey) == true { teardown() } else { queue.sync(execute: teardown) }
     }
 
     private func handle(_ paths: [String]) {
