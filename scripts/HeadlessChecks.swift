@@ -602,6 +602,10 @@ enum HeadlessChecks {
         precondition(EventLoop.barWindowVanished(baseline: [1], onScreen: nil) == false, "unreadable list never refreshes")
         precondition(EventLoop.barWindowVanished(baseline: [1], onScreen: []) == false, "empty list during a Space switch")
         precondition(EventLoop.onScreenWindowIds() != nil)
+        // A later close extends a running watch, never past its cap.
+        precondition(abs(EventLoop.extendedCloseWatch(until: 10.5, startedAt: 10, now: 10.3) - 10.8) < 1e-9)
+        precondition(abs(EventLoop.extendedCloseWatch(until: 11.9, startedAt: 10, now: 11.8) - 12) < 1e-9)
+        precondition(abs(EventLoop.extendedCloseWatch(until: 10.5, startedAt: 10, now: 10.1) - 10.6) < 1e-9)
         print("PASS close watch triggers only when an on-screen bar window disappears")
         // The real WindowServer lookup, read only: it must return the frame of a listed window.
         if let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[CFString: Any]],

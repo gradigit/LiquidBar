@@ -133,6 +133,7 @@ final class WindowManager {
         let onScreenList = CGWindowListCopyWindowInfo(onScreenOptions, kCGNullWindowID) as? [[CFString: Any]] ?? []
         if !onScreenList.isEmpty {
             fullscreenWindowListSnapshot = onScreenList
+            lastOnScreenWindowIds = Self.windowIds(in: onScreenList)
         }
         var windowList = onScreenList
         var usingAllFallback = false
@@ -295,6 +296,9 @@ final class WindowManager {
     /// Transfers the on-screen WindowServer snapshot captured by the latest
     /// enumeration so fullscreen classification does not issue the same query
     /// twice in one poll.
+    /// Window IDs WindowServer listed as on screen at the last enumeration.
+    private(set) var lastOnScreenWindowIds: Set<UInt32> = []
+
     func takeFullscreenWindowListSnapshot() -> [[CFString: Any]]? {
         defer { fullscreenWindowListSnapshot = nil }
         return fullscreenWindowListSnapshot

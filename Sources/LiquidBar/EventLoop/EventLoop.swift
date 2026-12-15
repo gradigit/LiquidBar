@@ -1208,8 +1208,9 @@ final class EventLoop {
 
             // Update known state
             knownWindowIds = liveWindowIds
-            onScreenBarWindowIds = Set(windowStateStore.getWindows().lazy
-                .filter { !$0.isHidden && !$0.isMinimized }.map(\.id.raw))
+            // Only windows WindowServer really listed on screen. The store also retains
+            // windows behind fullscreen apps and during Space transitions.
+            onScreenBarWindowIds = liveWindowIds.intersection(windowManager.lastOnScreenWindowIds)
             updateWindowPositions(windows)
             maybeRefreshWindowLayoutMemoryStableSnapshot(now: now, observedWindowCount: windows.count)
 
@@ -2423,29 +2424,46 @@ final class EventLoop {
     /// refresh as soon as a window that was on screen at the last poll is gone. Destroyed
     /// tooltips and menus cost at most these reads, never a full refresh.
     private let closeFollowUp = WindowRefreshQueue()
-    nonisolated static let closeFollowUpDelays: [TimeInterval] = [0.03, 0.07, 0.15, 0.25]
+    /// First checks come quickly, later ones every 100 ms.
+    nonisolated static let closeFollowUpDelays: [TimeInterval] = [0.03, 0.07, 0.1]
+    /// Each destroy keeps the watch alive this long, within a cap per watch.
+    nonisolated static let closeWatchExtension: CFAbsoluteTime = 0.5
+    nonisolated static let closeWatchLimit: CFAbsoluteTime = 2.0
     /// Bar windows that were on screen at the last poll.
     private var onScreenBarWindowIds: Set<UInt32> = []
+    private var closeWatchStartedAt: CFAbsoluteTime = 0
+    private var closeWatchUntil: CFAbsoluteTime = 0
 
     private func startCloseWatch() {
-        // A chain already running covers this close too. Restarting it would let a busy
-        // app keep pushing the first check back.
-        guard !closeFollowUp.isPending else { return }
+        let now = CFAbsoluteTimeGetCurrent()
+        if closeFollowUp.isPending {
+            // Extend a running watch for this close, without postponing its next check.
+            closeWatchUntil = Self.extendedCloseWatch(until: closeWatchUntil, startedAt: closeWatchStartedAt, now: now)
+            return
+        }
+        closeWatchStartedAt = now
+        closeWatchUntil = now + Self.closeWatchExtension
         scheduleCloseWatch(step: 0)
     }
 
+    nonisolated static func extendedCloseWatch(until: CFAbsoluteTime, startedAt: CFAbsoluteTime,
+                                               now: CFAbsoluteTime) -> CFAbsoluteTime {
+        min(max(until, now + closeWatchExtension), startedAt + closeWatchLimit)
+    }
+
     private func scheduleCloseWatch(step: Int) {
-        guard step < Self.closeFollowUpDelays.count, !isPollingPausedWhileInactive,
-              !onScreenBarWindowIds.isEmpty else { return }
-        closeFollowUp.schedule(after: Self.closeFollowUpDelays[step]) { [weak self] in
+        guard !isPollingPausedWhileInactive, !onScreenBarWindowIds.isEmpty,
+              CFAbsoluteTimeGetCurrent() < closeWatchUntil else { return }
+        let delay = Self.closeFollowUpDelays[min(step, Self.closeFollowUpDelays.count - 1)]
+        closeFollowUp.schedule(after: delay) { [weak self] in
             guard let self else { return }
             let onScreen = Self.onScreenWindowIds()
             if Self.barWindowVanished(baseline: self.onScreenBarWindowIds, onScreen: onScreen) {
+                // Refreshing updates the baseline. Keep watching for a second close.
                 self.markWindowRefreshNeeded(invalidateCaches: false)
                 self.pollAndUpdate(forceRender: false)
-            } else {
-                self.scheduleCloseWatch(step: step + 1)
             }
+            self.scheduleCloseWatch(step: step + 1)
         }
     }
 
