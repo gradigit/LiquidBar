@@ -2,29 +2,40 @@
 
 [English](README.md)
 
-![LiquidBar 워드마크](Assets/Brand/liquidbar-brand-bar-transparent.png)
-
 **macOS용 오픈 소스 Liquid Glass 작업 표시줄 및 Cmd-Tab 윈도우 전환기입니다.**
-
-LiquidBar는 Mac 고급 사용자가 늘 아쉬워하던 윈도우 제어 경험을 제공합니다.
-제대로 된 작업 표시줄, 큰 윈도우 썸네일, Windows Alt-Tab에 가까운 전환 동작,
-시스템 표시기, 세밀한 설정을 macOS의 기본 사용 흐름을 해치지 않고 자연스럽게
-더합니다.
 
 ## v1.1.0 이후 새로운 기능
 
-아래 기능은 `main`에 있으며 다음 릴리스에 포함됩니다. 지금 사용해 보려면
+아래 기능은 모두 `main`에 있으며 다음 릴리스에 포함됩니다. 지금 사용해 보려면
 소스에서 빌드하세요.
 
-- **LiquidScope 프로세스 검사기.** CPU, GPU, RAM을 클릭하면 Mac을 무엇이 사용하고
-  있는지 볼 수 있습니다. **Tree** 보기는 하위 트리 합계를 보여 주고,
-  **Stop tree…**로 빌드, 브라우저 자동화, 에이전트 세션 전체를 한 번에 종료합니다.
-  Codex와 Claude Code 프로세스에는 세션과 프로젝트가 표시됩니다.
-  [자세히](docs/LIQUIDSCOPE.ko.md)
-- **FancyZones 같은 영역.** Shift를 누른 채 윈도우를 드래그하면 영역에 맞춰지고,
-  Control을 더하면 여러 영역에 걸칩니다. 메뉴 막대 아이콘의
-  **이 디스플레이에서 영역 편집…**으로 화면 위에서 직접 영역을 그리며, 템플릿을
-  쓰고 편집하는 동안 윈도우가 따라 움직입니다. [자세히](docs/WINDOW_MANAGEMENT.ko.md)
+### LiquidScope: Mac을 무엇이 쓰는지 보고, 트리째 멈추기
+
+<img src="Assets/Screenshots/liquidscope-tree.png" alt="에이전트 세션이 선택된 LiquidScope 트리 보기" width="760">
+
+작업 표시줄의 CPU, GPU, RAM을 클릭하세요. **Tree**로 전환하면 모든 프로세스가
+부모 아래에 하위 트리 합계와 함께 표시되고, **Stop tree…**로 폭주한 빌드,
+브라우저 자동화, 에이전트 세션을 한 번에 종료합니다. Codex나 Claude Code가 시작한
+프로세스에는 세션과 프로젝트가 표시되며, 저장 공간 보기에서 디스크를 차지하는
+캐시를 찾을 수 있습니다. [자세히](docs/LIQUIDSCOPE.ko.md)
+
+<img src="Assets/Screenshots/liquidscope-film.gif" alt="애니메이션: CPU 표시기를 클릭하면 LiquidScope가 열리고 프로세스 트리를 펼친 뒤 Stop tree로 종료" width="760">
+
+### 영역: Mac을 위한 FancyZones
+
+<img src="Assets/Screenshots/zones-film.gif" alt="애니메이션: Shift-드래그로 윈도우를 영역에 맞추고, Control로 두 영역에 걸치고, 화면에서 영역 편집" width="760">
+
+Shift를 누른 채 윈도우를 드래그하면 영역에 맞춰집니다. Control을 더하면 여러
+영역에 걸칩니다. 메뉴 막대 아이콘의 **이 디스플레이에서 영역 편집…**으로 화면
+위에서 직접 영역을 그리세요. 클릭해서 구분선을 추가하고, 드래그해서 크기를 바꾸고,
+×나 더블클릭으로 삭제하며, 편집할 때마다 그 디스플레이의 윈도우가 따라 움직입니다.
+디스플레이마다 다른 레이아웃을 쓸 수 있고, 편집기는 어느 디스플레이인지 보여
+줍니다. [자세히](docs/WINDOW_MANAGEMENT.ko.md)
+
+<sub>애니메이션은 코드로 렌더링한 LiquidBar 출시 영상에서 가져왔습니다.</sub>
+
+### 그 밖의 새 기능
+
 - **윈도우 명령과 워크스페이스.** 절반 배치, 최대화, 다른 디스플레이로 보내기
   단축키와 실행 취소를 지원합니다. 워크스페이스를 저장하고 데스크톱마다 레이아웃을
   둘 수 있습니다. 기본값은 꺼짐입니다.
@@ -42,6 +53,15 @@ LiquidBar는 Mac 고급 사용자가 늘 아쉬워하던 윈도우 제어 경험
 - **더 안정적인 윈도우 추적.** Chrome 웹 앱(PWA)을 안정적으로 감지하고,
   디스플레이가 깨어난 뒤에도 작업 표시줄 클릭이 동작하며, 디스플레이를 다시
   연결해도 레이아웃이 유지됩니다.
+
+## 소개
+
+![LiquidBar 워드마크](Assets/Brand/liquidbar-brand-bar-transparent.png)
+
+LiquidBar는 Mac 고급 사용자가 늘 아쉬워하던 윈도우 제어 경험을 제공합니다.
+제대로 된 작업 표시줄, 큰 윈도우 썸네일, Windows Alt-Tab에 가까운 전환 동작,
+시스템 표시기, 세밀한 설정을 macOS의 기본 사용 흐름을 해치지 않고 자연스럽게
+더합니다.
 
 ## 처음부터 열린 설계
 
@@ -98,27 +118,6 @@ CPU, GPU, 메모리, 온도, Codex, Claude Code 표시기를 작업 표시줄 �
 표시줄을 유지하면서 **환경설정 → 모양 → 시스템 표시기 → Claude 연동**에서
 연결할 수 있습니다. 자세한 내용은
 [AI 사용량 표시기](docs/AI_USAGE_INDICATORS.ko.md)를 참고하세요.
-
-### LiquidScope 프로세스 검사기 *(다음 릴리스)*
-
-<img src="Assets/Screenshots/liquidscope-tree.png" alt="에이전트 세션이 선택된 LiquidScope 트리 보기" width="720">
-
-CPU, GPU, RAM 표시기를 클릭하면 LiquidScope가 열립니다. **Tree**로 전환하면
-각 프로세스와 하위 프로세스, 하위 트리 합계를 볼 수 있고, **Stop tree…**로
-폭주한 빌드, 브라우저 자동화, 에이전트 세션을 한 번에 종료할 수 있습니다.
-Codex나 Claude Code가 시작한 프로세스에는 세션과 프로젝트가 표시됩니다.
-저장 공간 보기에서는 큰 캐시 폴더를 확인할 수 있습니다. 자세한 내용은
-[LiquidScope](docs/LIQUIDSCOPE.ko.md)를 참고하세요.
-
-### 영역, 워크스페이스, 윈도우 명령 *(다음 릴리스, 기본값 꺼짐)*
-
-Shift를 누른 채 윈도우를 드래그하면 영역에 맞춰 배치되고, Control을 함께
-누르면 여러 영역에 걸쳐 배치됩니다. 메뉴 막대 아이콘에서 **이 디스플레이에서
-영역 편집…**을 선택하면 화면 위에서 바로 영역을 나누고, 경계선을 드래그하고,
-병합하고, 템플릿으로 시작할 수 있으며, 편집하는 동안 기존 윈도우가 새 영역에
-맞춰 이동합니다. 키보드 명령으로 절반 배치, 최대화, 다른 디스플레이로 보내기를
-할 수 있고, 데스크톱마다 저장된 워크스페이스를 둘 수 있습니다. 자세한 내용은
-[윈도우 관리](docs/WINDOW_MANAGEMENT.ko.md)를 참고하세요.
 
 ### 환경설정
 

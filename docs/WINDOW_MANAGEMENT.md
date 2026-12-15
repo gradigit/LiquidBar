@@ -73,11 +73,20 @@ available while window command hotkeys are on.
 
 | To | Do this |
 | --- | --- |
-| Split a zone | Click it. The line is vertical, hold Shift for horizontal. It snaps to nearby existing lines. |
-| Resize | Drag a border handle. Every zone along that border moves with it. |
+| Add a divider | Click a zone. The line is vertical, hold Shift for horizontal. It snaps to nearby existing lines. |
+| Move a divider | Drag its handle. Every zone along that divider moves with it. |
+| Delete a divider | Hover it and click its ×, double-click it, or press Delete. Zones facing each other across it merge; crossing dividers stay. |
 | Merge | Drag from one zone across others. The result is the smallest rectangle that cuts no zone in half. |
 | Undo | `⌘Z` or the undo button |
 | Save or cancel | `Return` or **Save**, `Esc` or **Cancel** |
+
+The toolbar names the display you are editing (its number matches **Identify**
+in Settings). When several displays are connected, their numbers flash on each
+screen as the editor opens. **Layout for This Display** switches to another
+saved layout or starts **New Layout for This Display** from the current zones,
+so other displays keep theirs. **Save** makes the edited layout this display's
+default; a desktop with its own layout keeps that choice. If the layout is also
+used elsewhere, the toolbar says where.
 
 The toolbar also sets the gap between zones and the span distance. Zones keep
 at least 100 pt plus both gaps.
@@ -87,6 +96,12 @@ windows live** on, they move into their zones after each edit, so you see the
 real arrangement. **Cancel** moves them back.
 
 Layouts saved by earlier builds are converted automatically.
+
+### Layouts per display
+
+**Workspaces & Zones…** lists the connected displays with a layout picker for
+each, an **Edit…** button that opens the editor on that display, and
+**Identify Displays**.
 
 ## Workspaces
 

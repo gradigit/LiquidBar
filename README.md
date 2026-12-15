@@ -2,28 +2,40 @@
 
 [한국어](README.ko.md)
 
-![LiquidBar wordmark](Assets/Brand/liquidbar-brand-bar-transparent.png)
-
 **An open-source Liquid Glass taskbar and Cmd-Tab window switcher for macOS.**
-
-LiquidBar gives Mac power users the window control they keep missing: a real
-taskbar, large window thumbnails, Windows Alt-Tab style switching, system
-indicators, and deep configuration without taking over macOS.
 
 ## What's New Since v1.1.0
 
-These are on `main` and will ship in the next release. Build from source to try
-them now.
+Everything here is on `main` and ships in the next release. Build from source
+to try it today.
 
-- **LiquidScope process inspector.** Click CPU, GPU or RAM to see what is
-  using your Mac. A **Tree** view shows subtree totals, and **Stop tree…**
-  ends a whole build, browser automation run or agent session at once.
-  Codex and Claude Code processes are labeled with their session and project.
-  [More](docs/LIQUIDSCOPE.md)
-- **Zones, like FancyZones.** Shift-drag a window to snap it into a zone, and
-  add Control to span zones. Draw zones on the screen itself with
-  **Edit Zones on This Display…** from the menu bar icon, with templates and
-  windows that follow as you edit. [More](docs/WINDOW_MANAGEMENT.md)
+### LiquidScope: see what is using your Mac, stop it by the tree
+
+<img src="Assets/Screenshots/liquidscope-tree.png" alt="LiquidScope tree view with an agent session selected" width="760">
+
+Click CPU, GPU or RAM in the bar. Switch to **Tree** to see every process
+under its parent with subtree totals, then **Stop tree…** ends a runaway
+build, browser automation run or agent session in one step. Processes started
+by Codex or Claude Code carry their session and project, and a storage view
+finds the caches eating your disk. [Read more](docs/LIQUIDSCOPE.md)
+
+<img src="Assets/Screenshots/liquidscope-film.gif" alt="Animation: clicking the CPU indicator opens LiquidScope, a process tree expands and Stop tree ends it" width="760">
+
+### Zones: FancyZones for the Mac
+
+<img src="Assets/Screenshots/zones-film.gif" alt="Animation: Shift-dragging windows into zones, spanning two zones with Control, and editing zones on screen" width="760">
+
+Hold Shift while dragging a window to snap it into a zone. Add Control to span
+several zones. Choose **Edit Zones on This Display…** from the menu bar icon
+to draw zones on the screen itself: click to add a divider, drag it to resize,
+use its × or double-click to delete it, and watch the windows on that display
+follow every edit. Each display can use its own layout, and the editor shows
+which display is which. [Read more](docs/WINDOW_MANAGEMENT.md)
+
+<sub>Animations are from the LiquidBar launch film, rendered from code.</sub>
+
+### Also new
+
 - **Window commands and workspaces.** Hotkeys for halves, maximize and sending
   windows between displays, with undo. Save a workspace and keep one layout
   per desktop. Off by default.
@@ -41,6 +53,14 @@ them now.
 - **Sturdier window tracking.** Chrome web apps (PWAs) are detected
   reliably, bar clicks keep working after a display wakes, and layouts survive
   display reconnects.
+
+## About
+
+![LiquidBar wordmark](Assets/Brand/liquidbar-brand-bar-transparent.png)
+
+LiquidBar gives Mac power users the window control they keep missing: a real
+taskbar, large window thumbnails, Windows Alt-Tab style switching, system
+indicators, and deep configuration without taking over macOS.
 
 ## Open By Design
 
@@ -95,27 +115,6 @@ and open their app when clicked. Connect Claude in **Preferences →
 Appearance → System Indicators → Claude Bridge** without discarding an
 existing Claude Code status line. See
 [AI Usage Indicators](docs/AI_USAGE_INDICATORS.md).
-
-### LiquidScope Process Inspector *(next release)*
-
-<img src="Assets/Screenshots/liquidscope-tree.png" alt="LiquidScope tree view with a selected agent session" width="720">
-
-Click the CPU, GPU or RAM indicator to open LiquidScope. Switch to **Tree**
-to see each process with its children and subtree totals, then use
-**Stop tree…** to end a runaway build, browser automation run or agent
-session in one step. Processes started by Codex or Claude Code are labeled
-with their session and project. A storage view shows large cache folders.
-See [LiquidScope](docs/LIQUIDSCOPE.md).
-
-### Zones, Workspaces And Window Commands *(next release, off by default)*
-
-Hold Shift while dragging a window to snap it into a zone, and add Control to
-span several zones. Choose **Edit Zones on This Display…** from the menu bar
-icon to draw zones directly on the screen: split, drag dividers, merge, start
-from a template, and watch existing windows snap as you edit. Keyboard
-commands handle halves, maximize and sending windows between displays, and
-each desktop can keep its own saved workspace. See
-[Window Management](docs/WINDOW_MANAGEMENT.md).
 
 ### Preferences
 
