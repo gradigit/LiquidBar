@@ -2491,12 +2491,12 @@ final class EventLoop {
                 reportedCloseGuesses = reportedCloseGuesses.filter { $0.value != result.pid }
                 continue
             }
-            let unpaired = Self.unpairedBarWindows(bar: result.bar, remaining: remaining.visible,
-                                                   minimized: remaining.minimized)
-            let gone = Self.closedWindows(bar: result.bar, unpaired: unpaired)
+            let unpaired = Self.unpairedBarWindows(bar: result.bar, remaining: remaining.visible)
+            let gone = Self.closedWindows(bar: result.bar, unpaired: unpaired,
+                                          reported: remaining.visible + remaining.minimized)
             if unpaired?.isEmpty == true {
                 if axDistrustedUntil[result.pid] == nil { axReliablePids.insert(result.pid) }
-            } else if gone.isEmpty {
+            } else if unpaired == nil {
                 // Unexplained mismatch: this app's list cannot be trusted to name a close.
                 axReliablePids.remove(result.pid)
             } else if axReliablePids.contains(result.pid) {
@@ -2529,41 +2529,40 @@ final class EventLoop {
             && abs(a.width - b.width) <= 4 && abs(a.height - b.height) <= 4
     }
 
-    /// Pairs each window the app still reports with its own bar window (by WindowServer
-    /// frame). Nil when a visible remaining window pairs with none: it may have moved,
-    /// resized, zoomed or taken another's frame. Minimized windows pair if they can (one
-    /// still animating its genie is on screen) and are otherwise ignored.
-    nonisolated static func unpairedBarWindows(bar: [UInt32: CGRect], remaining: [CGRect],
-                                               minimized: [CGRect] = []) -> [UInt32: CGRect]? {
+    /// Pairs each visible window the app still reports with its own bar window (by
+    /// WindowServer frame). Nil when one pairs with none: it may have moved, resized,
+    /// zoomed or taken another's frame.
+    nonisolated static func unpairedBarWindows(bar: [UInt32: CGRect], remaining: [CGRect]) -> [UInt32: CGRect]? {
         var unpaired = bar
-        func pair(_ frame: CGRect) -> Bool {
+        for frame in remaining {
             let match = unpaired.filter { sameFrame($0.value, frame) }.min { a, b in
                 let da = abs(a.value.minX - frame.minX) + abs(a.value.minY - frame.minY)
                 let db = abs(b.value.minX - frame.minX) + abs(b.value.minY - frame.minY)
                 return da != db ? da < db : a.key < b.key
             }
-            guard let match else { return false }
+            guard let match else { return nil }
             unpaired.removeValue(forKey: match.key)
-            return true
         }
-        for frame in remaining where !pair(frame) { return nil }
-        for frame in minimized { _ = pair(frame) }
         return unpaired
     }
 
-    /// Bar windows the app no longer reports. More than two at once is not a close, and
-    /// when a closed window shares its frame with one that remains, which of them closed
-    /// is unknown, so both cases are left to the WindowServer watch.
-    nonisolated static func closedWindows(bar: [UInt32: CGRect], unpaired: [UInt32: CGRect]?) -> Set<UInt32> {
+    /// Bar windows the app no longer reports. More than two at once is not a close. An
+    /// unpaired window close to any reported frame (visible, or minimized: a window still
+    /// in its genie, or one minimized long ago at the same spot) or to a remaining bar
+    /// window is ambiguous. These cases are left to the WindowServer watch.
+    nonisolated static func closedWindows(bar: [UInt32: CGRect], unpaired: [UInt32: CGRect]?,
+                                          reported: [CGRect]) -> Set<UInt32> {
         guard let unpaired, !unpaired.isEmpty, unpaired.count <= 2 else { return [] }
         let paired = bar.filter { unpaired[$0.key] == nil }.values
-        guard !unpaired.values.contains(where: { frame in paired.contains { sameFrame($0, frame) } }) else { return [] }
+        let nearby = Array(paired) + reported
+        guard !unpaired.values.contains(where: { frame in nearby.contains { sameFrame($0, frame) } }) else { return [] }
         return Set(unpaired.keys)
     }
 
     nonisolated static func closedWindows(bar: [UInt32: CGRect], remaining: [CGRect],
                                           minimized: [CGRect] = []) -> Set<UInt32> {
-        closedWindows(bar: bar, unpaired: unpairedBarWindows(bar: bar, remaining: remaining, minimized: minimized))
+        closedWindows(bar: bar, unpaired: unpairedBarWindows(bar: bar, remaining: remaining),
+                      reported: remaining + minimized)
     }
 
     /// After an app reports a destroyed element, WindowServer can keep listing a closed

@@ -628,7 +628,14 @@ enum HeadlessChecks {
         precondition(EventLoop.closedWindows(bar: [1: w1, 2: w2], remaining: [w1], minimized: [w2]).isEmpty,
                      "a minimizing window is not a close")
         precondition(EventLoop.closedWindows(bar: [1: w1, 2: w2], remaining: [w1], minimized: [CGRect(x: 5, y: 5, width: 300, height: 200)]) == [2],
-                     "a long-minimized window does not hide a close")
+                     "a long-minimized window elsewhere does not hide a close")
+        precondition(EventLoop.closedWindows(bar: [2: w2], remaining: [], minimized: [w2]).isEmpty,
+                     "a minimized window at the closed window's spot makes the close ambiguous")
+        precondition(EventLoop.unpairedBarWindows(bar: [2: w2], remaining: []) == [2: w2],
+                     "minimized windows never make the list look complete")
+        let near1 = CGRect(x: 0, y: 30, width: 800, height: 600), near2 = near1.offsetBy(dx: 6, dy: 0)
+        precondition(EventLoop.closedWindows(bar: [1: near1, 2: near2], remaining: [near1.offsetBy(dx: 3, dy: 0)]).isEmpty,
+                     "a remaining frame close to both windows is ambiguous")
         precondition(EventLoop.closedWindows(bar: [1: w1, 2: w2, 3: w1.offsetBy(dx: 50, dy: 50)], remaining: []).isEmpty,
                      "three at once is not a close")
         print("PASS reported closes identify the closed window, never a moved one")
