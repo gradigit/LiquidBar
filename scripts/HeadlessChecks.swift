@@ -631,6 +631,9 @@ enum HeadlessChecks {
                      "a long-minimized window elsewhere does not hide a close")
         precondition(EventLoop.closedWindows(bar: [2: w2], remaining: [], minimized: [w2]).isEmpty,
                      "a minimized window at the closed window's spot makes the close ambiguous")
+        let w3 = CGRect(x: 300, y: 700, width: 500, height: 300)
+        precondition(EventLoop.closedWindows(bar: [1: w1, 2: w2, 3: w3], remaining: [w1], minimized: [w3]) == [2],
+                     "a close while another window minimizes still animates")
         precondition(EventLoop.unpairedBarWindows(bar: [2: w2], remaining: []) == [2: w2],
                      "minimized windows never make the list look complete")
         let near1 = CGRect(x: 0, y: 30, width: 800, height: 600), near2 = near1.offsetBy(dx: 6, dy: 0)

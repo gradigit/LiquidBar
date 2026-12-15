@@ -2491,12 +2491,14 @@ final class EventLoop {
                 reportedCloseGuesses = reportedCloseGuesses.filter { $0.value != result.pid }
                 continue
             }
-            let unpaired = Self.unpairedBarWindows(bar: result.bar, remaining: remaining.visible)
+            let visiblyUnpaired = Self.unpairedBarWindows(bar: result.bar, remaining: remaining.visible)
+            let unpaired = visiblyUnpaired.map { Self.pairingMinimized($0, minimized: remaining.minimized) }
             let gone = Self.closedWindows(bar: result.bar, unpaired: unpaired,
                                           reported: remaining.visible + remaining.minimized)
-            if unpaired?.isEmpty == true {
+            if visiblyUnpaired?.isEmpty == true {
+                // Trust is earned only by visible windows: a minimized frame can be stale.
                 if axDistrustedUntil[result.pid] == nil { axReliablePids.insert(result.pid) }
-            } else if unpaired == nil {
+            } else if unpaired == nil || (unpaired?.count ?? 0) > 2 {
                 // Unexplained mismatch: this app's list cannot be trusted to name a close.
                 axReliablePids.remove(result.pid)
             } else if axReliablePids.contains(result.pid) {
@@ -2546,6 +2548,19 @@ final class EventLoop {
         return unpaired
     }
 
+    /// Removes bar windows still in their genie animation: a minimized frame pairs with
+    /// one bar window at the same frame. A real close can hide behind a window minimized
+    /// long ago at the same spot; that close then waits for the WindowServer watch.
+    nonisolated static func pairingMinimized(_ unpaired: [UInt32: CGRect], minimized: [CGRect]) -> [UInt32: CGRect] {
+        var unpaired = unpaired
+        for frame in minimized {
+            if let match = unpaired.filter({ sameFrame($0.value, frame) }).min(by: { $0.key < $1.key }) {
+                unpaired.removeValue(forKey: match.key)
+            }
+        }
+        return unpaired
+    }
+
     /// Bar windows the app no longer reports. More than two at once is not a close. An
     /// unpaired window close to any reported frame (visible, or minimized: a window still
     /// in its genie, or one minimized long ago at the same spot) or to a remaining bar
@@ -2561,7 +2576,8 @@ final class EventLoop {
 
     nonisolated static func closedWindows(bar: [UInt32: CGRect], remaining: [CGRect],
                                           minimized: [CGRect] = []) -> Set<UInt32> {
-        closedWindows(bar: bar, unpaired: unpairedBarWindows(bar: bar, remaining: remaining),
+        closedWindows(bar: bar, unpaired: unpairedBarWindows(bar: bar, remaining: remaining)
+                        .map { pairingMinimized($0, minimized: minimized) },
                       reported: remaining + minimized)
     }
 
