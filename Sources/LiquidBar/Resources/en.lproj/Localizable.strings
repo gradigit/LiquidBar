@@ -435,3 +435,11 @@
 "Rows" = "Rows";
 "Edit Zones on This Display…" = "Edit Zones on This Display…";
 "Turn on window command hotkeys in Preferences → Windows." = "Turn on window command hotkeys in Preferences → Windows.";
+"%@ Zones" = "%@ Zones";
+"Identify" = "Identify";
+"Layout for This Display" = "Layout for This Display";
+"New Layout for This Display" = "New Layout for This Display";
+"Also used on %@" = "Also used on %@";
+"Click to add a divider · Shift for horizontal · drag a divider to move it · × or double-click to delete it · drag across zones to merge" = "Click to add a divider · Shift for horizontal · drag a divider to move it · × or double-click to delete it · drag across zones to merge";
+"Edit…" = "Edit…";
+"Each display can use its own layout. Desktop-specific layouts are set from the desktop badge on the bar." = "Each display can use its own layout. Desktop-specific layouts are set from the desktop badge on the bar.";

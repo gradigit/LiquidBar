@@ -243,6 +243,28 @@ enum ZoneEditing {
         return ordered(kept + [box])
     }
 
+    /// Removes a divider. Zones facing each other across it with the same span merge pairwise,
+    /// so crossing dividers survive. Otherwise the smallest rectangle containing both sides merges.
+    static func removeDivider(_ zones: [ZoneRect], resizer: Resizer) -> [ZoneRect] {
+        func span(_ z: ZoneRect) -> (Int, Int) { resizer.axis == .vertical ? (z.y0, z.y1) : (z.x0, z.x1) }
+        let before = resizer.before.filter(zones.indices.contains)
+        let after = resizer.after.filter(zones.indices.contains)
+        guard !before.isEmpty, !after.isEmpty else { return zones }
+        var pairs: [(Int, Int)] = []
+        var unmatched = Set(after)
+        for b in before {
+            guard let a = unmatched.first(where: { span(zones[$0]) == span(zones[b]) }) else { pairs = []; break }
+            pairs.append((b, a))
+            unmatched.remove(a)
+        }
+        if pairs.count == before.count && unmatched.isEmpty {
+            let merged = Set(pairs.flatMap { [$0.0, $0.1] })
+            let kept = zones.indices.filter { !merged.contains($0) }.map { zones[$0] }
+            return ordered(kept + pairs.map { zones[$0.0].union(zones[$0.1]) })
+        }
+        return merge(zones, selection: before + after)
+    }
+
     /// Snap toward existing lines inside the zone (FancyZones `MagneticSnap`).
     static func magnet(_ value: Int, lines: [Int], low: Int, high: Int) -> Int {
         let keys = lines.filter { $0 > low && $0 < high }.sorted()

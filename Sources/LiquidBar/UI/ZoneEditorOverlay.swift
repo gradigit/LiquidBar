@@ -2,9 +2,10 @@ import AppKit
 import SwiftUI
 
 /// Full-screen zone editor on the display itself, after the FancyZones grid editor.
-/// Hover shows a split line (Shift flips it) and a click splits. Dragging a border moves
-/// it. Dragging across zones merges them. Windows on the display follow as ghosts and,
-/// with live snapping on, move into their zone after every edit.
+/// Hover shows a split line (Shift flips it) and a click adds that divider. Dragging a
+/// divider moves it; its × button, a double-click or Delete removes it. Dragging across
+/// zones merges them. Windows on the display follow as ghosts and, with live snapping
+/// on, move into their zone after every edit. Each display can use its own layout.
 @MainActor
 final class ZoneEditorSession: NSObject, NSWindowDelegate {
     @Observable final class State {
@@ -14,7 +15,22 @@ final class ZoneEditorSession: NSObject, NSWindowDelegate {
         var liveSnap = true
         var canUndo = false
         var windowCount = 0
-        init(_ layout: ZoneLayout) { name = layout.name; gap = layout.gap; sensitivity = layout.sensitivity }
+        var displayTitle = ""
+        var sharedWith: [String] = []
+        var layoutChoices: [(id: UUID, name: String)] = []
+        var currentId: UUID
+        init(_ layout: ZoneLayout) {
+            name = layout.name; gap = layout.gap; sensitivity = layout.sensitivity; currentId = layout.id
+        }
+    }
+
+    /// The display being edited, for the palette and the per-display assignment.
+    struct DisplayContext {
+        var title: String
+        /// Names of other displays currently using a layout.
+        var usage: (UUID) -> [String]
+        var others: [ZoneLayout]
+        var identify: () -> Void
     }
 
     struct TrackedWindow {
@@ -38,14 +54,69 @@ final class ZoneEditorSession: NSObject, NSWindowDelegate {
     typealias Moved = (element: AXUIElement, pid: pid_t, original: CGRect)
     private let onSave: (ZoneLayout, [Moved]) -> Void
     private let onClose: () -> Void
+    private var context: DisplayContext?
+    private var original: ZoneLayout
 
-    init(layout: ZoneLayout, region: CGRect, onSave: @escaping (ZoneLayout, [Moved]) -> Void, onClose: @escaping () -> Void) {
+    init(layout: ZoneLayout, region: CGRect, display: DisplayContext? = nil,
+         onSave: @escaping (ZoneLayout, [Moved]) -> Void, onClose: @escaping () -> Void) {
         self.layout = layout
+        self.original = layout
         self.region = region
         self.state = State(layout)
+        self.context = display
         self.onSave = onSave
         self.onClose = onClose
         super.init()
+        if let display {
+            state.displayTitle = display.title
+            state.sharedWith = display.usage(layout.id)
+            state.layoutChoices = ([layout] + display.others).map { ($0.id, $0.name) }
+        }
+    }
+
+    /// Edit another saved layout on this display. Unsaved changes to the current one are dropped.
+    func switchLayout(_ id: UUID) {
+        guard id != layout.id, let next = context?.others.first(where: { $0.id == id }) ?? (original.id == id ? original : nil)
+        else { return }
+        if let index = context?.others.firstIndex(where: { $0.id == id }) {
+            context?.others[index] = original
+        }
+        original = next
+        load(next)
+    }
+
+    /// Start a new layout for this display from the current zones, so other displays keep theirs.
+    func newLayoutForDisplay() {
+        var copy = ZoneLayout(name: L10n.tr("%@ Zones", state.displayTitle.isEmpty ? L10n.tr("Display") : state.displayTitle),
+                              zones: layout.zones, gap: state.gap, sensitivity: state.sensitivity)
+        copy.name = String(copy.name.prefix(40))
+        context?.others.append(original)
+        original = copy
+        load(copy)
+    }
+
+    private func load(_ next: ZoneLayout) {
+        reassign(from: layout.zones, to: next.zones)
+        layout = next
+        history = []
+        state.canUndo = false
+        state.name = next.name
+        state.gap = next.gap
+        state.sensitivity = next.sensitivity
+        state.currentId = next.id
+        if let context {
+            state.layoutChoices = ([next] + context.others).map { ($0.id, $0.name) }
+            state.sharedWith = context.usage(next.id)
+        }
+        view?.reload(animated: true)
+        if state.liveSnap { snapWindows() }
+    }
+
+    func identify() { context?.identify() }
+
+    /// Remove a divider (FancyZones has no direct delete; this merges across the line).
+    func removeDivider(_ resizer: ZoneEditing.Resizer) {
+        commit(ZoneEditing.removeDivider(layout.zones, resizer: resizer))
     }
 
     /// Minimum zone size: 100 pt plus both gutters, as in FancyZones.
@@ -89,6 +160,9 @@ final class ZoneEditorSession: NSObject, NSWindowDelegate {
     private func showPalette(above frame: CGRect) {
         let content = ZoneEditorPalette(state: state, templates: ZoneEditing.templates.map(\.name),
             apply: { [weak self] in self?.applyTemplate($0) },
+            switchLayout: { [weak self] in self?.switchLayout($0) },
+            newLayout: { [weak self] in self?.newLayoutForDisplay() },
+            identify: { [weak self] in self?.identify() },
             undo: { [weak self] in self?.undo() },
             changed: { [weak self] in self?.settingsChanged() },
             cancel: { [weak self] in self?.cancel() },
@@ -240,6 +314,9 @@ struct ZoneEditorPalette: View {
     @Bindable var state: ZoneEditorSession.State
     let templates: [String]
     let apply: (String) -> Void
+    let switchLayout: (UUID) -> Void
+    let newLayout: () -> Void
+    let identify: () -> Void
     let undo: () -> Void
     let changed: () -> Void
     let cancel: () -> Void
@@ -247,6 +324,25 @@ struct ZoneEditorPalette: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if !state.displayTitle.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "display").foregroundStyle(.tint)
+                    Text(state.displayTitle).font(.subheadline.weight(.semibold))
+                    Button(L10n.tr("Identify"), action: identify).controlSize(.small)
+                    Menu(L10n.tr("Layout for This Display")) {
+                        ForEach(state.layoutChoices, id: \.id) { choice in
+                            Button(choice.name) { switchLayout(choice.id) }
+                                .disabled(choice.id == state.currentId)
+                        }
+                        Divider()
+                        Button(L10n.tr("New Layout for This Display"), action: newLayout)
+                    }.controlSize(.small).fixedSize()
+                    if !state.sharedWith.isEmpty {
+                        Text(L10n.tr("Also used on %@", state.sharedWith.joined(separator: ", ")))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
             HStack(spacing: 10) {
                 Image(systemName: "rectangle.split.3x1").foregroundStyle(.tint)
                 TextField(L10n.tr("Layout name"), text: $state.name).textFieldStyle(.plain).font(.headline).frame(width: 170)
@@ -267,7 +363,7 @@ struct ZoneEditorPalette: View {
                 Toggle(L10n.tr("Snap %d windows live", state.windowCount), isOn: $state.liveSnap).fixedSize()
                     .onChange(of: state.liveSnap) { changed() }
             }.font(.callout).monospacedDigit()
-            Text(L10n.tr("Click to split · Shift for horizontal · drag a border to resize · drag across zones to merge"))
+            Text(L10n.tr("Click to add a divider · Shift for horizontal · drag a divider to move it · × or double-click to delete it · drag across zones to merge"))
                 .font(.caption).foregroundStyle(.secondary)
         }
         .padding(.horizontal, 18).padding(.vertical, 14)
@@ -283,6 +379,10 @@ final class ZoneEditorView: NSView {
     private var handleLayers: [CALayer] = []
     private let splitLine = CAShapeLayer()
     private let mergeLayer = CALayer()
+    /// × on the hovered divider; clicking it removes the divider.
+    private let deleteButton = CALayer()
+    private let deleteGlyph = CAShapeLayer()
+    private var deleteHot = false
     private var resizers: [ZoneEditing.Resizer] = []
     private var hoverResizer: Int?
     private var dragging: (resizer: ZoneEditing.Resizer, start: CGPoint, zones: [ZoneRect])?
@@ -305,6 +405,24 @@ final class ZoneEditorView: NSView {
         mergeLayer.borderWidth = 3
         mergeLayer.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.18).cgColor
         mergeLayer.isHidden = true
+        deleteButton.bounds = CGRect(x: 0, y: 0, width: 26, height: 26)
+        deleteButton.cornerRadius = 13
+        deleteButton.backgroundColor = NSColor.black.withAlphaComponent(0.72).cgColor
+        deleteButton.borderColor = NSColor.white.withAlphaComponent(0.85).cgColor
+        deleteButton.borderWidth = 1.5
+        deleteButton.shadowOpacity = 0.4
+        deleteButton.shadowRadius = 4
+        deleteButton.shadowOffset = .zero
+        let glyph = CGMutablePath()
+        glyph.move(to: CGPoint(x: 8.5, y: 8.5)); glyph.addLine(to: CGPoint(x: 17.5, y: 17.5))
+        glyph.move(to: CGPoint(x: 17.5, y: 8.5)); glyph.addLine(to: CGPoint(x: 8.5, y: 17.5))
+        deleteGlyph.path = glyph
+        deleteGlyph.strokeColor = NSColor.white.cgColor
+        deleteGlyph.lineWidth = 2
+        deleteGlyph.lineCap = .round
+        deleteGlyph.frame = deleteButton.bounds
+        deleteButton.addSublayer(deleteGlyph)
+        deleteButton.isHidden = true
     }
 
     required init?(coder: NSCoder) { fatalError("Programmatic editor") }
@@ -376,6 +494,7 @@ final class ZoneEditorView: NSView {
         handleLayers.forEach { layer?.addSublayer($0) }
         layer?.addSublayer(mergeLayer)
         layer?.addSublayer(splitLine)
+        layer?.addSublayer(deleteButton)
     }
 
     private func layoutGhosts(_ zones: [ZoneRect]) {
@@ -426,6 +545,23 @@ final class ZoneEditorView: NSView {
             handle.cornerRadius = min(rect.width, rect.height) / 2
             handle.opacity = hoverResizer == i || dragging?.resizer == current[i] ? 1 : 0.7
         }
+        // The × sits on the hovered divider, just past its handle, so it stays inside the hover area.
+        if let index = hoverResizer, dragging == nil, index < current.count, current == resizers {
+            deleteButton.position = CGPoint(x: deleteRect(current[index]).midX, y: deleteRect(current[index]).midY)
+            deleteButton.backgroundColor = (deleteHot ? NSColor.systemRed : NSColor.black.withAlphaComponent(0.72)).cgColor
+            deleteButton.isHidden = false
+        } else {
+            deleteButton.isHidden = true
+        }
+    }
+
+    private func deleteRect(_ resizer: ZoneEditing.Resizer) -> CGRect {
+        let handle = handleRect(resizer)
+        let size: CGFloat = 26
+        if resizer.axis == .vertical {
+            return CGRect(x: handle.midX - size / 2, y: handle.minY - size - 10, width: size, height: size)
+        }
+        return CGRect(x: handle.minX - size - 10, y: handle.midY - size / 2, width: size, height: size)
     }
 
     private func handleRect(_ resizer: ZoneEditing.Resizer, hit: Bool = false) -> CGRect {
@@ -456,6 +592,8 @@ final class ZoneEditorView: NSView {
 
     func clearHover() {
         splitLine.isHidden = true
+        deleteButton.isHidden = true
+        deleteHot = false
         hoverResizer = nil
     }
 
@@ -480,10 +618,17 @@ final class ZoneEditorView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
-        hoverResizer = resizers.firstIndex { handleRect($0, hit: true).contains(point) }
+        // Keep the hovered divider while the pointer is on its × button.
+        if let index = hoverResizer, index < resizers.count, deleteRect(resizers[index]).insetBy(dx: -4, dy: -4).contains(point) {
+            deleteHot = true
+        } else {
+            deleteHot = false
+            hoverResizer = resizers.firstIndex { handleRect($0, hit: true).contains(point) }
+        }
         layoutHandles(session.layout.zones)
-        if hoverResizer != nil { NSCursor.resizeLeftRight.set() } else { NSCursor.arrow.set() }
-        if let resizer = hoverResizer.map({ resizers[$0] }), resizer.axis == .horizontal { NSCursor.resizeUpDown.set() }
+        if deleteHot { NSCursor.pointingHand.set() }
+        else if hoverResizer != nil { NSCursor.resizeLeftRight.set() } else { NSCursor.arrow.set() }
+        if !deleteHot, let resizer = hoverResizer.map({ resizers[$0] }), resizer.axis == .horizontal { NSCursor.resizeUpDown.set() }
         guard hoverResizer == nil, let index = zoneIndex(at: point) else { splitLine.isHidden = true; return }
         let zone = session.layout.zones[index]
         let position = splitPosition(at: point, in: zone)
@@ -517,6 +662,13 @@ final class ZoneEditorView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
+        if let index = hoverResizer, index < resizers.count, deleteHot || event.clickCount == 2 {
+            let resizer = resizers[index]
+            clearHover()
+            session.removeDivider(resizer)
+            updateHover(point)
+            return
+        }
         if let index = hoverResizer {
             dragging = (resizers[index], point, session.layout.zones)
             splitLine.isHidden = true
@@ -586,6 +738,13 @@ final class ZoneEditorView: NSView {
         switch event.keyCode {
         case 53: session.cancel()                 // Esc
         case 36, 76: session.save()               // Return, Enter
+        case 51, 117:                             // Delete, Forward Delete on the hovered divider
+            if let index = hoverResizer, index < resizers.count {
+                let resizer = resizers[index]
+                clearHover()
+                session.removeDivider(resizer)
+                if let window { updateHover(convert(window.mouseLocationOutsideOfEventStream, from: nil)) }
+            }
         default:
             if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers == "z" {
                 session.undo()

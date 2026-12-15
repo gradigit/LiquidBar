@@ -176,6 +176,17 @@ enum HeadlessChecks {
         // Merging across an uneven column takes the whole closure.
         let uneven = [ZoneRect(0, 0, 5_000, 5_000), ZoneRect(5_000, 0, 10_000, 10_000), ZoneRect(0, 5_000, 5_000, 10_000)]
         precondition(E.closure([0, 1], zones: uneven)?.members.count == 3)
+        // Removing a divider: a full-height line between two columns.
+        precondition(E.removeDivider(E.columns(2), resizer: E.resizers(E.columns(2))[0]) == [ZoneRect(0, 0, 10_000, 10_000)])
+        // In a 2×2 grid the vertical line merges row by row and the horizontal line survives.
+        let quadVertical = E.resizers(quad).first { $0.axis == .vertical }!
+        precondition(E.removeDivider(quad, resizer: quadVertical) == [ZoneRect(0, 0, 10_000, 5_000), ZoneRect(0, 5_000, 10_000, 10_000)])
+        // At a T-junction, the short horizontal line in the right column goes and the column is whole again.
+        let teeHorizontal = E.resizers(tee).first { $0.axis == .horizontal }!
+        precondition(E.removeDivider(tee, resizer: teeHorizontal) == E.columns(2))
+        // Removing the long line of the T needs the closure: everything merges.
+        let teeVertical = E.resizers(tee).first { $0.axis == .vertical }!
+        precondition(E.removeDivider(tee, resizer: teeVertical) == [ZoneRect(0, 0, 10_000, 10_000)])
         precondition(E.magnet(5_100, lines: [5_000], low: 0, high: 10_000) == 5_000)
         precondition(E.magnet(3_000, lines: [5_000], low: 0, high: 10_000) == 3_000)
         precondition(E.templates.allSatisfy { E.isValid($0.zones) })

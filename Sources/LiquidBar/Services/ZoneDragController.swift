@@ -377,17 +377,57 @@ final class ZoneDragController: NSObject, NSWindowDelegate {
         let target = display ?? displayUnderPointer
         let regions = placementRegions()
         guard let region = regions.first(where: { $0.id == target }) ?? regions.first else { return }
-        let session = ZoneEditorSession(layout: layout, region: region.rect, onSave: { [weak self] edited, moved in
+        refreshDesktops()
+        let identity = Self.displayIdentity()
+        let desktopsNow = desktops
+        let context = ZoneEditorSession.DisplayContext(
+            title: identity.titles[region.id] ?? "",
+            usage: { id in
+                identity.order.compactMap { other in
+                    guard other != region.id, library.layout(for: desktopsNow[other]).id == id else { return nil }
+                    return identity.titles[other]
+                }
+            },
+            others: library.layouts.filter { $0.id != layout.id },
+            identify: { DisplayIdentifyOverlay.shared.show(numbers: identity.numbers, names: identity.names) })
+        let session = ZoneEditorSession(layout: layout, region: region.rect, display: context, onSave: { [weak self] edited, moved in
             guard let self else { return }
             for move in moved { self.recordMove?(move.element, move.pid, move.original) }
-            guard var updated = self.library,
-                  let index = updated.layouts.firstIndex(where: { $0.id == edited.id }) else { return }
-            updated.layouts[index] = edited
+            guard var updated = self.library else { return }
+            if let index = updated.layouts.firstIndex(where: { $0.id == edited.id }) {
+                updated.layouts[index] = edited
+            } else {
+                updated.layouts.append(edited)
+            }
+            // The saved layout becomes this display's layout. A desktop that has its own
+            // assignment keeps it at the desktop level.
+            if let desktop = self.desktops[region.id] {
+                let key = updated.assignments?[desktop.key] != nil ? desktop.key : desktop.display
+                updated.assign(edited.id, to: key)
+            }
             try? self.apply(updated)
         }, onClose: { [weak self] in self?.zoneEditor = nil })
         zoneEditor = session
         NSApp.activate()
         session.show(windows: Self.windows(in: region.rect))
+        // Like FancyZones, show which display is which when more than one is connected.
+        if identity.order.count > 1 {
+            DisplayIdentifyOverlay.shared.show(numbers: identity.numbers, names: identity.names, duration: 2)
+        }
+    }
+
+    /// Display numbers (as set in Settings) and titles such as "Display 2 · Studio Display".
+    static func displayIdentity() -> (order: [CGDirectDisplayID], numbers: [CGDirectDisplayID: Int],
+                                       names: [CGDirectDisplayID: String], titles: [CGDirectDisplayID: String]) {
+        let displays = DisplayNumbering.currentDisplays()
+        let numbers = DisplayNumbering.resolveNumbers(displays: displays, assignments: Config.load().displayNumberAssignments)
+        var names: [CGDirectDisplayID: String] = [:], titles: [CGDirectDisplayID: String] = [:]
+        for display in displays {
+            names[display.displayId] = display.name
+            titles[display.displayId] = numbers[display.displayId].map { L10n.tr("Display %d", $0) + " · " + display.name } ?? display.name
+        }
+        let order = displays.map(\.displayId).sorted { (numbers[$0] ?? 99) < (numbers[$1] ?? 99) }
+        return (order, numbers, names, titles)
     }
 
     /// Ordinary windows whose center is on the region, front to back.
@@ -420,12 +460,12 @@ final class ZoneDragController: NSObject, NSWindowDelegate {
             clean.assignments = updated.assignments?.filter { pair in updated.layouts.contains { $0.id == pair.value } }
             try self?.apply(clean)
         }, restore: restore, cancel: { [weak self] in self?.editor?.close() },
-           editOnDisplay: { [weak self] updated, id in
+           editOnDisplay: { [weak self] updated, id, display in
             // Keep sheet changes, then edit full screen.
             var clean = updated
             clean.assignments = updated.assignments?.filter { pair in updated.layouts.contains { $0.id == pair.value } }
             guard (try? self?.apply(clean)) != nil else { return }
-            self?.editOnDisplay(id)
+            self?.editOnDisplay(id, display: display)
         })
         let window = NSWindow(contentViewController: NSHostingController(rootView: view))
         window.title = L10n.tr("Workspaces & Zones")

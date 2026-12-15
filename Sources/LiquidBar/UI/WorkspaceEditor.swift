@@ -9,7 +9,51 @@ struct WorkspaceEditor: View {
     @State private var openMissing = false
     @State private var restoreTask: Task<Void, Never>?
     let cancel: () -> Void
-    let editOnDisplay: (WorkspaceLibrary, UUID) -> Void
+    let editOnDisplay: (WorkspaceLibrary, UUID, CGDirectDisplayID?) -> Void
+    /// Connected displays: id, assignment key (display UUID) and title such as "Display 2 · Studio Display".
+    @State private var displays: [(id: CGDirectDisplayID, key: String, title: String)] = WorkspaceEditor.connectedDisplays()
+
+    @MainActor static func connectedDisplays() -> [(id: CGDirectDisplayID, key: String, title: String)] {
+        let identity = ZoneDragController.displayIdentity()
+        let uuids = Dictionary(DisplayNumbering.currentDisplays().map { ($0.displayId, $0.uuid) }, uniquingKeysWith: { a, _ in a })
+        return identity.order.compactMap { id in
+            guard let uuid = uuids[id] else { return nil }
+            return (id, uuid, identity.titles[id] ?? uuid)
+        }
+    }
+
+    private func assignment(_ key: String) -> Binding<UUID?> {
+        Binding(get: { library.assignments?[key].flatMap { id in library.layouts.contains { $0.id == id } ? id : nil } },
+                set: { library.assign($0, to: key) })
+    }
+
+    private var displaySection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(L10n.tr("Displays")).font(.headline)
+                Spacer()
+                Button(L10n.tr("Identify Displays"), systemImage: "number.square") {
+                    let identity = ZoneDragController.displayIdentity()
+                    DisplayIdentifyOverlay.shared.show(numbers: identity.numbers, names: identity.names)
+                }
+            }
+            ForEach(displays, id: \.id) { display in
+                HStack {
+                    Text(display.title).lineLimit(1).frame(width: 260, alignment: .leading)
+                    Picker("", selection: assignment(display.key)) {
+                        Text(L10n.tr("Use global layout")).tag(UUID?.none)
+                        ForEach(library.layouts) { layout in Text(layout.name).tag(UUID?.some(layout.id)) }
+                    }.labelsHidden().frame(width: 200)
+                    Button(L10n.tr("Edit…")) {
+                        let id = assignment(display.key).wrappedValue ?? layout.id
+                        editOnDisplay(library, id, display.id)
+                    }.disabled(!library.layouts.allSatisfy(\.valid))
+                }
+            }
+            Text(L10n.tr("Each display can use its own layout. Desktop-specific layouts are set from the desktop badge on the bar."))
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
 
     private func restoreLayout() {
         let slots = layout.windows
@@ -70,7 +114,7 @@ struct WorkspaceEditor: View {
                 preview
                 VStack(alignment: .leading, spacing: 8) {
                     Button(L10n.tr("Edit on Display…"), systemImage: "rectangle.dashed") {
-                        editOnDisplay(library, layout.id)
+                        editOnDisplay(library, layout.id, nil)
                     }.buttonStyle(.borderedProminent).disabled(!library.layouts.allSatisfy(\.valid))
                     Text(L10n.tr("Split, resize and merge zones full screen. Windows on that display snap as you edit."))
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -84,6 +128,8 @@ struct WorkspaceEditor: View {
                         .help(L10n.tr("Near a shared border the window covers both zones. Hold Shift and Control while dragging to span more."))
                 }
             }
+            Divider()
+            displaySection
             Divider()
             HStack {
                 Button(layout.windows.isEmpty ? L10n.tr("Save window positions") : L10n.tr("Update positions")) {
