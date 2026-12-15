@@ -2455,6 +2455,7 @@ final class EventLoop {
         }
         guard !bars.isEmpty else { renderUI(); return }
         var closing = candidates
+        var listedIds = Set<UInt32>()
         if let verifySince {
             guard let existing = windowManager.existingWindowOwners(in: candidates, since: verifySince) else {
                 renderUI()
@@ -2469,6 +2470,7 @@ final class EventLoop {
                 Self.isLiveWindowOwner(pid, destroying: recentWindowDestroyPids)
             }
             closing.subtract(stillOpen.keys)
+            listedIds = Set(existing.keys)
             let sinceDestroy = recentWindowDestroyPids.values.max().map { Int((now - $0) * 1000) } ?? -1
             Log.ui.notice("Close motion candidates=\(candidates.count) listed=\(existing.count) still_open=\(stillOpen.count) bars=\(bars.count) since_destroy_ms=\(sinceDestroy)")
         }
@@ -2476,7 +2478,9 @@ final class EventLoop {
         // close off the bar through that settle window so it cannot flicker back.
         if verifySince != nil {
             let now = CACurrentMediaTime()
-            for id in closing where bars.contains(where: { $0.closingWindow(in: [id]) != nil }) {
+            // Hold only windows WindowServer no longer lists at all. A listed one may
+            // just have left the current Space and must come back as soon as it returns.
+            for id in closing where !listedIds.contains(id) && bars.contains(where: { $0.closingWindow(in: [id]) != nil }) {
                 pendingWindowCloses.begin(windowId: id, timeout: 0.6, now: now)
             }
         }
@@ -5711,6 +5715,9 @@ final class EventLoop {
         if batch.reasons.contains(.windowDestroyed) {
             noteWindowDestroySources(batch.sourcePids)
             scheduleCloseFollowUps()
+        } else if batch.reasons.contains(.unknownDestroyed) {
+            // No recorded windows for this app: keep the earlier close signal, not the urgency.
+            noteWindowDestroySources(batch.sourcePids)
         }
         if Self.shouldCancelWindowLayoutMemoryRestoreForUserDrag(
             isRestoreActive: isWindowLayoutMemoryRestoreActive,

@@ -139,5 +139,8 @@ struct AXObserverServiceTests {
         #expect(!element.requiresImmediateRefresh)
         #expect(element.invalidatesEnumerationCaches)
         #expect(!element.invalidatesVideoProbes)
+        let unknown = AXObserverService.EventBatch(reasons: [.unknownDestroyed], sourcePids: [42], notifications: [])
+        #expect(!unknown.requiresImmediateRefresh)
+        #expect(unknown.invalidatesEnumerationCaches)
     }
 }

@@ -52,6 +52,9 @@ final class AXObserverService {
         case windowDestroyed
         /// Any other element (tooltip, menu, popover, web content) was destroyed.
         case elementDestroyed
+        /// An element of an app with no recorded windows was destroyed. It may have been
+        /// a window, so it still counts as a close signal, without the urgent path.
+        case unknownDestroyed
         case windowMoved
         case windowResized
         case windowMiniaturized
@@ -107,6 +110,7 @@ final class AXObserverService {
                 .windowCreated,
                 .windowDestroyed,
                 .elementDestroyed,
+                .unknownDestroyed,
                 .windowMiniaturized,
                 .windowDeminiaturized,
                 .applicationHidden,
@@ -199,15 +203,15 @@ final class AXObserverService {
         knownWindowsByPid[pid] = windows
     }
 
-    /// Removes and reports whether `element` was a known window of `pid`.
-    nonisolated private func forgetWindow(_ element: AXUIElement, pid: pid_t) -> Bool {
+    /// Classifies a destroyed element of `pid`, removing it when it was a recorded window.
+    nonisolated private func classifyDestroyed(_ element: AXUIElement, pid: pid_t) -> EventReason {
         knownWindowsLock.lock()
         defer { knownWindowsLock.unlock() }
-        guard var windows = knownWindowsByPid[pid],
-              let index = windows.firstIndex(where: { CFEqual($0, element) }) else { return false }
+        guard var windows = knownWindowsByPid[pid], !windows.isEmpty else { return .unknownDestroyed }
+        guard let index = windows.firstIndex(where: { CFEqual($0, element) }) else { return .elementDestroyed }
         windows.remove(at: index)
         knownWindowsByPid[pid] = windows
-        return true
+        return .windowDestroyed
     }
 
     nonisolated private func forgetApp(_ pid: pid_t) {
@@ -510,11 +514,13 @@ final class AXObserverService {
         var reason = Self.reason(for: notification)
         if let sourcePid {
             switch notification {
-            case kAXWindowCreatedNotification, kAXFocusedWindowChangedNotification, kAXMainWindowChangedNotification:
+            case kAXWindowCreatedNotification, kAXFocusedWindowChangedNotification, kAXMainWindowChangedNotification,
+                 kAXWindowMovedNotification, kAXWindowResizedNotification,
+                 kAXWindowMiniaturizedNotification, kAXWindowDeminiaturizedNotification:
                 // For these the element is the window itself.
                 rememberWindow(element, pid: sourcePid)
             case kAXUIElementDestroyedNotification:
-                reason = forgetWindow(element, pid: sourcePid) ? .windowDestroyed : .elementDestroyed
+                reason = classifyDestroyed(element, pid: sourcePid)
             default:
                 break
             }
@@ -569,7 +575,11 @@ final class AXObserverService {
         events.schedule(after: delay) { [weak self] in
             guard let self else { return }
             self.lastFlushAt = CFAbsoluteTimeGetCurrent()
-            if self.pendingReasons.contains(.windowCreated) { self.lastCreationAt = self.lastFlushAt }
+            // Creations and closes share the urgent spacing, so a burst of closes
+            // (an app quitting with many windows) cannot flood the main thread.
+            if self.pendingReasons.contains(.windowCreated) || self.pendingReasons.contains(.windowDestroyed) {
+                self.lastCreationAt = self.lastFlushAt
+            }
             if self.pendingReasons.contains(.windowResized) { self.lastResizeAt = self.lastFlushAt }
             if self.pendingFinderFocus { self.lastFinderFocusAt = self.lastFlushAt }
             self.pendingFinderFocus = false
