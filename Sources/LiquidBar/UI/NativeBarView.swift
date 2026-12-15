@@ -2152,9 +2152,16 @@ final class NativeBarView: NSView {
         "Taskbar"
     }
 
+    /// Item elements, kept alive and reused per identifier. Elements created per query and
+    /// released right away cannot be read by assistive apps (role and frame come back empty).
+    private var accessibilityItemElements: [String: NSAccessibilityElement] = [:]
+
     override func accessibilityChildren() -> [Any]? {
-        items.enumerated().map { (i, item) in
-            let element = NSAccessibilityElement()
+        var live: [String: NSAccessibilityElement] = [:]
+        let children: [NSAccessibilityElement] = items.enumerated().map { (i, item) in
+            let key = accessibilityIdentifierForItem(item, index: i)
+            let element = live[key] ?? accessibilityItemElements[key] ?? NSAccessibilityElement()
+            live[key] = element
             element.setAccessibilityRole(.button)
             let accessibilityLabel: String = {
                 guard case .customText(let id, _, _) = item,
@@ -2180,6 +2187,8 @@ final class NativeBarView: NSView {
 
             return element
         }
+        accessibilityItemElements = live
+        return children
     }
 
     override func accessibilityChildrenInNavigationOrder() -> [any NSAccessibilityElementProtocol]? {
