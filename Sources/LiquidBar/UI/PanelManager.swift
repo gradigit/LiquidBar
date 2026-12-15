@@ -203,7 +203,7 @@ final class PanelManager {
 
     nonisolated static func barScale(name: String, pointsWide: CGFloat, millimetersWide: CGFloat,
                                      builtIn: Bool, config: Config) -> CGFloat {
-        if let explicit = config.displayBarScales[name] {
+        if let explicit = config.barScale(forDisplayNamed: name) {
             return min(2, max(0.75, CGFloat(explicit)))
         }
         // Laptops are viewed closer, so their denser panel already reads at the right size.

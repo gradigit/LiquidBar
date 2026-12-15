@@ -45,6 +45,19 @@ struct DisplayChangeHygieneTests {
         #expect(target == CGRect(x: 1310, y: 100, width: 400, height: 300))
     }
 
+    @Test func windowParkedPastAnEdgeOnPurposeIsLeftAlone() {
+        // A window manager hid it bottom-right. No display was removed there.
+        let unplugged = CGRect(x: 0, y: -1440, width: 2560, height: 1440)
+        let parked = CGRect(x: 1709, y: 1111, width: 800, height: 600)
+        #expect(AccessibilityService.strandedRescueFrame(
+            for: parked, displayBounds: [1: laptop], placementBounds: [1: laptopPlacement], vacated: [unplugged]) == nil)
+        #expect(AccessibilityService.strandedRescueFrame(
+            for: CGRect(x: 200, y: -1200, width: 1280, height: 900), displayBounds: [1: laptop],
+            placementBounds: [1: laptopPlacement], vacated: [unplugged]) != nil)
+        #expect(AccessibilityService.vacatedDisplayAreas(before: [1: laptop, 2: unplugged], after: [1: laptop]) == [unplugged])
+        #expect(AccessibilityService.vacatedDisplayAreas(before: [1: laptop], after: [1: laptop]).isEmpty)
+    }
+
     @Test func frameIsTransientWhenWindowServerAndAppSizesDisagree() {
         #expect(!AccessibilityService.isTransientFrame(
             windowServerSize: CGSize(width: 1280, height: 900),

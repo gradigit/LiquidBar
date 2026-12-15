@@ -812,12 +812,52 @@ final class EventLoop {
     }
 
     private func resumePollingAfterInactive(reason: Notification.Name) {
-        guard inactiveReasons.remove(reason) != nil, inactiveReasons.isEmpty else { return }
+        guard inactiveReasons.remove(reason) != nil else { return }
+        resumeIfNoLongerInactive()
+    }
+
+    /// A matching wake can be skipped (lid close, fast user switching). Never let a
+    /// stale reason keep the bar frozen: drop reasons the live state contradicts.
+    private func resumeIfNoLongerInactive() {
+        inactiveReasons = Self.stillInactive(inactiveReasons, displaysAsleep: Self.allDisplaysAsleep(),
+                                             sessionOnConsole: Self.sessionOnConsole())
+        guard inactiveReasons.isEmpty, pollTimer == nil else { return }
         startPollTimer(interval: idlePollInterval)
         scheduleAXObserverRefresh(delay: 0.20)
         markWindowRefreshNeeded(invalidateCaches: true)
         pollAndUpdate(forceRender: true)
         panelManager.resumeAllDisplayLinks()
+    }
+
+    /// Reasons that still hold given the live state.
+    nonisolated static func stillInactive(_ reasons: Set<Notification.Name>, displaysAsleep: Bool,
+                                          sessionOnConsole: Bool) -> Set<Notification.Name> {
+        reasons.filter { reason in
+            switch reason {
+            case NSWorkspace.screensDidSleepNotification: displaysAsleep
+            case NSWorkspace.sessionDidResignActiveNotification: !sessionOnConsole
+            default: true
+            }
+        }
+    }
+
+    nonisolated static func allDisplaysAsleep() -> Bool {
+        var count: UInt32 = 0
+        guard CGGetOnlineDisplayList(0, nil, &count) == .success, count > 0 else { return false }
+        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetOnlineDisplayList(count, &ids, &count) == .success else { return false }
+        return ids.prefix(Int(count)).allSatisfy { CGDisplayIsAsleep($0) != 0 }
+    }
+
+    nonisolated static func sessionOnConsole() -> Bool {
+        guard let info = CGSessionCopyCurrentDictionary() as? [String: Any] else { return true }
+        return (info[kCGSessionOnConsoleKey as String] as? Bool) ?? true
+    }
+
+    /// Called on display changes, which also follow a wake whose notification was missed.
+    private func resumeIfStillPausedWithoutCause() {
+        guard !inactiveReasons.isEmpty else { return }
+        resumeIfNoLongerInactive()
     }
 
     // Activation can precede the first surface, before the app has an AX
@@ -1067,14 +1107,16 @@ final class EventLoop {
             }
             windowListStabilizer.rememberDesktop(observedWindows, displays: panelManager.allDisplayIds,
                 excluding: retainedDisplayIds, now: now)
-            // Validate retained rows only when they can appear on an accessible bar.
+            // Restore saved desktops only where they can appear on an accessible bar, but
+            // validate every retained row: the switcher lists them even when a bar is hidden.
             let visibleInventory = config.windowDisplayMode == .allWindows
                 ? retainedDisplayIds : retainedDisplayIds.subtracting(panelManager.fullscreenSuppressedDisplayIds)
             var existingRetainedWindowIds: Set<UInt32>?
-            if !visibleInventory.isEmpty {
-                var ids = windowListStabilizer.desktopWindowIds(on: visibleInventory) { display, owners in
+            if !retainedDisplayIds.isEmpty {
+                var ids = visibleInventory.isEmpty ? [] : windowListStabilizer.desktopWindowIds(on: visibleInventory) { display, owners in
                     windowManager.restoreDesktop(display: display, owners: owners)
                 }
+                ids.formUnion(windowListStabilizer.retainedWindowIds(on: retainedDisplayIds))
                 for window in windowStateStore.getWindows() where retainedDisplayIds.contains(window.monitorId.raw) {
                     ids.insert(window.id.raw)
                 }
@@ -1694,7 +1736,11 @@ final class EventLoop {
             isWindowOrderBookLoaded = true
         }
         var existence: Set<UInt32>?
-        if now - lastWindowOrderExistenceCheckAt >= Self.windowOrderExistenceCheckInterval,
+        // A relaunched app's new window can reclaim its old slot only after that slot is
+        // known closed. Check at once in that case rather than on the 10 s cadence.
+        let due = now - lastWindowOrderExistenceCheckAt >= Self.windowOrderExistenceCheckInterval
+            || windowOrderBook.mayHandOff(to: liveWindows)
+        if due,
            !windowOrderBook.order.elementsEqual(liveWindows, by: { $0 == $1.id.raw }) {
             let liveIds = Set(liveWindows.map(\.id.raw))
             let outOfView = windowOrderBook.outOfViewIds(liveIds: liveIds)
@@ -5822,6 +5868,7 @@ final class EventLoop {
     // MARK: - Screen Change
 
     func handleScreenParametersChanged() {
+        resumeIfStillPausedWithoutCause()
         panelManager.videoProbes.reset()
         panelManager.fullscreenProbes.reset()
         hideAllTabGroupOverlays()
@@ -5871,16 +5918,28 @@ final class EventLoop {
     /// pass is at 36 s), move windows left with their centre on no display back onto one.
     nonisolated static let strandedWindowRescueDelay: TimeInterval = 40
 
+    /// Display areas seen before the latest changes. Only areas a display left are rescued.
+    private var knownDisplayBounds = AccessibilityService.currentDisplayBoundsById()
+    private var vacatedDisplayAreas: [CGRect] = []
+
     private func scheduleStrandedWindowRescue(token: UInt64) {
+        let current = AccessibilityService.currentDisplayBoundsById()
+        // Several changes can arrive in one burst. Keep every area vacated since the last rescue.
+        vacatedDisplayAreas += AccessibilityService.vacatedDisplayAreas(before: knownDisplayBounds, after: current)
+        knownDisplayBounds = current
         guard config.adjustWindowsForTaskbar || config.experimentalWindowLayoutMemoryEnabled else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.strandedWindowRescueDelay) { [weak self] in
             guard let self, self.screenChangeToken == token else { return }
-            guard self.config.adjustWindowsForTaskbar || self.config.experimentalWindowLayoutMemoryEnabled else { return }
+            guard self.config.adjustWindowsForTaskbar || self.config.experimentalWindowLayoutMemoryEnabled,
+                  !self.isPollingPausedWhileInactive else { return }
+            let vacated = self.vacatedDisplayAreas
+            self.vacatedDisplayAreas = []
             let moved = PerformanceMonitor.shared.measureSegment("stranded_window_rescue", thresholdMs: 50.0) {
                 AccessibilityService.rescueStrandedWindows(
                     placementBoundsByDisplayId: AccessibilityService.windowPlacementBoundsByDisplayId(
                         panels: self.taskbarPanelInfosForWindowPlacement()
-                    )
+                    ),
+                    vacated: vacated
                 )
             }
             Log.event.info("Stranded window rescue after display change moved=\(moved)")

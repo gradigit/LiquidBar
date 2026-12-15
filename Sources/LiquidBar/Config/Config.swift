@@ -306,8 +306,9 @@ struct Config: Codable, Sendable, Equatable {
     /// Grow the bar on dense external displays (for example a 32" 4K at native
     /// resolution) so it keeps roughly the same physical size everywhere.
     var autoScaleBarForDisplay: Bool = true
-    /// Explicit bar scale per display, keyed by the display's name. Overrides auto.
-    var displayBarScales: [String: Double] = [:]
+    /// Explicit bar scale per display name. Overrides auto. A list, not a dictionary:
+    /// the config's snake_case coding would rewrite display names used as keys.
+    var displayBarScales: [DisplayBarScale] = []
     var blacklistedApps: [String]
     var pinnedApps: [String]
     var pinnedAppsScope: PinnedAppsScope
@@ -652,7 +653,7 @@ struct Config: Codable, Sendable, Equatable {
         hideOnlyFullscreenMedia = try c.decodeIfPresent(Bool.self, forKey: .hideOnlyFullscreenMedia) ?? false
         revealBarOverFullscreenMedia = try c.decodeIfPresent(Bool.self, forKey: .revealBarOverFullscreenMedia) ?? false
         autoScaleBarForDisplay = try c.decodeIfPresent(Bool.self, forKey: .autoScaleBarForDisplay) ?? true
-        displayBarScales = try c.decodeIfPresent([String: Double].self, forKey: .displayBarScales) ?? [:]
+        displayBarScales = try c.decodeIfPresent([DisplayBarScale].self, forKey: .displayBarScales) ?? []
         showBarInFullscreen = try c.decodeIfPresent(Bool.self, forKey: .showBarInFullscreen) ?? false
         blacklistedApps = try c.decode([String].self, forKey: .blacklistedApps)
         pinnedApps = try c.decode([String].self, forKey: .pinnedApps)
@@ -873,6 +874,10 @@ struct Config: Codable, Sendable, Equatable {
         max(taskbarHeight, iconSize)
     }
 
+    func barScale(forDisplayNamed name: String) -> Double? {
+        displayBarScales.last { $0.name == name }?.scale
+    }
+
     /// The same settings with every bar dimension multiplied for one display.
     func scaledForDisplay(_ scale: CGFloat) -> Config {
         guard abs(scale - 1) > 0.01 else { return self }
@@ -932,4 +937,10 @@ extension Comparable {
     func clamped(to range: ClosedRange<Self>) -> Self {
         min(max(self, range.lowerBound), range.upperBound)
     }
+}
+
+/// One explicit bar scale, matched against the display's name as macOS reports it.
+struct DisplayBarScale: Codable, Equatable, Sendable {
+    var name: String
+    var scale: Double
 }

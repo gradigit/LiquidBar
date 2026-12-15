@@ -78,6 +78,18 @@ final class WindowListStabilizer {
         return ids
     }
 
+    /// Every row the stabilizer could merge back for these displays. Read only.
+    func retainedWindowIds(on displays: Set<UInt32>) -> Set<UInt32> {
+        var ids = Set<UInt32>()
+        for display in displays {
+            if let rows = desktop[display] { ids.formUnion(rows.map { $0.id.raw }) }
+        }
+        for window in lastNonEmpty where displays.contains(window.monitorId.raw) {
+            ids.insert(window.id.raw)
+        }
+        return ids
+    }
+
     func noteSpaceChange(now: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()) {
         spaceChangeAt = now
     }

@@ -1753,6 +1753,15 @@ final class AccessibilityService {
         return AXUIElementSetAttributeValue(element, kAXSizeAttribute as CFString, value) == .success
     }
 
+    /// Areas that displays covered before a change and no display covers now.
+    nonisolated static func vacatedDisplayAreas(before: [CGDirectDisplayID: CGRect],
+                                                after: [CGDirectDisplayID: CGRect]) -> [CGRect] {
+        let now = Set(after.values.map { [$0.minX, $0.minY, $0.width, $0.height] })
+        return before.values.filter { !now.contains([$0.minX, $0.minY, $0.width, $0.height]) }
+    }
+
+    static func currentDisplayBoundsById() -> [CGDirectDisplayID: CGRect] { activeDisplayBoundsById() }
+
     private static func activeDisplayBoundsById() -> [CGDirectDisplayID: CGRect] {
         var count: UInt32 = 0
         guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else {
@@ -1974,14 +1983,19 @@ extension AccessibilityService {
     /// Where to move a window whose centre is on no display, or nil when it is reachable.
     /// It goes to the nearest display, inside that display's placement area (above the bar)
     /// when one is given, keeping its size where it fits and its position clamped.
+    /// With `vacated`, only a window whose centre lies where a removed display used to
+    /// be counts as stranded. Window managers park hidden windows past a screen edge on
+    /// purpose, and those must stay where they are.
     nonisolated static func strandedRescueFrame(
         for frame: CGRect,
         displayBounds: [CGDirectDisplayID: CGRect],
-        placementBounds: [CGDirectDisplayID: CGRect]
+        placementBounds: [CGDirectDisplayID: CGRect],
+        vacated: [CGRect]? = nil
     ) -> CGRect? {
         let center = CGPoint(x: frame.midX, y: frame.midY)
         guard !displayBounds.isEmpty,
-              !displayBounds.values.contains(where: { $0.contains(center) }) else {
+              !displayBounds.values.contains(where: { $0.contains(center) }),
+              vacated.map({ $0.contains { $0.contains(center) } }) ?? true else {
             return nil
         }
         func distance(_ rect: CGRect) -> CGFloat {
@@ -2004,8 +2018,9 @@ extension AccessibilityService {
     /// Moves windows left with their centre on no display (for example on a display that
     /// was unplugged or rearranged) back onto the nearest display. Returns how many moved.
     @discardableResult
-    static func rescueStrandedWindows(placementBoundsByDisplayId: [CGDirectDisplayID: CGRect]) -> Int {
-        guard AXIsProcessTrusted(), !MouseTracker.isUserDragActive else { return 0 }
+    static func rescueStrandedWindows(placementBoundsByDisplayId: [CGDirectDisplayID: CGRect],
+                                      vacated: [CGRect]) -> Int {
+        guard AXIsProcessTrusted(), !MouseTracker.isUserDragActive, !vacated.isEmpty else { return 0 }
         guard let windowList = CGWindowListCopyWindowInfo(
             [.optionOnScreenOnly, .excludeDesktopElements],
             kCGNullWindowID
@@ -2023,7 +2038,8 @@ extension AccessibilityService {
                   let target = strandedRescueFrame(
                       for: candidate.frame,
                       displayBounds: displayBounds,
-                      placementBounds: placementBoundsByDisplayId
+                      placementBounds: placementBoundsByDisplayId,
+                      vacated: vacated
                   ) else { continue }
             let appElement = AXUIElementCreateApplication(candidate.pid)
             AXUIElementSetMessagingTimeout(appElement, 0.3)

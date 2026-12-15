@@ -203,4 +203,18 @@ struct WindowListStabilizerTests {
 
         #expect(switched.map(\.id.raw) == [1, 2])
     }
+
+    @Test func retainedRowsOnHiddenBarDisplayAreValidated() {
+        // A fullscreen app hides the bar on display 2. A window that closed there
+        // must not linger in the inventory the switcher reads.
+        let stabilizer = WindowListStabilizer()
+        let kept = makeWindow(id: 1, displayId: 2)
+        let closed = makeWindow(id: 2, displayId: 2)
+        stabilizer.rememberDesktop([kept, closed], displays: [2], excluding: [], now: 1)
+        _ = stabilizer.stabilize(observed: [kept, closed], now: 1)
+        #expect(stabilizer.retainedWindowIds(on: [2]) == [1, 2])
+        let merged = stabilizer.stabilize(observed: [], retainingInventoryOnDisplayIds: [2],
+                                          existingWindowIds: [1], now: 2)
+        #expect(merged.map(\.id.raw) == [1])
+    }
 }

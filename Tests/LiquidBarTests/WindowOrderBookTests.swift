@@ -139,4 +139,21 @@ struct WindowOrderBookTests {
         poll([w(20), w(30), w(10)], existence: nil, now: 2)
         #expect(store.getWindows().map(\.id.raw) == [10, 20, 30])
     }
+
+    @Test func relaunchedWindowIsOfferedItsOldSlotImmediately() {
+        func window(_ id: UInt32, _ bundle: String) -> WindowInfo {
+            WindowInfo(id: WindowId(id), bundleId: BundleId(bundle), appName: bundle, title: "",
+                       isHidden: false, isMinimized: false, monitorId: MonitorId(1),
+                       bounds: WindowBounds(x: 0, y: 0, width: 800, height: 600))
+        }
+        var book = WindowOrderBook(order: [1, 2, 3])
+        book.reconcile(live: [window(1, "a"), window(2, "term"), window(3, "c")], existence: nil, now: 0)
+        // Relaunch: the old window vanishes and a new one from the same app appears.
+        let relaunched = [window(1, "a"), window(3, "c"), window(9, "term")]
+        #expect(book.mayHandOff(to: relaunched))
+        #expect(!book.mayHandOff(to: [window(1, "a"), window(3, "c"), window(9, "other")]))
+        // An immediate existence check marks slot 2 closed, so 9 takes it over.
+        book.reconcile(live: relaunched, existence: [], now: 1)
+        #expect(book.order == [1, 9, 3])
+    }
 }

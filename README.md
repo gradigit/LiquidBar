@@ -106,7 +106,8 @@ multi-monitor behavior, language, previews, permissions, diagnostics, and plugin
   such as a 32" 4K at native resolution, the bar grows to about the same
   physical size as on a 27" QHD. Turn off **Enlarge bar on dense external
   displays (e.g. 4K)** in **Preferences → General**, or set a scale per display
-  name with `display_bar_scales`, for example `{"Studio Display": 1.25}`.
+  name with `display_bar_scales`, for example
+  `[{"name": "Studio Display", "scale": 1.25}]`.
 - **Window management** *(next release, off by default)*: hotkeys for halves,
   maximize and sending windows between displays, Shift-drag snapping into
   zones with Shift+Control to span zones, a full-screen zone editor (open it

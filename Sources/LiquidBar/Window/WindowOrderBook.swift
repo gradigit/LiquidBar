@@ -114,6 +114,17 @@ struct WindowOrderBook: Sendable {
         return order != previous
     }
 
+    /// True when a newly listed window could take over an out-of-view slot of its app.
+    /// That slot can be handed over only once its window is known closed, so the caller
+    /// checks existence now instead of waiting for the periodic check.
+    func mayHandOff(to live: [WindowInfo]) -> Bool {
+        let listed = Set(order)
+        let liveIds = Set(live.map(\.id.raw))
+        let waiting = Set(order.filter { !liveIds.contains($0) }.compactMap { identities[$0]?.bundleId })
+        guard !waiting.isEmpty else { return false }
+        return live.contains { !listed.contains($0.id.raw) && waiting.contains($0.bundleId.raw) }
+    }
+
     private func handoffSlot(
         for window: WindowInfo,
         in order: [UInt32],

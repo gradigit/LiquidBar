@@ -378,6 +378,7 @@ enum HeadlessChecks {
             return
         }
         checkDisplayScale()
+        checkPauseReasons()
         try checkUsageAccuracy()
         try checkFullscreen()
         try checkDesktops()
@@ -578,6 +579,16 @@ enum HeadlessChecks {
         print("PASS usage accuracy: reset rollover, stale cutoff, Codex rollout tail parsing and newest session")
     }
 
+    static func checkPauseReasons() {
+        let sleep = NSWorkspace.screensDidSleepNotification, session = NSWorkspace.sessionDidResignActiveNotification
+        // A missed wake must not keep polling paused once the displays are awake.
+        precondition(EventLoop.stillInactive([sleep], displaysAsleep: false, sessionOnConsole: true).isEmpty)
+        precondition(EventLoop.stillInactive([sleep], displaysAsleep: true, sessionOnConsole: true) == [sleep])
+        precondition(EventLoop.stillInactive([sleep, session], displaysAsleep: false, sessionOnConsole: false) == [session])
+        precondition(EventLoop.stillInactive([session], displaysAsleep: true, sessionOnConsole: true).isEmpty)
+        print("PASS pause reasons follow the live display and session state")
+    }
+
     static func checkDisplayScale() {
         let config = Config()
         func scale(_ points: CGFloat, _ mm: CGFloat, builtIn: Bool = false, _ c: Config = Config()) -> CGFloat {
@@ -591,14 +602,21 @@ enum HeadlessChecks {
         precondition(scale(5120, 300) == 2, "clamped")
         var off = Config(); off.autoScaleBarForDisplay = false
         precondition(scale(3840, 701, off) == 1)
-        var named = Config(); named.displayBarScales = ["Display": 1.25]
+        var named = Config(); named.displayBarScales = [DisplayBarScale(name: "Display", scale: 1.25)]
         precondition(scale(1710, 290, builtIn: true, named) == 1.25, "explicit override wins")
         let big = config.scaledForDisplay(1.5)
         precondition(big.effectiveTaskbarHeight == Int((CGFloat(config.effectiveTaskbarHeight) * 1.5).rounded()))
         precondition(big.fontSize == Int((CGFloat(config.fontSize) * 1.5).rounded()) && big.iconSize > config.iconSize)
         precondition(config.scaledForDisplay(1).taskbarHeight == config.taskbarHeight)
         precondition(big.requiresPanelRebuild(comparedTo: config) && off.requiresPanelRebuild(comparedTo: config))
-        print("PASS display bar scale: 4K 1.5x, QHD and laptop 1x, overrides and bogus sizes")
+        // Display names survive the snake_case config round trip.
+        var saved = Config()
+        saved.displayBarScales = [DisplayBarScale(name: "LG UltraFine", scale: 1.5)]
+        let encoder = JSONEncoder(); encoder.keyEncodingStrategy = .convertToSnakeCase
+        let decoder = JSONDecoder(); decoder.keyDecodingStrategy = .convertFromSnakeCase
+        let reloaded = try! decoder.decode(Config.self, from: encoder.encode(saved))
+        precondition(reloaded.barScale(forDisplayNamed: "LG UltraFine") == 1.5, "\(reloaded.displayBarScales)")
+        print("PASS display bar scale: 4K 1.5x, QHD and laptop 1x, overrides, bogus sizes and name round trip")
     }
 
     @MainActor static func checkZoneOverlay() {
