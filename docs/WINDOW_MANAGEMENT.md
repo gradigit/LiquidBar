@@ -31,6 +31,11 @@ Change the keys in `window_command_hotkeys` in `config.json`. Each entry is
 `{"command": "left_half", "shortcut": "ctrl+alt+left"}`. If you customized the
 list before undo existed, add `{"command":"undo","shortcut":"ctrl+alt+cmd+z"}`.
 
+Display numbers follow each display's model and its position relative to the
+built-in display. Known limitation: with the lid closed, two identical monitors
+(same model, no serial number) can swap numbers. If send-left/right goes to the
+wrong screen, renumber them in **Preferences → Windows**.
+
 ## Zones and Shift-drag snapping
 
 Zones are areas of a display that a window snaps into, in the style of

@@ -620,31 +620,6 @@ enum HeadlessChecks {
         let lenient = try! decoder.decode(Config.self, from: JSONSerialization.data(withJSONObject: object))
         precondition(lenient.windowCommandHotkeys.map(\.command) == [.leftHalf] && lenient.taskbarPosition == .top)
         print("PASS unknown hotkey entries are skipped, the rest of the config loads")
-        // Lid closed: two identical externals keep their numbers after macOS re-bases coordinates.
-        func screen(_ id: UInt32, _ uuid: String, _ frame: CGRect, builtIn: Bool = false) -> DisplayDescriptor {
-            DisplayDescriptor(displayId: id, uuid: uuid, name: builtIn ? "Built-in" : "Monitor", vendor: builtIn ? 1 : 2,
-                              model: builtIn ? 1 : 7, serial: 0, frame: frame, isBuiltin: builtIn, isMain: id == 1)
-        }
-        let open = [screen(1, "L", CGRect(x: 0, y: 0, width: 1710, height: 1112), builtIn: true),
-                    screen(2, "A", CGRect(x: -2560, y: -1440, width: 2560, height: 1440)),
-                    screen(3, "B", CGRect(x: 0, y: -1440, width: 2560, height: 1440))]
-        let saved = DisplayNumbering.assignments(displays: open, numbers: [1: 1, 2: 2, 3: 3])
-        let closed = [screen(2, "A", CGRect(x: 0, y: 0, width: 2560, height: 1440)),
-                      screen(3, "B", CGRect(x: 2560, y: 0, width: 2560, height: 1440))]
-        let numbers = DisplayNumbering.resolveNumbers(displays: closed, assignments: saved)
-        precondition(numbers == [2: 2, 3: 3], "lid closed numbering \(numbers)")
-        // Same lid-closed layout with swapped UUIDs still follows position.
-        let swapped = [screen(2, "B", closed[0].frame), screen(3, "A", closed[1].frame)]
-        precondition(DisplayNumbering.resolveNumbers(displays: swapped, assignments: saved) == [2: 2, 3: 3])
-        precondition(DisplayNumbering.resolveNumbers(displays: open, assignments: saved) == [1: 1, 2: 2, 3: 3])
-        // Renumbering while the lid is closed keeps the saved frame, so opening it again agrees.
-        let alignment = DisplayNumbering.bestAlignment(displays: closed, assignments: saved)
-        precondition(alignment.shift == CGPoint(x: -2560, y: -1440), "shift \(alignment.shift)")
-        let resaved = DisplayNumbering.assignments(displays: closed, numbers: [2: 3, 3: 2], shift: alignment.shift)
-        let merged = resaved + saved.filter { $0.number == 1 }
-        precondition(DisplayNumbering.resolveNumbers(displays: open, assignments: merged) == [1: 1, 2: 3, 3: 2],
-                     "lid reopened \(DisplayNumbering.resolveNumbers(displays: open, assignments: merged))")
-        print("PASS display numbers survive the lid closing and swapped UUIDs")
     }
 
     static func checkDisplayScale() {

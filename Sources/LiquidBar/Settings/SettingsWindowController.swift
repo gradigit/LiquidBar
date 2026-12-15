@@ -1755,10 +1755,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         displayNumberingStatusLabel.stringValue = ""
 
         let displays = displayRowControls.map(\.display)
-        // With the lid closed, measure in the frame the saved entries use.
-        let shift = displays.contains(where: \.isBuiltin) ? .zero
-            : DisplayNumbering.bestAlignment(displays: displays, assignments: config.displayNumberAssignments).shift
-        let connected = DisplayNumbering.assignments(displays: displays, numbers: numbers, shift: shift)
+        let connected = DisplayNumbering.assignments(displays: displays, numbers: numbers)
         let usedNumbers = Set(numbers.values)
         let connectedUUIDs = Set(displays.map(\.uuid))
         // Keep numbers for displays that are not connected right now.

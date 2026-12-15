@@ -55,8 +55,31 @@ enum DisplayNumbering {
         displays: [DisplayDescriptor],
         assignments: [DisplayNumberAssignment]
     ) -> [CGDirectDisplayID: Int] {
-        var result = bestAlignment(displays: displays, assignments: assignments).result
-        var usedNumbers = Set(result.values)
+        let origin = referenceOrigin(displays)
+        var pairs: [(cost: Double, displayId: CGDirectDisplayID, number: Int)] = []
+        for display in displays {
+            for assignment in assignments {
+                guard display.vendor == assignment.vendor, display.model == assignment.model else { continue }
+                if display.serial != 0, assignment.serial != 0, display.serial != assignment.serial { continue }
+                let dx = Double(display.frame.minX - origin.x) - assignment.offsetX
+                let dy = Double(display.frame.minY - origin.y) - assignment.offsetY
+                var cost = (dx * dx + dy * dy).squareRoot()
+                if display.uuid != assignment.uuid { cost += uuidMismatchCost }
+                pairs.append((cost, display.displayId, assignment.number))
+            }
+        }
+        pairs.sort {
+            if $0.cost != $1.cost { return $0.cost < $1.cost }
+            if $0.number != $1.number { return $0.number < $1.number }
+            return $0.displayId < $1.displayId
+        }
+
+        var result: [CGDirectDisplayID: Int] = [:]
+        var usedNumbers = Set<Int>()
+        for pair in pairs where result[pair.displayId] == nil && !usedNumbers.contains(pair.number) {
+            result[pair.displayId] = pair.number
+            usedNumbers.insert(pair.number)
+        }
 
         // Numbers saved for displays that are not connected stay reserved for them.
         usedNumbers.formUnion(assignments.map(\.number))
@@ -67,72 +90,6 @@ enum DisplayNumbering {
             usedNumbers.insert(nextNumber)
         }
         return result
-    }
-
-    /// Saved matches for the connected displays, and the coordinate shift that lines the
-    /// current offsets up with the saved ones. macOS re-bases global coordinates when the
-    /// built-in display goes away, so the shift is nonzero while the lid is closed.
-    static func bestAlignment(
-        displays: [DisplayDescriptor],
-        assignments: [DisplayNumberAssignment]
-    ) -> (result: [CGDirectDisplayID: Int], shift: CGPoint) {
-        let origin = referenceOrigin(displays)
-        func compatible(_ display: DisplayDescriptor, _ assignment: DisplayNumberAssignment) -> Bool {
-            guard display.vendor == assignment.vendor, display.model == assignment.model else { return false }
-            return display.serial == 0 || assignment.serial == 0 || display.serial == assignment.serial
-        }
-        func offset(_ display: DisplayDescriptor) -> CGPoint {
-            CGPoint(x: Double(display.frame.minX - origin.x), y: Double(display.frame.minY - origin.y))
-        }
-        // Greedy lowest-cost matching with every current position moved by `shift`.
-        func match(shift: CGPoint) -> (result: [CGDirectDisplayID: Int], cost: Double) {
-            var pairs: [(cost: Double, displayId: CGDirectDisplayID, number: Int)] = []
-            for display in displays {
-                for assignment in assignments where compatible(display, assignment) {
-                    let dx = Double(offset(display).x + shift.x) - assignment.offsetX
-                    let dy = Double(offset(display).y + shift.y) - assignment.offsetY
-                    var cost = (dx * dx + dy * dy).squareRoot()
-                    if display.uuid != assignment.uuid { cost += uuidMismatchCost }
-                    pairs.append((cost, display.displayId, assignment.number))
-                }
-            }
-            pairs.sort {
-                if $0.cost != $1.cost { return $0.cost < $1.cost }
-                if $0.number != $1.number { return $0.number < $1.number }
-                return $0.displayId < $1.displayId
-            }
-            var result: [CGDirectDisplayID: Int] = [:]
-            var used = Set<Int>()
-            var total = 0.0
-            for pair in pairs where result[pair.displayId] == nil && !used.contains(pair.number) {
-                result[pair.displayId] = pair.number
-                used.insert(pair.number)
-                total += pair.cost
-            }
-            return (result, total)
-        }
-        // macOS re-bases global coordinates when the built-in display goes away (lid
-        // closed), so saved offsets can all be off by one shift. Try the shifts that line
-        // up each compatible pair and keep the one that matches most displays most closely.
-        var shifts = [CGPoint.zero]
-        for display in displays {
-            for assignment in assignments where compatible(display, assignment) {
-                shifts.append(CGPoint(x: assignment.offsetX - offset(display).x,
-                                      y: assignment.offsetY - offset(display).y))
-            }
-        }
-        var best = match(shift: .zero)
-        var bestShift = CGPoint.zero
-        for shift in shifts.dropFirst() {
-            let candidate = match(shift: shift)
-            if candidate.result.count > best.result.count
-                || (candidate.result.count == best.result.count && candidate.cost < best.cost - 0.5) {
-                best = candidate
-                bestShift = shift
-            }
-        }
-        return (best.result, bestShift)
-
     }
 
     /// Main display first, then left to right, then top to bottom.
@@ -146,14 +103,11 @@ enum DisplayNumbering {
     }
 
     /// Assignments to save for the connected displays with the given numbers.
-    /// `shift` moves the offsets into the frame of earlier saved assignments (see
-    /// `bestAlignment`), so new and kept entries share one frame.
     static func assignments(
         displays: [DisplayDescriptor],
-        numbers: [CGDirectDisplayID: Int],
-        shift: CGPoint = .zero
+        numbers: [CGDirectDisplayID: Int]
     ) -> [DisplayNumberAssignment] {
-        let origin = CGPoint(x: referenceOrigin(displays).x - shift.x, y: referenceOrigin(displays).y - shift.y)
+        let origin = referenceOrigin(displays)
         return displays.compactMap { display -> DisplayNumberAssignment? in
             guard let number = numbers[display.displayId] else { return nil }
             return DisplayNumberAssignment(
