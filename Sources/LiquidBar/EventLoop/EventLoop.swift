@@ -2492,13 +2492,12 @@ final class EventLoop {
                 continue
             }
             let visiblyUnpaired = Self.unpairedBarWindows(bar: result.bar, remaining: remaining.visible)
-            let unpaired = visiblyUnpaired.map { Self.pairingMinimized($0, minimized: remaining.minimized) }
-            let gone = Self.closedWindows(bar: result.bar, unpaired: unpaired,
-                                          reported: remaining.visible + remaining.minimized)
+            let gone = Self.closedWindows(bar: result.bar, visiblyUnpaired: visiblyUnpaired,
+                                          minimized: remaining.minimized, reported: remaining.visible)
             if visiblyUnpaired?.isEmpty == true {
                 // Trust is earned only by visible windows: a minimized frame can be stale.
                 if axDistrustedUntil[result.pid] == nil { axReliablePids.insert(result.pid) }
-            } else if unpaired == nil || (unpaired?.count ?? 0) > 2 {
+            } else if visiblyUnpaired == nil || (visiblyUnpaired?.count ?? 0) > 2 {
                 // Unexplained mismatch: this app's list cannot be trusted to name a close.
                 axReliablePids.remove(result.pid)
             } else if axReliablePids.contains(result.pid) {
@@ -2561,24 +2560,26 @@ final class EventLoop {
         return unpaired
     }
 
-    /// Bar windows the app no longer reports. More than two at once is not a close. An
-    /// unpaired window close to any reported frame (visible, or minimized: a window still
-    /// in its genie, or one minimized long ago at the same spot) or to a remaining bar
-    /// window is ambiguous. These cases are left to the WindowServer watch.
-    nonisolated static func closedWindows(bar: [UInt32: CGRect], unpaired: [UInt32: CGRect]?,
-                                          reported: [CGRect]) -> Set<UInt32> {
-        guard let unpaired, !unpaired.isEmpty, unpaired.count <= 2 else { return [] }
+    /// Bar windows the app no longer reports. More than two missing from the visible list
+    /// is not a close, counted before minimized frames pair, so a stale minimized frame
+    /// cannot bring a short read under the limit. An unpaired window close to any
+    /// reported frame (visible, or minimized: one minimized long ago at the same spot) or
+    /// to a remaining bar window is ambiguous. These cases are left to the WindowServer watch.
+    nonisolated static func closedWindows(bar: [UInt32: CGRect], visiblyUnpaired: [UInt32: CGRect]?,
+                                          minimized: [CGRect], reported: [CGRect]) -> Set<UInt32> {
+        guard let visiblyUnpaired, !visiblyUnpaired.isEmpty, visiblyUnpaired.count <= 2 else { return [] }
+        let unpaired = pairingMinimized(visiblyUnpaired, minimized: minimized)
+        guard !unpaired.isEmpty else { return [] }
         let paired = bar.filter { unpaired[$0.key] == nil }.values
-        let nearby = Array(paired) + reported
+        let nearby = Array(paired) + reported + minimized
         guard !unpaired.values.contains(where: { frame in nearby.contains { sameFrame($0, frame) } }) else { return [] }
         return Set(unpaired.keys)
     }
 
     nonisolated static func closedWindows(bar: [UInt32: CGRect], remaining: [CGRect],
                                           minimized: [CGRect] = []) -> Set<UInt32> {
-        closedWindows(bar: bar, unpaired: unpairedBarWindows(bar: bar, remaining: remaining)
-                        .map { pairingMinimized($0, minimized: minimized) },
-                      reported: remaining + minimized)
+        closedWindows(bar: bar, visiblyUnpaired: unpairedBarWindows(bar: bar, remaining: remaining),
+                      minimized: minimized, reported: remaining)
     }
 
     /// After an app reports a destroyed element, WindowServer can keep listing a closed
