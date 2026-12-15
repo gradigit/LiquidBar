@@ -55,6 +55,27 @@ enum DisplayNumbering {
         displays: [DisplayDescriptor],
         assignments: [DisplayNumberAssignment]
     ) -> [CGDirectDisplayID: Int] {
+        var result = bestAlignment(displays: displays, assignments: assignments).result
+        var usedNumbers = Set(result.values)
+
+        // Numbers saved for displays that are not connected stay reserved for them.
+        usedNumbers.formUnion(assignments.map(\.number))
+        var nextNumber = 1
+        for display in defaultOrder(displays) where result[display.displayId] == nil {
+            while usedNumbers.contains(nextNumber) { nextNumber += 1 }
+            result[display.displayId] = nextNumber
+            usedNumbers.insert(nextNumber)
+        }
+        return result
+    }
+
+    /// Saved matches for the connected displays, and the coordinate shift that lines the
+    /// current offsets up with the saved ones. macOS re-bases global coordinates when the
+    /// built-in display goes away, so the shift is nonzero while the lid is closed.
+    static func bestAlignment(
+        displays: [DisplayDescriptor],
+        assignments: [DisplayNumberAssignment]
+    ) -> (result: [CGDirectDisplayID: Int], shift: CGPoint) {
         let origin = referenceOrigin(displays)
         func compatible(_ display: DisplayDescriptor, _ assignment: DisplayNumberAssignment) -> Bool {
             guard display.vendor == assignment.vendor, display.model == assignment.model else { return false }
@@ -101,26 +122,17 @@ enum DisplayNumbering {
             }
         }
         var best = match(shift: .zero)
+        var bestShift = CGPoint.zero
         for shift in shifts.dropFirst() {
             let candidate = match(shift: shift)
             if candidate.result.count > best.result.count
                 || (candidate.result.count == best.result.count && candidate.cost < best.cost - 0.5) {
                 best = candidate
+                bestShift = shift
             }
         }
+        return (best.result, bestShift)
 
-        var result = best.result
-        var usedNumbers = Set(result.values)
-
-        // Numbers saved for displays that are not connected stay reserved for them.
-        usedNumbers.formUnion(assignments.map(\.number))
-        var nextNumber = 1
-        for display in defaultOrder(displays) where result[display.displayId] == nil {
-            while usedNumbers.contains(nextNumber) { nextNumber += 1 }
-            result[display.displayId] = nextNumber
-            usedNumbers.insert(nextNumber)
-        }
-        return result
     }
 
     /// Main display first, then left to right, then top to bottom.
@@ -134,11 +146,14 @@ enum DisplayNumbering {
     }
 
     /// Assignments to save for the connected displays with the given numbers.
+    /// `shift` moves the offsets into the frame of earlier saved assignments (see
+    /// `bestAlignment`), so new and kept entries share one frame.
     static func assignments(
         displays: [DisplayDescriptor],
-        numbers: [CGDirectDisplayID: Int]
+        numbers: [CGDirectDisplayID: Int],
+        shift: CGPoint = .zero
     ) -> [DisplayNumberAssignment] {
-        let origin = referenceOrigin(displays)
+        let origin = CGPoint(x: referenceOrigin(displays).x - shift.x, y: referenceOrigin(displays).y - shift.y)
         return displays.compactMap { display -> DisplayNumberAssignment? in
             guard let number = numbers[display.displayId] else { return nil }
             return DisplayNumberAssignment(

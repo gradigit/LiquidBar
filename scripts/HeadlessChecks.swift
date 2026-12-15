@@ -637,6 +637,13 @@ enum HeadlessChecks {
         let swapped = [screen(2, "B", closed[0].frame), screen(3, "A", closed[1].frame)]
         precondition(DisplayNumbering.resolveNumbers(displays: swapped, assignments: saved) == [2: 2, 3: 3])
         precondition(DisplayNumbering.resolveNumbers(displays: open, assignments: saved) == [1: 1, 2: 2, 3: 3])
+        // Renumbering while the lid is closed keeps the saved frame, so opening it again agrees.
+        let alignment = DisplayNumbering.bestAlignment(displays: closed, assignments: saved)
+        precondition(alignment.shift == CGPoint(x: -2560, y: -1440), "shift \(alignment.shift)")
+        let resaved = DisplayNumbering.assignments(displays: closed, numbers: [2: 3, 3: 2], shift: alignment.shift)
+        let merged = resaved + saved.filter { $0.number == 1 }
+        precondition(DisplayNumbering.resolveNumbers(displays: open, assignments: merged) == [1: 1, 2: 3, 3: 2],
+                     "lid reopened \(DisplayNumbering.resolveNumbers(displays: open, assignments: merged))")
         print("PASS display numbers survive the lid closing and swapped UUIDs")
     }
 
