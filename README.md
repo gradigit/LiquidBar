@@ -109,7 +109,8 @@ multi-monitor behavior, language, previews, permissions, diagnostics, and plugin
   name with `display_bar_scales`, for example `{"Studio Display": 1.25}`.
 - **Window management** *(next release, off by default)*: hotkeys for halves,
   maximize and sending windows between displays, Shift-drag snapping into
-  zones with Shift+Control to span zones, a full-screen zone editor, saved
+  zones with Shift+Control to span zones, a full-screen zone editor (open it
+  from the menu bar icon with **Edit Zones on This Display…**), saved
   workspaces and a layout per desktop. See
   [Window Management](docs/WINDOW_MANAGEMENT.md).
 - **Full Screen** in **Preferences → General** hides the bar on the covered

@@ -61,6 +61,11 @@ Choose **Edit on Display…** to edit the layout full screen on the display unde
 the pointer. The bar's desktop menu offers the same as
 **Edit “‹layout›” on This Display…**.
 
+The fastest way in is the LiquidBar menu bar icon: **Edit Zones on This
+Display…** opens the editor on the display whose menu bar you clicked, for
+that desktop's layout. **Workspaces & Zones…** is there too. Both are
+available while window command hotkeys are on.
+
 | To | Do this |
 | --- | --- |
 | Split a zone | Click it. The line is vertical, hold Shift for horizontal. It snaps to nearby existing lines. |

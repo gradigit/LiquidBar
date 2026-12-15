@@ -341,15 +341,31 @@ final class ZoneDragController: NSObject, NSWindowDelegate {
 
     private var zoneEditor: ZoneEditorSession?
 
-    /// Edit a layout full screen on the display under the pointer.
-    func editOnDisplay(_ layoutId: UUID) {
+    /// The display under the pointer. Matches the whole display, so a click in
+    /// the menu bar counts for the display that owns that menu bar.
+    private var displayUnderPointer: CGDirectDisplayID? {
+        let point = pointer
+        return DisplayNumbering.currentDisplays().first { $0.frame.contains(point) }?.displayId
+    }
+
+    /// Edit the layout of the current desktop on the display under the pointer.
+    func editCurrentDisplay() {
+        if focusExistingEditor() { return }
+        guard enabled, let library else { return }
+        refreshDesktops()
+        let display = displayUnderPointer
+        editOnDisplay(library.layout(for: display.flatMap { desktops[$0] }).id, display: display)
+    }
+
+    /// Edit a layout full screen on `display`, or on the display under the pointer.
+    func editOnDisplay(_ layoutId: UUID, display: CGDirectDisplayID? = nil) {
         guard enabled, zoneEditor == nil, let library,
               let layout = library.layouts.first(where: { $0.id == layoutId }) else { return }
         editor?.close()
         reset()
-        let point = pointer
+        let target = display ?? displayUnderPointer
         let regions = placementRegions()
-        guard let region = regions.first(where: { $0.rect.contains(point) }) ?? regions.first else { return }
+        guard let region = regions.first(where: { $0.id == target }) ?? regions.first else { return }
         let session = ZoneEditorSession(layout: layout, region: region.rect, onSave: { [weak self] edited, moved in
             guard let self else { return }
             for move in moved { self.recordMove?(move.element, move.pid, move.original) }
