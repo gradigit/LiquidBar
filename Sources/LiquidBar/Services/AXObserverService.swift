@@ -66,17 +66,21 @@ final class AXObserverService {
         let sourcePids: Set<pid_t>
         let notifications: [String]
         let observedGeometryChangeWhilePrimaryButtonDown: Bool
+        /// Apps that reported a destroyed element in this batch.
+        let destroySourcePids: Set<pid_t>
 
         init(
             reasons: Set<EventReason>,
             sourcePids: Set<pid_t>,
             notifications: [String],
-            observedGeometryChangeWhilePrimaryButtonDown: Bool = false
+            observedGeometryChangeWhilePrimaryButtonDown: Bool = false,
+            destroySourcePids: Set<pid_t> = []
         ) {
             self.reasons = reasons
             self.sourcePids = sourcePids
             self.notifications = notifications
             self.observedGeometryChangeWhilePrimaryButtonDown = observedGeometryChangeWhilePrimaryButtonDown
+            self.destroySourcePids = destroySourcePids
         }
 
         var requiresImmediateRefresh: Bool {
@@ -182,6 +186,7 @@ final class AXObserverService {
     private var lastFlushAt: CFAbsoluteTime?
     private var pendingReasons: Set<EventReason> = []
     private var pendingSourcePids: Set<pid_t> = []
+    private var pendingDestroyPids: Set<pid_t> = []
     private var pendingNotifications: [String] = []
     private var pendingGeometryChangeWhilePrimaryButtonDown = false
     private let ownPid = ProcessInfo.processInfo.processIdentifier
@@ -227,6 +232,7 @@ final class AXObserverService {
         lastFlushAt = nil
         pendingReasons.removeAll(keepingCapacity: true)
         pendingSourcePids.removeAll(keepingCapacity: true)
+        pendingDestroyPids.removeAll(keepingCapacity: true)
         pendingNotifications.removeAll(keepingCapacity: true)
         pendingGeometryChangeWhilePrimaryButtonDown = false
         reconcileWorkItem?.cancel()
@@ -478,6 +484,7 @@ final class AXObserverService {
         let inserted = pendingReasons.insert(reason).inserted
         if let sourcePid {
             pendingSourcePids.insert(sourcePid)
+            if reason == .windowDestroyed { pendingDestroyPids.insert(sourcePid) }
         }
         pendingNotifications.append(notification)
         pendingGeometryChangeWhilePrimaryButtonDown =
@@ -511,10 +518,12 @@ final class AXObserverService {
                 sourcePids: self.pendingSourcePids,
                 notifications: self.pendingNotifications,
                 observedGeometryChangeWhilePrimaryButtonDown:
-                    self.pendingGeometryChangeWhilePrimaryButtonDown
+                    self.pendingGeometryChangeWhilePrimaryButtonDown,
+                destroySourcePids: self.pendingDestroyPids
             )
             self.pendingReasons.removeAll(keepingCapacity: true)
             self.pendingSourcePids.removeAll(keepingCapacity: true)
+            self.pendingDestroyPids.removeAll(keepingCapacity: true)
             self.pendingNotifications.removeAll(keepingCapacity: true)
             self.pendingGeometryChangeWhilePrimaryButtonDown = false
             self.onEvent?(batch)

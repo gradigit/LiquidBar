@@ -2428,25 +2428,66 @@ final class EventLoop {
     private var lastCloseProbeAt: [pid_t: CFAbsoluteTime] = [:]
     nonisolated static let closeProbeInterval: CFAbsoluteTime = 0.5
 
+    /// Apps whose window list has matched the screen exactly at an earlier probe. Only
+    /// these are trusted to name a closed window; others fall back to the close watch.
+    private var axReliablePids: Set<pid_t> = []
+
     private func closeReportedWindows(pids: Set<pid_t>) {
-        guard NativeBarView.itemMotionEnabled, !isPollingPausedWhileInactive else { return }
         let now = CFAbsoluteTimeGetCurrent()
+        // Space switches, display changes and drags change both lists independently.
+        guard NativeBarView.itemMotionEnabled, !isPollingPausedWhileInactive, !MouseTracker.isDragging,
+              now - lastSpaceChangeAt > 0.6, now - lastScreenParametersChangeAt > 0.6 else { return }
         lastCloseProbeAt = lastCloseProbeAt.filter { now - $0.value < 5 }
+        axReliablePids = axReliablePids.filter { NSRunningApplication(processIdentifier: $0) != nil }
         let owners = windowManager.lastOnScreenOwners
         let pending = pendingWindowCloses.windowIds
-        var closing = Set<UInt32>()
+        var probes: [(pid: pid_t, ids: Set<UInt32>)] = []
         for pid in pids {
             // Tooltips and menus also report destroyed elements: one probe per app per interval.
             if let last = lastCloseProbeAt[pid], now - last < Self.closeProbeInterval { continue }
-            var bar: [UInt32: CGRect] = [:]
-            for (id, owner) in owners where owner.pid == pid && knownWindowIds.contains(id) && !pending.contains(id) {
-                bar[id] = owner.frame
-            }
-            guard !bar.isEmpty else { continue }
+            let ids = Set(owners.filter { $0.value.pid == pid && knownWindowIds.contains($0.key) && !pending.contains($0.key) }.keys)
+            guard !ids.isEmpty, ids.count <= 16 else { continue }
             lastCloseProbeAt[pid] = now
-            guard let remaining = AccessibilityService.windowFrames(pid: pid) else { continue }
-            closing.formUnion(Self.closedWindows(bar: bar, remaining: remaining))
+            probes.append((pid, ids))
         }
+        guard !probes.isEmpty else { return }
+        // AX and WindowServer reads run off the main thread. Frames are read fresh, together.
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let onScreen = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                as? [[CFString: Any]] ?? []
+            var frames: [UInt32: CGRect] = [:]
+            for dict in onScreen {
+                guard let id = (dict[kCGWindowNumber as CFString] as? NSNumber)?.uint32Value,
+                      let bounds = dict[kCGWindowBounds as CFString] as? NSDictionary,
+                      let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { continue }
+                frames[id] = rect
+            }
+            let results = probes.map { probe -> (pid: pid_t, bar: [UInt32: CGRect], remaining: [CGRect]?) in
+                (probe.pid, frames.filter { probe.ids.contains($0.key) }, AccessibilityService.windowFrames(pid: probe.pid))
+            }
+            await MainActor.run { self?.applyCloseProbes(results) }
+        }
+    }
+
+    private func applyCloseProbes(_ results: [(pid: pid_t, bar: [UInt32: CGRect], remaining: [CGRect]?)]) {
+        let now = CFAbsoluteTimeGetCurrent()
+        guard !MouseTracker.isDragging, now - lastSpaceChangeAt > 0.6, now - lastScreenParametersChangeAt > 0.6 else { return }
+        var closing = Set<UInt32>()
+        for result in results {
+            guard let remaining = result.remaining, !result.bar.isEmpty else { continue }
+            let gone = Self.closedWindows(bar: result.bar, remaining: remaining)
+            let accountedFor = result.bar.allSatisfy { _, frame in remaining.contains { Self.sameFrame($0, frame) } }
+            if accountedFor {
+                axReliablePids.insert(result.pid)
+            } else if gone.isEmpty {
+                // Unexplained mismatch: this app's list cannot be trusted to name a close.
+                axReliablePids.remove(result.pid)
+            } else if axReliablePids.contains(result.pid) {
+                closing.formUnion(gone)
+            }
+        }
+        // Only windows still on the bar.
+        closing.formIntersection(knownWindowIds.subtracting(pendingWindowCloses.windowIds))
         guard !closing.isEmpty else { return }
         let started = CACurrentMediaTime()
         // If the guess is wrong, the window returns on the next poll after the hold.
@@ -2455,14 +2496,16 @@ final class EventLoop {
         renderClosingWindows(closing)
     }
 
+    nonisolated static func sameFrame(_ a: CGRect, _ b: CGRect) -> Bool {
+        abs(a.minX - b.minX) <= 4 && abs(a.minY - b.minY) <= 4
+            && abs(a.width - b.width) <= 4 && abs(a.height - b.height) <= 4
+    }
+
     /// Bar windows (by WindowServer frame) that none of the app's remaining windows
     /// accounts for. A remaining window of the same size that matches no bar window may
     /// be one that moved, so it vetoes the guess. More than two at once is not a close.
     nonisolated static func closedWindows(bar: [UInt32: CGRect], remaining: [CGRect]) -> Set<UInt32> {
-        func close(_ a: CGRect, _ b: CGRect) -> Bool {
-            abs(a.minX - b.minX) <= 4 && abs(a.minY - b.minY) <= 4
-                && abs(a.width - b.width) <= 4 && abs(a.height - b.height) <= 4
-        }
+        let close = sameFrame
         let unmatchedBar = bar.filter { _, frame in !remaining.contains { close($0, frame) } }
         guard !unmatchedBar.isEmpty, unmatchedBar.count <= 2 else { return [] }
         let unmatchedRemaining = remaining.filter { frame in !bar.values.contains { close($0, frame) } }
@@ -2528,7 +2571,8 @@ final class EventLoop {
             let onScreen = Self.onScreenWindowIds()
             if Self.barWindowVanished(baseline: self.onScreenBarWindowIds, onScreen: onScreen) {
                 // Refreshing updates the baseline. Keep watching for a second close.
-                self.markWindowRefreshNeeded(invalidateCaches: false)
+                // Fresh caches let a window minimized through a menu show as minimized.
+                self.markWindowRefreshNeeded(invalidateCaches: true)
                 self.pollAndUpdate(forceRender: false)
             }
             self.scheduleCloseWatch(step: step + 1)
@@ -5832,7 +5876,7 @@ final class EventLoop {
     private func handleAXEventBatch(_ batch: AXObserverService.EventBatch) {
         if batch.reasons.contains(.windowDestroyed) {
             noteWindowDestroySources(batch.sourcePids)
-            closeReportedWindows(pids: batch.sourcePids)
+            closeReportedWindows(pids: batch.destroySourcePids)
             startCloseWatch()
         }
         if Self.shouldCancelWindowLayoutMemoryRestoreForUserDrag(

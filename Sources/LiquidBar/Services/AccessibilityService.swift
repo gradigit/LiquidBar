@@ -1890,19 +1890,26 @@ extension AccessibilityService {
         return (window, pid)
     }
 
-    /// Frames of an app's windows, or nil when they cannot be read.
-    static func windowFrames(pid: pid_t) -> [CGRect]? {
+    /// Frames of an app's windows, or nil when they cannot be read. Safe off the main
+    /// thread. Bounded: a short timeout per call and at most 16 windows.
+    nonisolated static func windowFrames(pid: pid_t) -> [CGRect]? {
         guard AXIsProcessTrusted() else { return nil }
         let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, 0.1)
+        AXUIElementSetMessagingTimeout(app, 0.05)
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success,
-              let windows = value as? [AXUIElement] else { return nil }
+              let windows = value as? [AXUIElement], windows.count <= 16 else { return nil }
         var frames: [CGRect] = []
-        for window in windows.prefix(64) {
-            AXUIElementSetMessagingTimeout(window, 0.1)
-            guard let frame = axFrame(of: window) else { return nil }
-            frames.append(frame)
+        for window in windows {
+            AXUIElementSetMessagingTimeout(window, 0.05)
+            var position: CFTypeRef?, size: CFTypeRef?
+            var point = CGPoint.zero, extent = CGSize.zero
+            guard AXUIElementCopyAttributeValue(window, kAXPositionAttribute as CFString, &position) == .success,
+                  AXUIElementCopyAttributeValue(window, kAXSizeAttribute as CFString, &size) == .success,
+                  let position, let size, CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID(),
+                  AXValueGetValue(position as! AXValue, .cgPoint, &point),
+                  AXValueGetValue(size as! AXValue, .cgSize, &extent) else { return nil }
+            frames.append(CGRect(origin: point, size: extent))
         }
         return frames
     }
