@@ -10,6 +10,38 @@ LiquidBar gives Mac power users the window control they keep missing: a real
 taskbar, large window thumbnails, Windows Alt-Tab style switching, system
 indicators, and deep configuration without taking over macOS.
 
+## What's New Since v1.1.0
+
+These are on `main` and will ship in the next release. Build from source to try
+them now.
+
+- **LiquidScope process inspector.** Click CPU, GPU or RAM to see what is
+  using your Mac. A **Tree** view shows subtree totals, and **Stop tree…**
+  ends a whole build, browser automation run or agent session at once.
+  Codex and Claude Code processes are labeled with their session and project.
+  [More](docs/LIQUIDSCOPE.md)
+- **Zones, like FancyZones.** Shift-drag a window to snap it into a zone, and
+  add Control to span zones. Draw zones on the screen itself with
+  **Edit Zones on This Display…** from the menu bar icon, with templates and
+  windows that follow as you edit. [More](docs/WINDOW_MANAGEMENT.md)
+- **Window commands and workspaces.** Hotkeys for halves, maximize and sending
+  windows between displays, with undo. Save a workspace and keep one layout
+  per desktop. Off by default.
+- **Instant closing animations.** The bar animates a closed window right away,
+  whether you middle-click it, press Cmd-W or quit the app with Cmd-Q.
+- **A bar sized for 4K.** On dense external displays the bar grows to the same
+  physical size as on a 27" QHD, or set a scale per display.
+- **Live agent usage.** Codex usage updates as soon as its session files
+  change, and resets roll over on time without a refresh.
+- **Hover insights.** Hover CPU or RAM for a live chart and the five largest
+  consumers, grouped by agent session where one is known.
+- **Terminal tabs.** Option-click a Ghostty or Terminal window to pick a tab.
+- **Full-screen control.** Hide the bar only for full-screen media, or reveal
+  it at the edge, per your choice.
+- **Sturdier window tracking.** Chrome web apps (PWAs) are detected
+  reliably, bar clicks keep working after a display wakes, and layouts survive
+  display reconnects.
+
 ## Open By Design
 
 Many macOS taskbar utilities are closed source while asking for Accessibility,
