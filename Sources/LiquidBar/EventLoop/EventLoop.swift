@@ -5927,13 +5927,18 @@ final class EventLoop {
         // Several changes can arrive in one burst. Keep every area vacated since the last rescue.
         vacatedDisplayAreas += AccessibilityService.vacatedDisplayAreas(before: knownDisplayBounds, after: current)
         knownDisplayBounds = current
-        guard config.adjustWindowsForTaskbar || config.experimentalWindowLayoutMemoryEnabled else { return }
+        guard config.adjustWindowsForTaskbar || config.experimentalWindowLayoutMemoryEnabled else {
+            vacatedDisplayAreas = []
+            return
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.strandedWindowRescueDelay) { [weak self] in
             guard let self, self.screenChangeToken == token else { return }
-            guard self.config.adjustWindowsForTaskbar || self.config.experimentalWindowLayoutMemoryEnabled,
-                  !self.isPollingPausedWhileInactive else { return }
+            // This rescue consumes the areas whether or not it runs. A later change
+            // records its own.
             let vacated = self.vacatedDisplayAreas
             self.vacatedDisplayAreas = []
+            guard self.config.adjustWindowsForTaskbar || self.config.experimentalWindowLayoutMemoryEnabled,
+                  !self.isPollingPausedWhileInactive else { return }
             let moved = PerformanceMonitor.shared.measureSegment("stranded_window_rescue", thresholdMs: 50.0) {
                 AccessibilityService.rescueStrandedWindows(
                     placementBoundsByDisplayId: AccessibilityService.windowPlacementBoundsByDisplayId(

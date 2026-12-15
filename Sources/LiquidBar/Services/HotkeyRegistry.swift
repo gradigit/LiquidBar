@@ -36,7 +36,8 @@ final class HotkeyRegistry {
     /// Replaces all registered hotkeys. Returns the bindings that failed.
     @discardableResult
     func setBindings(_ bindings: [Binding]) -> [String: OSStatus] {
-        guard bindings != currentBindings else { return failures }
+        // Same list: nothing to do unless a binding failed. Another app may have freed it.
+        guard bindings != currentBindings || !failures.isEmpty else { return failures }
         unregisterAll()
         currentBindings = bindings
         for (index, binding) in bindings.enumerated() {

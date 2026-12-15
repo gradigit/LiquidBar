@@ -78,7 +78,8 @@ final class WindowCommandService {
                 return .moved(actual)
             case let .workspace(slots):
                 let result = WorkspaceSlot.restore(slots, placement: placementBoundsProvider(), exactOnly: true)
-                return result.success ? .restoredWorkspace : .failed
+                if !result.remaining.isEmpty { remember(.workspace(result.remaining)) }
+                return result.success && result.remaining.isEmpty ? .restoredWorkspace : .failed
             }
         }
         return .nothingToUndo

@@ -58,6 +58,28 @@ struct DisplayChangeHygieneTests {
         #expect(AccessibilityService.vacatedDisplayAreas(before: [1: laptop], after: [1: laptop]).isEmpty)
     }
 
+    @Test func placementStaysOutOfAVisibleDock() {
+        // Dock on the left, 70 pt wide; bar at the bottom.
+        let placement = CGRect(x: 0, y: 38, width: 1710, height: 1042)
+        let visible = CGRect(x: 70, y: 38, width: 1640, height: 1074)
+        #expect(AccessibilityService.excludingDock(placement, visible: visible)
+                == CGRect(x: 70, y: 38, width: 1640, height: 1042))
+        // Nonsense visible frame (for example during a display change): keep the placement.
+        #expect(AccessibilityService.excludingDock(placement, visible: CGRect(x: 5_000, y: 0, width: 10, height: 10))
+                == placement)
+    }
+
+    @Test func windowShowingASliverOnALiveDisplayIsNotRescued() {
+        let removed = CGRect(x: 1710, y: 0, width: 2560, height: 1440)
+        // Parked by a window manager at the right edge, centre where the external display was.
+        let parked = CGRect(x: 1709, y: 400, width: 900, height: 600)
+        #expect(AccessibilityService.strandedRescueFrame(
+            for: parked, displayBounds: [1: laptop], placementBounds: [1: laptopPlacement], vacated: [removed]) == nil)
+        let stranded = CGRect(x: 2200, y: 400, width: 900, height: 600)
+        #expect(AccessibilityService.strandedRescueFrame(
+            for: stranded, displayBounds: [1: laptop], placementBounds: [1: laptopPlacement], vacated: [removed]) != nil)
+    }
+
     @Test func frameIsTransientWhenWindowServerAndAppSizesDisagree() {
         #expect(!AccessibilityService.isTransientFrame(
             windowServerSize: CGSize(width: 1280, height: 900),

@@ -26,7 +26,12 @@ final class ZoneDragController: NSObject, NSWindowDelegate {
             next[id] = desktop.inheritingDesktop(from: desktops[id])
         }
         guard desktops != next else { return }
-        reset()
+        if pressed {
+            // Mid-drag: keep the drag. The next move rebuilds the overlay for the new layout.
+            hideOverlay()
+        } else {
+            reset()
+        }
         desktops = next
         updateBadges()
     }
@@ -46,9 +51,13 @@ final class ZoneDragController: NSObject, NSWindowDelegate {
         // Saving never turns zones on. Window commands may have been disabled
         // while an editor was still open.
         guard enabled else { return }
-        let previous = desktops
-        stop()
-        desktops = previous
+        // Restart the drag monitor without closing a full-screen edit in progress.
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        reset()
+        discardOverlays()
+        editor?.close()
+        editor = nil
         start()
         updateBadges()
         onChange?()

@@ -656,13 +656,30 @@ final class AccessibilityService {
                       screenCGBounds: screenCG,
                       screenNSFrame: screenNS.frame
                   ) else { continue }
-            result[panel.displayId] = placementBounds(
+            let bounds = placementBounds(
                 usable: usable,
                 screenCGBounds: screenCG,
                 menuBarInset: max(0, screenNS.frame.maxY - screenNS.visibleFrame.maxY)
             )
+            // visibleFrame also excludes a visible Dock. Keep windows out from under it,
+            // as on displays without a panel.
+            let primaryTop = NSScreen.screens.first?.frame.maxY ?? screenNS.frame.maxY
+            let visible = screenNS.visibleFrame
+            let visibleCG = CGRect(x: visible.minX, y: primaryTop - visible.maxY,
+                                   width: visible.width, height: visible.height)
+            result[panel.displayId] = excludingDock(bounds, visible: visibleCG)
         }
         return result
+    }
+
+    /// The placement area inside the display's visible frame. Falls back to the
+    /// unclipped area when the two do not overlap sensibly.
+    nonisolated static func excludingDock(_ bounds: CGRect, visible: CGRect) -> CGRect {
+        let clipped = bounds.intersection(visible)
+        guard !clipped.isNull, clipped.width >= bounds.width / 2, clipped.height >= bounds.height / 2 else {
+            return bounds
+        }
+        return clipped
     }
 
     /// Trims the menu bar off a panel-aware usable frame. macOS keeps windows below the menu
@@ -1993,8 +2010,11 @@ extension AccessibilityService {
         vacated: [CGRect]? = nil
     ) -> CGRect? {
         let center = CGPoint(x: frame.midX, y: frame.midY)
+        // A window that still shows on a live display, even by a sliver, is reachable.
+        // Window managers park hidden windows that way, just past an edge.
         guard !displayBounds.isEmpty,
               !displayBounds.values.contains(where: { $0.contains(center) }),
+              vacated == nil || !displayBounds.values.contains(where: { $0.intersects(frame) }),
               vacated.map({ $0.contains { $0.contains(center) } }) ?? true else {
             return nil
         }

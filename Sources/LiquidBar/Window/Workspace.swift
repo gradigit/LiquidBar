@@ -33,7 +33,7 @@ extension WorkspaceSlot {
     }
 
     @MainActor static func restore(_ slots: [Self], placement: [CGDirectDisplayID: CGRect], exactOnly: Bool = false)
-        -> (previous: [Self], success: Bool, message: String) {
+        -> (previous: [Self], success: Bool, message: String, remaining: [Self]) {
         var bounds: [String: CGRect] = [:], clamps: [String: CGRect] = [:]
         for display in DisplayNumbering.currentDisplays() {
             bounds[display.uuid] = display.frame
@@ -50,7 +50,9 @@ extension WorkspaceSlot {
                   !AccessibilityService.framesAreClose(pair.previous.frame, goal, tolerance: 3) else { return nil }
             return pair.previous
         }
-        return (previous, count > 0, L10n.tr("%d of %d windows in place", count, slots.count))
+        // Matched windows that did not reach their frame can be retried. Unmatched ones are gone.
+        let remaining = pairs.map(\.target).filter { !result.completedSnapshots.contains($0) }
+        return (previous, count > 0, L10n.tr("%d of %d windows in place", count, slots.count), remaining)
     }
 }
 
