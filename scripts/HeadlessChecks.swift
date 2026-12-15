@@ -607,6 +607,17 @@ enum HeadlessChecks {
         precondition(abs(EventLoop.extendedCloseWatch(until: 11.9, startedAt: 10, now: 11.8) - 12) < 1e-9)
         precondition(abs(EventLoop.extendedCloseWatch(until: 10.5, startedAt: 10, now: 10.1) - 10.6) < 1e-9)
         print("PASS close watch triggers only when an on-screen bar window disappears")
+        let w1 = CGRect(x: 0, y: 30, width: 800, height: 600), w2 = CGRect(x: 900, y: 30, width: 700, height: 500)
+        precondition(EventLoop.closedWindows(bar: [1: w1, 2: w2], remaining: [w1]) == [2], "closed one of two")
+        precondition(EventLoop.closedWindows(bar: [1: w1], remaining: []) == [1], "closed the last window")
+        precondition(EventLoop.closedWindows(bar: [1: w1, 2: w2], remaining: [w1, w2]).isEmpty, "tooltip: nothing closed")
+        precondition(EventLoop.closedWindows(bar: [1: w1, 2: w2], remaining: [w1, w2.offsetBy(dx: 40, dy: 0)]).isEmpty,
+                     "a moved window is not a close")
+        // Extra windows on other Spaces or minimized do not hide a close.
+        precondition(EventLoop.closedWindows(bar: [1: w1, 2: w2], remaining: [w1, CGRect(x: 0, y: 0, width: 300, height: 200)]) == [2])
+        precondition(EventLoop.closedWindows(bar: [1: w1, 2: w2, 3: w1.offsetBy(dx: 50, dy: 50)], remaining: []).isEmpty,
+                     "three at once is not a close")
+        print("PASS reported closes identify the closed window, never a moved one")
         // The real WindowServer lookup, read only: it must return the frame of a listed window.
         if let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[CFString: Any]],
            let entry = list.first(where: { ($0[kCGWindowLayer as CFString] as? Int) == 0 }),

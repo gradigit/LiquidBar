@@ -1890,6 +1890,23 @@ extension AccessibilityService {
         return (window, pid)
     }
 
+    /// Frames of an app's windows, or nil when they cannot be read.
+    static func windowFrames(pid: pid_t) -> [CGRect]? {
+        guard AXIsProcessTrusted() else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.1)
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success,
+              let windows = value as? [AXUIElement] else { return nil }
+        var frames: [CGRect] = []
+        for window in windows.prefix(64) {
+            AXUIElementSetMessagingTimeout(window, 0.1)
+            guard let frame = axFrame(of: window) else { return nil }
+            frames.append(frame)
+        }
+        return frames
+    }
+
     /// The app window whose frame matches a WindowServer frame. Tries the focused
     /// window first, which is the dragged window in nearly every title-bar move.
     static func windowElement(pid: pid_t, matching frame: CGRect) -> AXUIElement? {

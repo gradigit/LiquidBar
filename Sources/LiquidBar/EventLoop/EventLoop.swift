@@ -725,7 +725,10 @@ final class EventLoop {
                     : nil
                 MainActor.assumeIsolated {
                     guard let self else { return }
-                    if let quitPid { self.noteWindowDestroySources([quitPid]) }
+                    if let quitPid {
+                        self.noteWindowDestroySources([quitPid])
+                        self.startCloseWatch()
+                    }
                     self.markWindowRefreshNeeded(invalidateCaches: true)
                     if self.isAXObserverActive && !self.isPollingPausedWhileInactive {
                         self.scheduleAXObserverRefresh(delay: 0.15)
@@ -2418,6 +2421,55 @@ final class EventLoop {
         return ids
     }
 
+    /// macOS keeps a closing window on screen for its own close animation (about 300 ms),
+    /// so waiting for WindowServer delays ours. When an app reports a destroyed element,
+    /// ask it which windows remain and start the animation for the bar window that is
+    /// gone, as a middle-click close does. Anything uncertain falls back to the watch.
+    private var lastCloseProbeAt: [pid_t: CFAbsoluteTime] = [:]
+    nonisolated static let closeProbeInterval: CFAbsoluteTime = 0.5
+
+    private func closeReportedWindows(pids: Set<pid_t>) {
+        guard NativeBarView.itemMotionEnabled, !isPollingPausedWhileInactive else { return }
+        let now = CFAbsoluteTimeGetCurrent()
+        lastCloseProbeAt = lastCloseProbeAt.filter { now - $0.value < 5 }
+        let owners = windowManager.lastOnScreenOwners
+        let pending = pendingWindowCloses.windowIds
+        var closing = Set<UInt32>()
+        for pid in pids {
+            // Tooltips and menus also report destroyed elements: one probe per app per interval.
+            if let last = lastCloseProbeAt[pid], now - last < Self.closeProbeInterval { continue }
+            var bar: [UInt32: CGRect] = [:]
+            for (id, owner) in owners where owner.pid == pid && knownWindowIds.contains(id) && !pending.contains(id) {
+                bar[id] = owner.frame
+            }
+            guard !bar.isEmpty else { continue }
+            lastCloseProbeAt[pid] = now
+            guard let remaining = AccessibilityService.windowFrames(pid: pid) else { continue }
+            closing.formUnion(Self.closedWindows(bar: bar, remaining: remaining))
+        }
+        guard !closing.isEmpty else { return }
+        let started = CACurrentMediaTime()
+        // If the guess is wrong, the window returns on the next poll after the hold.
+        for id in closing { pendingWindowCloses.begin(windowId: id, timeout: 1.0, now: started) }
+        Log.ui.notice("Close motion reported count=\(closing.count)")
+        renderClosingWindows(closing)
+    }
+
+    /// Bar windows (by WindowServer frame) that none of the app's remaining windows
+    /// accounts for. A remaining window of the same size that matches no bar window may
+    /// be one that moved, so it vetoes the guess. More than two at once is not a close.
+    nonisolated static func closedWindows(bar: [UInt32: CGRect], remaining: [CGRect]) -> Set<UInt32> {
+        func close(_ a: CGRect, _ b: CGRect) -> Bool {
+            abs(a.minX - b.minX) <= 4 && abs(a.minY - b.minY) <= 4
+                && abs(a.width - b.width) <= 4 && abs(a.height - b.height) <= 4
+        }
+        let unmatchedBar = bar.filter { _, frame in !remaining.contains { close($0, frame) } }
+        guard !unmatchedBar.isEmpty, unmatchedBar.count <= 2 else { return [] }
+        let unmatchedRemaining = remaining.filter { frame in !bar.values.contains { close($0, frame) } }
+        let sameSize = { (a: CGRect, b: CGRect) in abs(a.width - b.width) <= 2 && abs(a.height - b.height) <= 2 }
+        return Set(unmatchedBar.filter { _, frame in !unmatchedRemaining.contains { sameSize($0, frame) } }.keys)
+    }
+
     /// After an app reports a destroyed element, WindowServer can keep listing a closed
     /// window for a moment, so the poll that follows may still see it and the next one is
     /// up to 2 s away. Watch the on-screen list cheaply (one WindowServer read, no AX) and
@@ -2433,14 +2485,18 @@ final class EventLoop {
     private var onScreenBarWindowIds: Set<UInt32> = []
     private var closeWatchStartedAt: CFAbsoluteTime = 0
     private var closeWatchUntil: CFAbsoluteTime = 0
+    /// A close arrived after the running watch hit its cap. Watch again when it ends.
+    private var closeWatchRestartPending = false
 
     private func startCloseWatch() {
         let now = CFAbsoluteTimeGetCurrent()
         if closeFollowUp.isPending {
             // Extend a running watch for this close, without postponing its next check.
             closeWatchUntil = Self.extendedCloseWatch(until: closeWatchUntil, startedAt: closeWatchStartedAt, now: now)
+            if now + Self.closeWatchExtension > closeWatchUntil { closeWatchRestartPending = true }
             return
         }
+        closeWatchRestartPending = false
         closeWatchStartedAt = now
         closeWatchUntil = now + Self.closeWatchExtension
         scheduleCloseWatch(step: 0)
@@ -2452,11 +2508,23 @@ final class EventLoop {
     }
 
     private func scheduleCloseWatch(step: Int) {
-        guard !isPollingPausedWhileInactive, !onScreenBarWindowIds.isEmpty,
-              CFAbsoluteTimeGetCurrent() < closeWatchUntil else { return }
+        guard !isPollingPausedWhileInactive, !onScreenBarWindowIds.isEmpty else { return }
+        guard CFAbsoluteTimeGetCurrent() < closeWatchUntil else {
+            if closeWatchRestartPending {
+                closeWatchRestartPending = false
+                startCloseWatch()
+            }
+            return
+        }
         let delay = Self.closeFollowUpDelays[min(step, Self.closeFollowUpDelays.count - 1)]
         closeFollowUp.schedule(after: delay) { [weak self] in
             guard let self else { return }
+            // A Space switch replaces the whole on-screen list, and WindowServer reads can
+            // stall during it. The Space change refreshes the bar itself.
+            if CFAbsoluteTimeGetCurrent() - self.lastSpaceChangeAt < 0.6 {
+                self.closeWatchRestartPending = false
+                return
+            }
             let onScreen = Self.onScreenWindowIds()
             if Self.barWindowVanished(baseline: self.onScreenBarWindowIds, onScreen: onScreen) {
                 // Refreshing updates the baseline. Keep watching for a second close.
@@ -2518,6 +2586,10 @@ final class EventLoop {
             closing.subtract(stillOpen.keys)
             listedIds = Set(existing.keys)
             let sinceDestroy = recentWindowDestroyPids.values.max().map { Int((now - $0) * 1000) } ?? -1
+            for (id, pid) in stillOpen {
+                let app = NSRunningApplication(processIdentifier: pid)
+                Log.ui.notice("Close motion still listed window=\(id) bundle=\(app?.bundleIdentifier ?? "?", privacy: .public) hidden=\(app?.isHidden == true) active=\(app?.isActive == true)")
+            }
             Log.ui.notice("Close motion candidates=\(candidates.count) listed=\(existing.count) still_open=\(stillOpen.count) bars=\(bars.count) since_destroy_ms=\(sinceDestroy)")
         }
         // WindowServer can list a closing surface again for a moment. Keep a verified
@@ -5760,6 +5832,7 @@ final class EventLoop {
     private func handleAXEventBatch(_ batch: AXObserverService.EventBatch) {
         if batch.reasons.contains(.windowDestroyed) {
             noteWindowDestroySources(batch.sourcePids)
+            closeReportedWindows(pids: batch.sourcePids)
             startCloseWatch()
         }
         if Self.shouldCancelWindowLayoutMemoryRestoreForUserDrag(

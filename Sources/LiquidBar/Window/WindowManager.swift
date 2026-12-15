@@ -147,14 +147,19 @@ final class WindowManager {
         }
         lastFrontmostWindowId = frontmostWindowId(in: windowList, usingAllFallback: usingAllFallback)
 
+        var onScreenOwners: [UInt32: (pid: pid_t, frame: CGRect)] = [:]
         for dict in windowList {
             if usingAllFallback && !isOnscreen(dict) { continue }
             guard let parsed = parseWindowDict(dict, screens: screens, appInfoProvider: appInfo),
                   shouldInclude(parsed.info, axSnapshotProvider: axEnabled ? { snapshots(for: parsed.pid) } : nil) else { continue }
+            let b = parsed.info.bounds
+            onScreenOwners[parsed.info.id.raw] = (parsed.pid, CGRect(x: b.x, y: b.y, width: b.width, height: b.height))
             parsedWindows.append(parsed)
             seenWindowIds.insert(parsed.info.id.raw)
             if parsedWindows.count >= maxWindows { break }
         }
+
+        lastOnScreenOwners = onScreenOwners
 
         // Pass 2: Off-screen windows on the active Space (hidden/minimized).
         if config.showHiddenApps || config.showMinimizedWindows {
@@ -298,6 +303,8 @@ final class WindowManager {
     /// twice in one poll.
     /// Window IDs WindowServer listed as on screen at the last enumeration.
     private(set) var lastOnScreenWindowIds: Set<UInt32> = []
+    /// Owner and frame of each listed window at the last enumeration.
+    private(set) var lastOnScreenOwners: [UInt32: (pid: pid_t, frame: CGRect)] = [:]
 
     func takeFullscreenWindowListSnapshot() -> [[CFString: Any]]? {
         defer { fullscreenWindowListSnapshot = nil }
