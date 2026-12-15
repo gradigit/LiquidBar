@@ -64,6 +64,27 @@ Appearance → System Indicators → Claude Bridge** without discarding an
 existing Claude Code status line. See
 [AI Usage Indicators](docs/AI_USAGE_INDICATORS.md).
 
+### LiquidScope Process Inspector *(next release)*
+
+<img src="Assets/Screenshots/liquidscope-tree.png" alt="LiquidScope tree view with a selected agent session" width="720">
+
+Click the CPU, GPU or RAM indicator to open LiquidScope. Switch to **Tree**
+to see each process with its children and subtree totals, then use
+**Stop tree…** to end a runaway build, browser automation run or agent
+session in one step. Processes started by Codex or Claude Code are labeled
+with their session and project. A storage view shows large cache folders.
+See [LiquidScope](docs/LIQUIDSCOPE.md).
+
+### Zones, Workspaces And Window Commands *(next release, off by default)*
+
+Hold Shift while dragging a window to snap it into a zone, and add Control to
+span several zones. Choose **Edit Zones on This Display…** from the menu bar
+icon to draw zones directly on the screen: split, drag dividers, merge, start
+from a template, and watch existing windows snap as you edit. Keyboard
+commands handle halves, maximize and sending windows between displays, and
+each desktop can keep its own saved workspace. See
+[Window Management](docs/WINDOW_MANAGEMENT.md).
+
 ### Preferences
 
 <img src="Assets/Screenshots/preferences-appearance.png" alt="LiquidBar appearance preferences" width="560">
@@ -78,6 +99,8 @@ multi-monitor behavior, language, previews, permissions, diagnostics, and plugin
   Core Animation rendering rather than a permanent full-surface render loop.
 - **Window control:** focus, hide, minimize, close, cycle, group, and show
   hidden/minimized windows from the bar.
+  *(Next release)* Closing animations play as soon as a window closes,
+  whether you middle-click it, press Cmd-W or quit the app with Cmd-Q.
 - **Context menus:** right-click taskbar items for focused window actions,
   pinning, hiding, config reload, preferences, and quit.
 - **Keyboard switcher:** Cmd-Tab by default, Cmd-Shift-Tab for reverse
