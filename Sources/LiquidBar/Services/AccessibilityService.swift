@@ -1859,6 +1859,8 @@ extension AccessibilityService {
               let window = axElement(from: value) else {
             return nil
         }
+        // A returned element keeps the 6 s default timeout. Bound it like the app.
+        AXUIElementSetMessagingTimeout(window, 0.5)
         return (window, pid)
     }
 
@@ -1869,7 +1871,8 @@ extension AccessibilityService {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.25)
         func matches(_ element: AXUIElement) -> Bool {
-            axFrame(of: element).map { framesAreClose($0, frame, tolerance: 6) } ?? false
+            AXUIElementSetMessagingTimeout(element, 0.25)
+            return axFrame(of: element).map { framesAreClose($0, frame, tolerance: 6) } ?? false
         }
         var value: CFTypeRef?
         if AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &value) == .success,
@@ -1893,6 +1896,8 @@ extension AccessibilityService {
     static func setAXFrameForCommand(_ element: AXUIElement, pid: pid_t, frame: CGRect) -> CGRect? {
         let appElement = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(appElement, 0.5)
+        // Undo history and the zone editor keep elements; never let one block for 6 s.
+        AXUIElementSetMessagingTimeout(element, 0.5)
         let enhancedKey = "AXEnhancedUserInterface" as CFString
         var enhancedValue: CFTypeRef?
         let enhancedWasOn = AXUIElementCopyAttributeValue(appElement, enhancedKey, &enhancedValue) == .success

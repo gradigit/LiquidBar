@@ -60,14 +60,20 @@ final class WindowCommandService {
         }
     }
 
+    nonisolated static func isRestorable(_ frame: CGRect, on displays: [CGRect]) -> Bool {
+        displays.contains { $0.intersects(frame) }
+    }
+
     private func undo() -> Outcome {
         lastAction = nil
         while let change = history.popLast() {
             switch change {
             case let .window(element, pid, frame):
-                guard AccessibilityService.axFrame(of: element) != nil else { continue }
-                guard DisplayNumbering.currentDisplays().contains(where: { $0.frame.intersects(frame) }),
-                      let actual = AccessibilityService.setAXFrameForCommand(element, pid: pid, frame: frame)
+                // A closed window, or a frame on a display that is no longer connected,
+                // can never be restored. Skip it so older entries stay reachable.
+                guard AccessibilityService.axFrame(of: element) != nil,
+                      Self.isRestorable(frame, on: DisplayNumbering.currentDisplays().map(\.frame)) else { continue }
+                guard let actual = AccessibilityService.setAXFrameForCommand(element, pid: pid, frame: frame)
                 else { remember(change); return .failed }
                 return .moved(actual)
             case let .workspace(slots):
@@ -90,6 +96,7 @@ final class WindowCommandService {
     }
 
     func configure(with config: Config) {
+        zones.recordMove = { [weak self] element, pid, before in self?.remember(.window(element, pid, before)) }
         guard config.windowCommandsEnabled else {
             zones.stop()
             history.removeAll()

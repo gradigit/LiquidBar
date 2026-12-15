@@ -35,10 +35,11 @@ final class ZoneEditorSession: NSObject, NSWindowDelegate {
     private var panel: EditorPanel?
     private var palette: NSPanel?
     private var view: ZoneEditorView?
-    private let onSave: (ZoneLayout) -> Void
+    typealias Moved = (element: AXUIElement, pid: pid_t, original: CGRect)
+    private let onSave: (ZoneLayout, [Moved]) -> Void
     private let onClose: () -> Void
 
-    init(layout: ZoneLayout, region: CGRect, onSave: @escaping (ZoneLayout) -> Void, onClose: @escaping () -> Void) {
+    init(layout: ZoneLayout, region: CGRect, onSave: @escaping (ZoneLayout, [Moved]) -> Void, onClose: @escaping () -> Void) {
         self.layout = layout
         self.region = region
         self.state = State(layout)
@@ -189,10 +190,21 @@ final class ZoneEditorSession: NSObject, NSWindowDelegate {
         layout.name = state.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? layout.name : state.name
         layout.gap = state.gap
         layout.sensitivity = state.sensitivity
-        snapWindows()
+        // With live snapping off the user chose to keep windows where they are.
+        if state.liveSnap { snapWindows() }
+        let moved = movedWindows()
         let result = layout
         close()
-        onSave(result)
+        onSave(result, moved)
+    }
+
+    /// Windows this session moved, with their frames from before the edit, for undo.
+    func movedWindows() -> [Moved] {
+        windows.compactMap { window in
+            guard let element = window.element, let placed = window.placed,
+                  !AccessibilityService.framesAreClose(placed, window.original, tolerance: 1) else { return nil }
+            return (element, window.pid, window.original)
+        }
     }
 
     func cancel() {

@@ -207,6 +207,8 @@ final class EventLoop {
     private var workspaceAppObservers: [NSObjectProtocol] = []
     private let workspaceRefresh = WindowRefreshQueue()
     private let firstWindowRetry = WindowRefreshQueue()
+    /// Separate from `firstWindowRetry` so app activation never cancels a pending Finder check.
+    private let finderCreationRetry = WindowRefreshQueue()
     private var displayReconfigurationObserver: DisplayReconfigurationObserver?
     private var windowLayoutMemoryRestoreWorkItems: [DispatchWorkItem] = []
     private var lastWindowLayoutMemoryStableCaptureAt: CFAbsoluteTime = 0
@@ -596,6 +598,7 @@ final class EventLoop {
         workspaceAppObservers.removeAll()
         workspaceRefresh.cancel()
         firstWindowRetry.cancel()
+        finderCreationRetry.cancel()
         displayReconfigurationObserver?.stop()
         displayReconfigurationObserver = nil
         cancelWindowLayoutMemoryRestoreWorkItems()
@@ -792,6 +795,7 @@ final class EventLoop {
         guard inactiveReasons.insert(reason).inserted, inactiveReasons.count == 1 else { return }
         workspaceRefresh.cancel()
         firstWindowRetry.cancel()
+        finderCreationRetry.cancel()
         axObserverRefreshWorkItem?.cancel()
         axObserverService.stop()
         isAXObserverActive = false
@@ -841,7 +845,7 @@ final class EventLoop {
               batch.sourcePids.contains(app.processIdentifier), !config.isBlacklisted("com.apple.finder") else { return }
         let previous = knownWindowIds
         let pid = app.processIdentifier
-        firstWindowRetry.schedule(after: 0.035) { [weak self] in
+        finderCreationRetry.schedule(after: 0.035) { [weak self] in
             guard let self, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
                   Self.needsFinderRetry(previous: previous, current: self.windowStateStore.windows.values) else { return }
             self.scheduleWorkspaceRefresh(immediate: true)
@@ -6585,29 +6589,7 @@ final class EventLoop {
         if let rendered = renderedItemsByDisplay[displayId] {
             return rendered
         }
-        switch config.windowDisplayMode {
-        case .perDisplay:
-            return currentItems.filter { item in
-                if let sid = item.screenId { return sid == displayId }
-                return true
-            }
-        case .allWindows:
-            return currentItems.filter { item in
-                if case .pinnedApp(_, let sid) = item {
-                    return sid == displayId
-                }
-                if case .pluginTile(_, _, _, _, _, let sid) = item {
-                    return sid == displayId
-                }
-                if case .launcher(let sid) = item {
-                    return sid == displayId
-                }
-                if case .tabGroup(_, _, _, _, _, _, _, let sid) = item {
-                    return sid == displayId
-                }
-                return true
-            }
-        }
+        return PanelManager.items(currentItems, for: displayId, mode: config.windowDisplayMode)
     }
 
     private func checkForMovedWindows(_ windows: [WindowInfo]) -> Bool {

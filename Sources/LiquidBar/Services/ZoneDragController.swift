@@ -43,6 +43,9 @@ final class ZoneDragController: NSObject, NSWindowDelegate {
     func apply(_ updated: WorkspaceLibrary) throws {
         try updated.save()
         library = updated
+        // Saving never turns zones on. Window commands may have been disabled
+        // while an editor was still open.
+        guard enabled else { return }
         let previous = desktops
         stop()
         desktops = previous
@@ -50,6 +53,9 @@ final class ZoneDragController: NSObject, NSWindowDelegate {
         updateBadges()
         onChange?()
     }
+
+    /// Records a move in the window-command undo history: element, pid, frame before.
+    var recordMove: ((AXUIElement, pid_t, CGRect) -> Void)?
     private var editor: NSWindow?
     private var enabled = false
 
@@ -132,6 +138,9 @@ final class ZoneDragController: NSObject, NSWindowDelegate {
         discardOverlays()
         editor?.close()
         editor = nil
+        // Disabling zones also abandons a full-screen edit and puts windows back.
+        zoneEditor?.cancel()
+        zoneEditor = nil
     }
 
     func handle(_ kind: DragEvent, at location: CGPoint?, flags modifiers: NSEvent.ModifierFlags) {
@@ -314,6 +323,7 @@ final class ZoneDragController: NSObject, NSWindowDelegate {
     }
 
     #if DEBUG
+    var isActive: Bool { enabled }
     var testRegion: CGRect?
     func useLibrary(_ library: WorkspaceLibrary) { self.library = library }
     #endif
@@ -340,8 +350,10 @@ final class ZoneDragController: NSObject, NSWindowDelegate {
         let point = pointer
         let regions = placementRegions()
         guard let region = regions.first(where: { $0.rect.contains(point) }) ?? regions.first else { return }
-        let session = ZoneEditorSession(layout: layout, region: region.rect, onSave: { [weak self] edited in
-            guard let self, var updated = self.library,
+        let session = ZoneEditorSession(layout: layout, region: region.rect, onSave: { [weak self] edited, moved in
+            guard let self else { return }
+            for move in moved { self.recordMove?(move.element, move.pid, move.original) }
+            guard var updated = self.library,
                   let index = updated.layouts.firstIndex(where: { $0.id == edited.id }) else { return }
             updated.layouts[index] = edited
             try? self.apply(updated)

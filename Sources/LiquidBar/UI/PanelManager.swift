@@ -273,6 +273,30 @@ final class PanelManager {
 
     // MARK: - Update Items
 
+    /// The items one display shows. Click handling uses the same filter, so
+    /// item indices always agree with the rendered bar.
+    nonisolated static func items(_ allItems: [TaskbarItem], for displayId: CGDirectDisplayID,
+                                  mode: WindowDisplayMode) -> [TaskbarItem] {
+        switch mode {
+        case .perDisplay:
+            return allItems.filter { item in
+                if let sid = item.screenId { return sid == displayId }
+                return true
+            }
+        case .allWindows:
+            // Always keep windows/groups. Filter display-owned items to the panel's display
+            // so per-space pins and workspace badges differ per display without duplicating.
+            return allItems.filter { item in
+                if case .customText(let id, _, let sid) = item, id.hasPrefix("workspace.") { return sid == displayId }
+                if case .pinnedApp(_, let sid) = item { return sid == displayId }
+                if case .pluginTile(_, _, _, _, _, let sid) = item { return sid == displayId }
+                if case .launcher(let sid) = item { return sid == displayId }
+                if case .tabGroup(_, _, _, _, _, _, _, let sid) = item { return sid == displayId }
+                return true
+            }
+        }
+    }
+
     nonisolated static func makeViewSyncSnapshot(
         items: [TaskbarItem],
         itemBackgroundColors: [Int: String] = [:],
@@ -1021,37 +1045,7 @@ final class PanelManager {
         var renderedItemsByDisplay: [CGDirectDisplayID: [TaskbarItem]] = [:]
         renderedItemsByDisplay.reserveCapacity(panels.count)
         for (displayId, panel) in panels {
-            let sourceItems: [TaskbarItem]
-            switch config.windowDisplayMode {
-            case .perDisplay:
-                sourceItems = allItems.filter { item in
-                    if let sid = item.screenId {
-                        return sid == displayId
-                    }
-                    return true
-                }
-            case .allWindows:
-                sourceItems = allItems.filter { item in
-                    // Always keep windows/groups. Filter pinned items to the panel's display
-                    // so per-space pins can differ per display without duplicating.
-                    if case .customText(let id, _, let sid) = item, id.hasPrefix("workspace.") {
-                        return sid == displayId
-                    }
-                    if case .pinnedApp(_, let sid) = item {
-                        return sid == displayId
-                    }
-                    if case .pluginTile(_, _, _, _, _, let sid) = item {
-                        return sid == displayId
-                    }
-                    if case .launcher(let sid) = item {
-                        return sid == displayId
-                    }
-                    if case .tabGroup(_, _, _, _, _, _, _, let sid) = item {
-                        return sid == displayId
-                    }
-                    return true
-                }
-            }
+            let sourceItems = Self.items(allItems, for: displayId, mode: config.windowDisplayMode)
 
             let config = displayConfig(config, displayId: displayId)
             let focus = focusByDisplay[displayId] ?? .none

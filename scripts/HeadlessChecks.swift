@@ -86,6 +86,21 @@ enum HeadlessChecks {
         replay(window: original, moves: path(border, .shift))
         precondition(drops.count == 4 && drops[3].1 == frames[0].union(frames[1]), "border span \(drops[3].1)")
         print("PASS Shift-drag events: late Shift, cancel, text selection, resize, Ctrl span and border span")
+        // Saving a layout never turns zones on, and undo skips frames on missing displays.
+        try controller.apply(library)
+        precondition(!controller.isActive, "apply restarted a stopped zone controller")
+        precondition(WindowCommandService.isRestorable(original, on: [area]))
+        precondition(!WindowCommandService.isRestorable(CGRect(x: 5_000, y: 0, width: 400, height: 300), on: [area]))
+        // Click indices: every display sees only its own workspace badge.
+        let mixed: [TaskbarItem] = [
+            .customText(id: "workspace.1", text: "1/2", screenId: 1),
+            .customText(id: "workspace.2", text: "1/1", screenId: 2),
+            .window(id: WindowId(9), bundleId: "com.example", title: "T", appName: "A",
+                    isHidden: false, isMinimized: false, screenId: 2),
+        ]
+        let onOne = PanelManager.items(mixed, for: 1, mode: .allWindows)
+        precondition(onOne.count == 2 && onOne.first?.screenId == 1, "badge filter \(onOne)")
+        print("PASS zone apply stays stopped, undo skips missing displays, per-display badge filter")
         func slot(_ id: UInt32) -> WorkspaceSlot {
             WorkspaceSlot(pid: 100, bundleId: "sample", windowId: id, title: "sensitive", frame: original,
                           displayUUID: "screen", displayFrame: area)
@@ -748,6 +763,11 @@ enum HeadlessChecks {
             precondition(clicked == [0], "edge click \(clicked)")
             precondition(!press(.leftMouseUp, x: target, y: 0.02) && !press(.leftMouseDragged, x: target, y: 1))
             precondition(!press(.leftMouseDown, x: target, y: 40), "outside the bar stays with AppKit")
+            let control = NSEvent.mouseEvent(with: .leftMouseDown, location: NSPoint(x: target, y: 0.02),
+                                             modifierFlags: .control, timestamp: 0, windowNumber: host.windowNumber,
+                                             context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+            precondition(!LiquidBarPanel.routePrimaryPress(control, root: root, bar: edgeBar, active: &active) && !active,
+                         "control-click keeps AppKit's context menu")
             print("PASS bottom-edge press reaches bar view")
         }
         let single = layout([fixture[1]], focus: 2)

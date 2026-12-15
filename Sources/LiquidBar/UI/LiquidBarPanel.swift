@@ -307,7 +307,9 @@ final class LiquidBarPanel: NSPanel {
     static func routePrimaryPress(_ event: NSEvent, root: NSView, bar: NativeBarView, active: inout Bool) -> Bool {
         switch event.type {
         case .leftMouseDown:
-            guard let hit = root.hitTest(root.convert(event.locationInWindow, from: nil)),
+            // Control-click is a secondary click. AppKit turns it into the context menu.
+            guard !event.modifierFlags.contains(.control),
+                  let hit = root.hitTest(root.convert(event.locationInWindow, from: nil)),
                   hit === bar || hit.isDescendant(of: bar) else { return false }
             active = true
             bar.mouseDown(with: event)
