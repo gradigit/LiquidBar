@@ -1643,6 +1643,20 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         case .reasonableSize: "Reasonable Size / Center / Restore"
         case .sendLeft: "Send to Left Display"
         case .sendRight: "Send to Right Display"
+        case .leftThird: "Left Third"
+        case .centerThird: "Center Third"
+        case .rightThird: "Right Third"
+        case .leftTwoThirds: "Left Two Thirds"
+        case .rightTwoThirds: "Right Two Thirds"
+        case .topLeftQuarter: "Top Left Quarter"
+        case .topRightQuarter: "Top Right Quarter"
+        case .bottomLeftQuarter: "Bottom Left Quarter"
+        case .bottomRightQuarter: "Bottom Right Quarter"
+        case .firstFourth: "First Fourth"
+        case .secondFourth: "Second Fourth"
+        case .thirdFourth: "Third Fourth"
+        case .lastFourth: "Last Fourth"
+        case .center: "Center"
         }
     }
 

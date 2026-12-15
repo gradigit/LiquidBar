@@ -15,7 +15,17 @@ enum HeadlessChecks {
         precondition(target(.reasonableSize, 0)?.size == CGSize(width: 1152, height: 700))
         precondition(target(.reasonableSize, 1) == CGRect(x: -1360, y: 275, width: 800, height: 500))
         precondition(target(.reasonableSize, 2) == original && target(.reasonableSize, 3) == target(.reasonableSize, 0))
-        precondition(WindowCommandService.bindings(from: WindowCommandHotkey.defaults).count == WindowCommand.allCases.count)
+        // Placements added for QuickHUD have no default hotkey; every default binds.
+        precondition(WindowCommandService.bindings(from: WindowCommandHotkey.defaults).count == WindowCommandHotkey.defaults.count)
+        let third = (area.width / 3).rounded(), quarter = (area.width / 4).rounded()
+        precondition(target(.leftThird, 0)?.width == third && target(.leftThird, 0)?.minX == area.minX)
+        precondition(target(.centerThird, 0)?.minX == area.minX + third)
+        precondition(target(.rightThird, 0)?.maxX == area.maxX)
+        precondition(target(.leftTwoThirds, 0)?.width == (area.width * 2 / 3).rounded())
+        precondition(target(.bottomRightQuarter, 0)?.maxX == area.maxX && target(.bottomRightQuarter, 0)?.maxY == area.maxY)
+        precondition(target(.lastFourth, 0)?.width == quarter && target(.lastFourth, 0)?.maxX == area.maxX)
+        precondition(target(.center, 0)?.size == original.size && target(.center, 0)?.midX == area.midX.rounded())
+        print("PASS thirds, quarters, fourths and center placements")
         precondition(!ZoneDragController.moved(original, original))
         precondition(!ZoneDragController.moved(original, original.insetBy(dx: 15, dy: 0)))
         precondition(ZoneDragController.moved(original, original.offsetBy(dx: 5, dy: 0)))
@@ -672,7 +682,7 @@ enum HeadlessChecks {
         let encoder = JSONEncoder(); encoder.keyEncodingStrategy = .convertToSnakeCase
         var base = Config(); base.taskbarPosition = .top
         var object = try! JSONSerialization.jsonObject(with: encoder.encode(base)) as! [String: Any]
-        object["window_command_hotkeys"] = [["command": "center", "shortcut": "ctrl+alt+c"],
+        object["window_command_hotkeys"] = [["command": "no_such_command", "shortcut": "ctrl+alt+c"],
                                             ["command": "left_half", "shortcut": "ctrl+alt+left"]]
         let decoder = JSONDecoder(); decoder.keyDecodingStrategy = .convertFromSnakeCase
         let lenient = try! decoder.decode(Config.self, from: JSONSerialization.data(withJSONObject: object))

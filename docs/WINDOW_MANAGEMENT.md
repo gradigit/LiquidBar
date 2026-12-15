@@ -119,3 +119,7 @@ display default applies.
 Layouts, desktop names and saved window positions live in
 `~/Library/Application Support/LiquidBar/workspaces.json`. Saved positions
 keep bundle identifiers and window IDs, never window titles or document paths.
+
+## Commands from other apps (QuickHUD)
+
+Since 2026-12-16 LiquidBar also runs window commands sent as a distributed notification named `com.gradigit.LiquidBar.windowCommand` whose object is a `WindowCommand` raw value (`left_third`, `bottom_right_quarter`, `center`, …). It is delivered immediately even while LiquidBar is inactive, needs no permission, and is ignored when window commands are off. QuickHUD lists these as typed rows (`l23`, `tl`, `left third`). Thirds, two-thirds, quarters, fourths and center are fixed placements without default hotkeys; bind them in `window_command_hotkeys` if wanted.

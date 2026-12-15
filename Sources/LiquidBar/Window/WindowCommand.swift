@@ -12,6 +12,21 @@ enum WindowCommand: String, CaseIterable, Codable, Sendable {
     case reasonableSize = "reasonable_size"
     case sendLeft = "send_left"
     case sendRight = "send_right"
+    // Fixed placements, also driven by name from QuickHUD.
+    case leftThird = "left_third"
+    case centerThird = "center_third"
+    case rightThird = "right_third"
+    case leftTwoThirds = "left_two_thirds"
+    case rightTwoThirds = "right_two_thirds"
+    case topLeftQuarter = "top_left_quarter"
+    case topRightQuarter = "top_right_quarter"
+    case bottomLeftQuarter = "bottom_left_quarter"
+    case bottomRightQuarter = "bottom_right_quarter"
+    case firstFourth = "first_fourth"
+    case secondFourth = "second_fourth"
+    case thirdFourth = "third_fourth"
+    case lastFourth = "last_fourth"
+    case center
 
     /// Commands whose repeated presses step through a sequence of frames.
     var cycles: Bool {
@@ -113,6 +128,37 @@ enum WindowCommandGeometry {
             )
         case .sendLeft, .sendRight:
             return nil
+        case .leftThird, .centerThird, .rightThird:
+            let width = (bounds.width / 3).rounded()
+            let slot: CGFloat = command == .leftThird ? 0 : command == .centerThird ? 1 : 2
+            let x = command == .rightThird ? bounds.maxX - width : bounds.minX + width * slot
+            rect = CGRect(x: x, y: bounds.minY, width: width, height: bounds.height)
+        case .leftTwoThirds, .rightTwoThirds:
+            let width = (bounds.width * 2 / 3).rounded()
+            let x = command == .leftTwoThirds ? bounds.minX : bounds.maxX - width
+            rect = CGRect(x: x, y: bounds.minY, width: width, height: bounds.height)
+        case .topLeftQuarter, .topRightQuarter, .bottomLeftQuarter, .bottomRightQuarter:
+            let width = (bounds.width / 2).rounded()
+            let height = (bounds.height / 2).rounded()
+            let left = command == .topLeftQuarter || command == .bottomLeftQuarter
+            let top = command == .topLeftQuarter || command == .topRightQuarter
+            rect = CGRect(
+                x: left ? bounds.minX : bounds.maxX - width,
+                y: top ? bounds.minY : bounds.maxY - height,
+                width: width, height: height)
+        case .firstFourth, .secondFourth, .thirdFourth, .lastFourth:
+            let width = (bounds.width / 4).rounded()
+            let slot: CGFloat =
+                command == .firstFourth ? 0 : command == .secondFourth ? 1 : command == .thirdFourth ? 2 : 3
+            let x = command == .lastFourth ? bounds.maxX - width : bounds.minX + width * slot
+            rect = CGRect(x: x, y: bounds.minY, width: width, height: bounds.height)
+        case .center:
+            let frame = original ?? bounds
+            let width = min(bounds.width, frame.width)
+            let height = min(bounds.height, frame.height)
+            rect = CGRect(
+                x: (bounds.midX - width / 2).rounded(), y: (bounds.midY - height / 2).rounded(),
+                width: width, height: height)
         }
         return rect.integral
     }

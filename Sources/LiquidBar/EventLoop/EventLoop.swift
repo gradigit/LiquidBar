@@ -3648,7 +3648,21 @@ final class EventLoop {
 
     // MARK: - Window Commands
 
+    /// QuickHUD (and any local caller) runs window commands by name with a
+    /// distributed notification: object = WindowCommand raw value, e.g. "left_third".
+    /// Same-user, no permission prompt, delivered immediately even while inactive.
+    private var externalWindowCommands: ExternalWindowCommandReceiver?
+
+    private func listenForExternalWindowCommands() {
+        guard externalWindowCommands == nil else { return }
+        externalWindowCommands = ExternalWindowCommandReceiver { [weak self] command in
+            guard let self, self.config.windowCommandsEnabled else { return }
+            _ = self.windowCommandService?.perform(command)
+        }
+    }
+
     private func configureWindowCommands() {
+        listenForExternalWindowCommands()
         if windowCommandService == nil {
             guard config.windowCommandsEnabled else { return }
             windowCommandService = WindowCommandService(
@@ -6954,5 +6968,27 @@ final class EventLoop {
         for w in windows {
             lastWindowPositions[w.id.raw] = (w.bounds.x, w.bounds.y, w.bounds.width, w.bounds.height)
         }
+    }
+}
+
+
+/// Selector-based so delivery can be `.deliverImmediately`: AppKit otherwise holds
+/// distributed notifications while the app is inactive, which LiquidBar always is.
+@MainActor
+final class ExternalWindowCommandReceiver: NSObject {
+    static let name = Notification.Name("com.gradigit.LiquidBar.windowCommand")
+    private let handler: @MainActor (WindowCommand) -> Void
+
+    init(handler: @escaping @MainActor (WindowCommand) -> Void) {
+        self.handler = handler
+        super.init()
+        DistributedNotificationCenter.default().addObserver(
+            self, selector: #selector(receive(_:)), name: Self.name, object: nil,
+            suspensionBehavior: .deliverImmediately)
+    }
+
+    @objc private func receive(_ note: Notification) {
+        guard let raw = note.object as? String, let command = WindowCommand(rawValue: raw) else { return }
+        handler(command)
     }
 }
