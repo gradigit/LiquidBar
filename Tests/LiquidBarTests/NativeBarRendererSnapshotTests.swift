@@ -66,7 +66,7 @@ struct NativeBarRendererSnapshotTests {
         let items: [TaskbarItem] = [
             .customText(id: "system.cpu", text: "CPU 100%", screenId: 1),
         ]
-        let config = Config(itemSizing: .auto)
+        let config = Config(itemSizing: .auto).classicIndicatorsKeepingGPU
         renderer.updateItems(
             items,
             config: config,
@@ -215,7 +215,7 @@ struct NativeBarRendererSnapshotTests {
         let items: [TaskbarItem] = [
             .customText(id: "system.thermal", text: title, screenId: 1),
         ]
-        let config = Config(itemSizing: .auto)
+        let config = Config(itemSizing: .auto).classicIndicatorsKeepingGPU
         renderer.updateItems(
             items,
             config: config,
@@ -241,7 +241,7 @@ struct NativeBarRendererSnapshotTests {
         let items: [TaskbarItem] = [
             .customText(id: "system.cpu", text: "CPU 55%", screenId: 1),
         ]
-        var config = Config(itemSizing: .auto)
+        var config = Config(itemSizing: .auto).classicIndicatorsKeepingGPU
         config.systemIndicatorCpuVisualMode = .percentage
         renderer.updateItems(
             items,

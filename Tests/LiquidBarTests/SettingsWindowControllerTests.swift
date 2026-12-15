@@ -23,7 +23,7 @@ struct SettingsWindowControllerTests {
             "Hide only for full-screen media"
         ]), in: contentView)
         #expect(checkbox.state == .off)
-        #expect(fullscreen.indexOfSelectedItem == 1)
+        #expect(fullscreen.indexOfSelectedItem == 3)
         #expect(fullscreen.toolTip == L10n.tr(
             "Applies only to the full-screen display. Maximized windows keep the bar."
         ))
@@ -74,7 +74,7 @@ struct SettingsWindowControllerTests {
         #expect(labels.contains(L10n.tr("Visual Depth:")))
 
         let chipPresetPopup = try findPopup(withItems: localized(["Compact", "Dense", "Micro"]), in: contentView)
-        #expect(chipPresetPopup.indexOfSelectedItem == 0)
+        #expect(chipPresetPopup.indexOfSelectedItem == 1)
 
         let appearanceDocumentView = try documentView(forTabAt: 1, in: tabController)
         let appearanceContentFrame = try #require(visibleContentFrame(in: appearanceDocumentView))

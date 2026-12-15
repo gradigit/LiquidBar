@@ -38,7 +38,7 @@ which display is which. [Read more](docs/WINDOW_MANAGEMENT.md)
 
 - **Window commands and workspaces.** Hotkeys for halves, maximize and sending
   windows between displays, with undo. Save a workspace and keep one layout
-  per desktop. Off by default.
+  per desktop. On by default; turn it off in **Preferences → Windows**.
 - **Instant closing animations.** The bar animates a closed window right away,
   whether you middle-click it, press Cmd-W or quit the app with Cmd-Q.
 - **A bar sized for 4K.** On dense external displays the bar grows to the same
@@ -93,8 +93,9 @@ aspect-aware cards for wide, square, and portrait windows.
 ![LiquidBar taskbar modes](Assets/Brand/liquidbar-taskbar-showcase-zoom.png)
 
 LiquidBar supports labeled windows, icon-only mode, app grouping, pinned apps,
-custom items, launcher/search entries, and per-display panels. The v1 default
-is an icon-first 32 px bottom bar with Liquid Glass styling.
+custom items, launcher/search entries, and per-display panels. The default is
+a full-width 32 px bottom bar with window titles, clear Liquid Glass, outlined
+app stacks and compact CPU and RAM readouts.
 
 ### Right-Click Controls
 
@@ -162,7 +163,7 @@ multi-monitor behavior, language, previews, permissions, diagnostics, and plugin
   displays (e.g. 4K)** in **Preferences → General**, or set a scale per display
   name with `display_bar_scales`, for example
   `[{"name": "Studio Display", "scale": 1.25}]`.
-- **Window management** *(next release, off by default)*: hotkeys for halves,
+- **Window management** *(next release, on by default)*: hotkeys for halves,
   maximize and sending windows between displays, Shift-drag snapping into
   zones with Shift+Control to span zones, a full-screen zone editor (open it
   from the menu bar icon with **Edit Zones on This Display…**), saved
@@ -202,7 +203,7 @@ multi-monitor behavior, language, previews, permissions, diagnostics, and plugin
 | Open preferences | Menu bar icon or taskbar context menu |
 | Snap a window into a zone *(next release)* | Hold Shift while dragging its title bar |
 | Span several zones *(next release)* | Hold Shift and Control while dragging |
-| Window commands *(next release, off by default)* | `⌃⌥←/→/↑/↓`, `⌃⌥⇧` + arrows, undo `⌃⌥⌘Z`. See [Window Management](docs/WINDOW_MANAGEMENT.md#window-commands) |
+| Window commands *(next release)* | `⌃⌥←/→/↑/↓`, `⌃⌥⇧` + arrows, undo `⌃⌥⌘Z`. See [Window Management](docs/WINDOW_MANAGEMENT.md#window-commands) |
 
 The switcher hotkey is configurable. If you do not want LiquidBar to intercept
 Cmd-Tab, change `switcher_hotkey` or disable `switcher_enabled` in config.
@@ -318,9 +319,10 @@ swift run LiquidBar -- --print-default-config
 swift run LiquidBar -- --write-default-config
 ```
 
-The v1 default config enables the icon-first taskbar, right-aligned system
-indicators, Cmd-Tab switcher, all-display switcher scope, and Liquid Glass
-styling. Developer performance logging is disabled by default.
+The default config enables the labeled full-width taskbar, right-aligned
+system indicators (CPU and RAM, plus Codex and Claude tiles when usage data
+exists), the Cmd-Tab switcher with all-display scope, window commands and
+zones, and clear Liquid Glass styling. Developer performance logging is disabled by default.
 
 Change the app language in **Preferences → General → System → Language**.
 Choose System, English, or Korean.

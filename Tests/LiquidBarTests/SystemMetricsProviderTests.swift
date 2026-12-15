@@ -9,7 +9,7 @@ struct SystemMetricsProviderTests {
             SystemMetricsSnapshot(cpuPercent: 42, gpuPercent: 7, ramPercent: 63)
         }
 
-        let items = provider.taskbarItems(config: Config(systemIndicatorsEnabled: true), now: 10)
+        let items = provider.taskbarItems(config: Config(systemIndicatorsEnabled: true).classicIndicators, now: 10)
 
         #expect(items.count == 3)
         #expect(items.map { $0.displayTitle(iconsOnly: false) } == ["CPU 42%", "GPU 7%", "RAM 63%"])
@@ -20,7 +20,7 @@ struct SystemMetricsProviderTests {
             SystemMetricsSnapshot(cpuPercent: 42, gpuPercent: 7, ramPercent: 63, temperatureCelsius: 34)
         }
         let payload = provider.payload(
-            config: Config(systemIndicatorThermalEnabled: true),
+            config: Config(systemIndicatorThermalEnabled: true).classicIndicators,
             now: 10
         )
 
@@ -35,7 +35,7 @@ struct SystemMetricsProviderTests {
             SystemMetricsSnapshot(cpuPercent: 42, gpuPercent: 7, ramPercent: 63)
         }
 
-        let payload = provider.payload(config: Config(systemIndicatorsEnabled: false), now: 10)
+        let payload = provider.payload(config: Config(systemIndicatorsEnabled: false).classicIndicators, now: 10)
 
         #expect(payload.items.isEmpty)
         #expect(payload.visuals.isEmpty)
@@ -46,7 +46,7 @@ struct SystemMetricsProviderTests {
             SystemMetricsSnapshot(cpuPercent: nil, gpuPercent: nil, ramPercent: nil)
         }
 
-        let items = provider.taskbarItems(config: Config(systemIndicatorsEnabled: true), now: 10)
+        let items = provider.taskbarItems(config: Config(systemIndicatorsEnabled: true).classicIndicators, now: 10)
 
         #expect(items.map { $0.displayTitle(iconsOnly: false) } == ["CPU --", "GPU --", "RAM --"])
     }
@@ -86,7 +86,7 @@ struct SystemMetricsProviderTests {
             systemIndicatorGpuEnabled: true,
             systemIndicatorRamEnabled: true,
             systemIndicatorThermalEnabled: true
-        )
+        ).classicIndicatorsKeepingGPU
 
         let payload = provider.payload(config: config, now: 10)
 
@@ -108,7 +108,7 @@ struct SystemMetricsProviderTests {
             systemIndicatorRamEnabled: false,
             systemIndicatorCpuVisualMode: .graph,
             systemIndicatorGraphSamples: 4
-        )
+        ).classicIndicatorsKeepingGPU
 
         _ = provider.payload(config: config, now: 1)
         _ = provider.payload(config: config, now: 2)
@@ -132,7 +132,7 @@ struct SystemMetricsProviderTests {
             systemIndicatorRefreshIntervalMs: 250,
             systemIndicatorGpuEnabled: false,
             systemIndicatorRamEnabled: false
-        )
+        ).classicIndicatorsKeepingGPU
 
         _ = provider.payload(config: config, now: 1)
         let cached = provider.payload(config: config, now: 10, refresh: false)
@@ -149,7 +149,7 @@ struct SystemMetricsProviderTests {
             systemIndicatorGpuEnabled: false,
             systemIndicatorRamEnabled: false,
             systemIndicatorCpuVisualMode: .graph
-        )
+        ).classicIndicatorsKeepingGPU
 
         let visual = provider.payload(config: config, now: 10).visuals["system.cpu"]
 
@@ -160,7 +160,7 @@ struct SystemMetricsProviderTests {
         let provider = SystemMetricsProvider {
             SystemMetricsSnapshot(cpuPercent: 42, gpuPercent: 7, ramPercent: 63)
         }
-        let config = Config(systemIndicatorChipPreset: .dense)
+        let config = Config(systemIndicatorChipPreset: .dense).withGPUChips
 
         let items = provider.taskbarItems(config: config, now: 10)
 
@@ -171,7 +171,7 @@ struct SystemMetricsProviderTests {
         let provider = SystemMetricsProvider {
             SystemMetricsSnapshot(cpuPercent: 42, gpuPercent: 7, ramPercent: 63, temperatureCelsius: 34)
         }
-        let config = Config(systemIndicatorThermalEnabled: true, systemIndicatorChipPreset: .micro)
+        let config = Config(systemIndicatorThermalEnabled: true, systemIndicatorChipPreset: .micro).withGPUChips
 
         let items = provider.taskbarItems(config: config, now: 10)
 
@@ -193,7 +193,7 @@ struct SystemMetricsProviderTests {
             systemIndicatorGpuEnabled: false,
             systemIndicatorRamEnabled: false,
             systemIndicatorThermalEnabled: true
-        )
+        ).classicIndicatorsKeepingGPU
 
         let payload = provider.payload(config: config, now: 10)
 
@@ -218,7 +218,7 @@ struct SystemMetricsProviderTests {
             systemIndicatorRamEnabled: false,
             systemIndicatorThermalEnabled: true,
             systemIndicatorTemperatureUnit: .fahrenheit
-        )
+        ).classicIndicatorsKeepingGPU
 
         let payload = provider.payload(config: config, now: 10)
 
@@ -242,7 +242,7 @@ struct SystemMetricsProviderTests {
             systemIndicatorRamEnabled: false,
             systemIndicatorThermalEnabled: true,
             systemIndicatorChipPreset: .dense
-        )
+        ).withGPUChipsKeepingGPU
 
         let items = provider.taskbarItems(config: config, now: 10)
 
@@ -254,9 +254,35 @@ struct SystemMetricsProviderTests {
             SystemMetricsSnapshot(cpuPercent: 42, gpuPercent: 7, ramPercent: 63)
         }
 
-        let items = provider.taskbarItems(config: Config(systemIndicatorsEnabled: true), now: 10, screenId: 42)
+        let items = provider.taskbarItems(config: Config(systemIndicatorsEnabled: true).classicIndicators, now: 10, screenId: 42)
 
         #expect(items.count == 3)
         #expect(items.allSatisfy { $0.screenId == 42 })
+    }
+}
+
+extension Config {
+    /// Indicator tests were written for GPU on, compact glass chips and no AI tiles.
+    var classicIndicators: Config {
+        var c = withGPUChips
+        c.systemIndicatorChipPreset = .compact
+        return c
+    }
+    var classicIndicatorsKeepingGPU: Config {
+        var c = withGPUChipsKeepingGPU
+        c.systemIndicatorChipPreset = .compact
+        return c
+    }
+    var withGPUChips: Config {
+        var c = withGPUChipsKeepingGPU
+        c.systemIndicatorGpuEnabled = true
+        return c
+    }
+    var withGPUChipsKeepingGPU: Config {
+        var c = self
+        c.systemIndicatorAppearance = .glass
+        c.systemIndicatorCodexEnabled = false
+        c.systemIndicatorClaudeEnabled = false
+        return c
     }
 }

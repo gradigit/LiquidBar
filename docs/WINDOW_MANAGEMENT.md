@@ -8,12 +8,14 @@
 
 LiquidBar can place windows with hotkeys, snap them into zones while you drag,
 and keep a layout per display and desktop. All of it needs **Accessibility**
-permission, and all of it is off until you enable it.
+permission. It is on by default; turn it off with **Enable window command
+hotkeys** in **Preferences → Windows**. Configs saved by earlier builds keep
+their setting.
 
 ## Window commands
 
-Turn on **Enable window command hotkeys** in **Preferences → Windows** and
-number your displays there. Commands act on the focused window and keep it above the bar.
+**Enable window command hotkeys** in **Preferences → Windows** is on by
+default. Number your displays there. Commands act on the focused window and keep it above the bar.
 
 | Command | Default shortcut | Repeated presses |
 | --- | --- | --- |

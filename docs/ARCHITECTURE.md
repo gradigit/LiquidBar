@@ -249,7 +249,7 @@ hotkeys fire. Carbon hotkey handlers return `eventNotHandledErr` for hotkeys
 they did not register, so the switcher's `HotkeyMonitor` and the window
 commands' `HotkeyRegistry` can coexist.
 
-Window commands (`window_commands_enabled`, off by default) are run by
+Window commands (`window_commands_enabled`, on by default) are run by
 `WindowCommandService.perform(_:)`, which hotkeys and any future command
 surface share. Frames are computed inside the area between the menu bar and
 LiquidBar's panel, written size, then position, then size with the app's
