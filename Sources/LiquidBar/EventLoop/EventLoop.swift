@@ -2423,7 +2423,9 @@ final class EventLoop {
 
     private func scheduleCloseFollowUps(step: Int = 0) {
         guard step < Self.closeFollowUpDelays.count, !isPollingPausedWhileInactive else { return }
-        if step == 0 { closeFollowUp.cancel() }
+        // A chain already running covers this close too. Restarting it would let a busy
+        // app keep pushing the first check back.
+        if step == 0, closeFollowUp.isPending { return }
         closeFollowUp.schedule(after: Self.closeFollowUpDelays[step]) { [weak self] in
             guard let self else { return }
             self.markWindowRefreshNeeded(invalidateCaches: false)
@@ -2469,6 +2471,14 @@ final class EventLoop {
             closing.subtract(stillOpen.keys)
             let sinceDestroy = recentWindowDestroyPids.values.max().map { Int((now - $0) * 1000) } ?? -1
             Log.ui.notice("Close motion candidates=\(candidates.count) listed=\(existing.count) still_open=\(stillOpen.count) bars=\(bars.count) since_destroy_ms=\(sinceDestroy)")
+        }
+        // WindowServer can list a closing surface again for a moment. Keep a verified
+        // close off the bar through that settle window so it cannot flicker back.
+        if verifySince != nil {
+            let now = CACurrentMediaTime()
+            for id in closing where bars.contains(where: { $0.closingWindow(in: [id]) != nil }) {
+                pendingWindowCloses.begin(windowId: id, timeout: 0.6, now: now)
+            }
         }
         let transitions = bars.compactMap { $0.prepareClose(in: closing) }
         renderUI()
@@ -5717,7 +5727,7 @@ final class EventLoop {
         if batch.triggersWindowAdjustmentCheck {
             pendingAXWindowAdjustmentCheck = true
         }
-        if batch.requiresImmediateRefresh {
+        if batch.invalidatesVideoProbes {
             panelManager.videoProbes.invalidate(sources: batch.sourcePids)
         }
         retryFinderCreationIfNeeded(batch)

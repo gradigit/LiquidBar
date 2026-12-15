@@ -133,5 +133,11 @@ struct AXObserverServiceTests {
         let batch = AXObserverService.EventBatch(reasons: [.windowDestroyed], sourcePids: [42], notifications: [])
         #expect(batch.requiresImmediateRefresh)
         #expect(batch.invalidatesEnumerationCaches)
+        #expect(!batch.invalidatesVideoProbes)
+        // A tooltip or menu going away keeps the old, throttled path.
+        let element = AXObserverService.EventBatch(reasons: [.elementDestroyed], sourcePids: [42], notifications: [])
+        #expect(!element.requiresImmediateRefresh)
+        #expect(element.invalidatesEnumerationCaches)
+        #expect(!element.invalidatesVideoProbes)
     }
 }
