@@ -1892,20 +1892,25 @@ extension AccessibilityService {
 
     /// Frames of an app's windows, or nil when they cannot be read. Safe off the main
     /// thread. Bounded: a short timeout per call and at most 16 windows.
-    nonisolated static func windowFrames(pid: pid_t) -> [CGRect]? {
+    struct AXWindowFrames: Sendable {
+        var visible: [CGRect] = []
+        var minimized: [CGRect] = []
+    }
+
+    nonisolated static func windowFrames(pid: pid_t) -> AXWindowFrames? {
         guard AXIsProcessTrusted() else { return nil }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.05)
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success,
               let windows = value as? [AXUIElement], windows.count <= 16 else { return nil }
-        var frames: [CGRect] = []
+        var frames = AXWindowFrames()
         for window in windows {
             AXUIElementSetMessagingTimeout(window, 0.05)
-            // Minimized windows are not on screen, so they have no bar frame to pair with.
-            var minimized: CFTypeRef?
-            if AXUIElementCopyAttributeValue(window, kAXMinimizedAttribute as CFString, &minimized) == .success,
-               (minimized as? Bool) == true { continue }
+            // Minimized windows may be off screen, or still on screen during the genie.
+            var minimizedValue: CFTypeRef?
+            let minimized = AXUIElementCopyAttributeValue(window, kAXMinimizedAttribute as CFString, &minimizedValue) == .success
+                && (minimizedValue as? Bool) == true
             var position: CFTypeRef?, size: CFTypeRef?
             var point = CGPoint.zero, extent = CGSize.zero
             guard AXUIElementCopyAttributeValue(window, kAXPositionAttribute as CFString, &position) == .success,
@@ -1913,7 +1918,11 @@ extension AccessibilityService {
                   let position, let size, CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID(),
                   AXValueGetValue(position as! AXValue, .cgPoint, &point),
                   AXValueGetValue(size as! AXValue, .cgSize, &extent) else { return nil }
-            frames.append(CGRect(origin: point, size: extent))
+            if minimized {
+                frames.minimized.append(CGRect(origin: point, size: extent))
+            } else {
+                frames.visible.append(CGRect(origin: point, size: extent))
+            }
         }
         return frames
     }

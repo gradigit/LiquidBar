@@ -620,8 +620,15 @@ enum HeadlessChecks {
                      "zooming (moved and resized) is not a close")
         precondition(EventLoop.closedWindows(bar: [1: w1, 2: w2], remaining: [w1, w1]).isEmpty,
                      "a window taking another's frame is not a close")
-        precondition(EventLoop.closedWindows(bar: [1: w1, 2: w1, 3: w2], remaining: [w1, w2]).count == 1,
-                     "one of two identical frames closed")
+        precondition(EventLoop.closedWindows(bar: [1: w1, 2: w1, 3: w2], remaining: [w1, w2]).isEmpty,
+                     "which of two identical frames closed is unknown")
+        precondition(EventLoop.unpairedBarWindows(bar: [1: w1, 2: w1], remaining: [w1]) == [2: w1],
+                     "two stacked windows and one remaining are not all accounted for")
+        // A window minimizing (still on screen during the genie) pairs; an off-screen one is ignored.
+        precondition(EventLoop.closedWindows(bar: [1: w1, 2: w2], remaining: [w1], minimized: [w2]).isEmpty,
+                     "a minimizing window is not a close")
+        precondition(EventLoop.closedWindows(bar: [1: w1, 2: w2], remaining: [w1], minimized: [CGRect(x: 5, y: 5, width: 300, height: 200)]) == [2],
+                     "a long-minimized window does not hide a close")
         precondition(EventLoop.closedWindows(bar: [1: w1, 2: w2, 3: w1.offsetBy(dx: 50, dy: 50)], remaining: []).isEmpty,
                      "three at once is not a close")
         print("PASS reported closes identify the closed window, never a moved one")
