@@ -1902,6 +1902,10 @@ extension AccessibilityService {
         var frames: [CGRect] = []
         for window in windows {
             AXUIElementSetMessagingTimeout(window, 0.05)
+            // Minimized windows are not on screen, so they have no bar frame to pair with.
+            var minimized: CFTypeRef?
+            if AXUIElementCopyAttributeValue(window, kAXMinimizedAttribute as CFString, &minimized) == .success,
+               (minimized as? Bool) == true { continue }
             var position: CFTypeRef?, size: CFTypeRef?
             var point = CGPoint.zero, extent = CGSize.zero
             guard AXUIElementCopyAttributeValue(window, kAXPositionAttribute as CFString, &position) == .success,

@@ -613,8 +613,15 @@ enum HeadlessChecks {
         precondition(EventLoop.closedWindows(bar: [1: w1, 2: w2], remaining: [w1, w2]).isEmpty, "tooltip: nothing closed")
         precondition(EventLoop.closedWindows(bar: [1: w1, 2: w2], remaining: [w1, w2.offsetBy(dx: 40, dy: 0)]).isEmpty,
                      "a moved window is not a close")
-        // Extra windows on other Spaces or minimized do not hide a close.
-        precondition(EventLoop.closedWindows(bar: [1: w1, 2: w2], remaining: [w1, CGRect(x: 0, y: 0, width: 300, height: 200)]) == [2])
+        // An unpaired remaining window (moved, resized, zooming, or not on screen) is
+        // uncertain, so it leaves the close to the WindowServer watch.
+        precondition(EventLoop.closedWindows(bar: [1: w1, 2: w2], remaining: [w1, CGRect(x: 0, y: 0, width: 300, height: 200)]).isEmpty)
+        precondition(EventLoop.closedWindows(bar: [1: w1, 2: w2], remaining: [w1, CGRect(x: 0, y: 25, width: 1600, height: 1000)]).isEmpty,
+                     "zooming (moved and resized) is not a close")
+        precondition(EventLoop.closedWindows(bar: [1: w1, 2: w2], remaining: [w1, w1]).isEmpty,
+                     "a window taking another's frame is not a close")
+        precondition(EventLoop.closedWindows(bar: [1: w1, 2: w1, 3: w2], remaining: [w1, w2]).count == 1,
+                     "one of two identical frames closed")
         precondition(EventLoop.closedWindows(bar: [1: w1, 2: w2, 3: w1.offsetBy(dx: 50, dy: 50)], remaining: []).isEmpty,
                      "three at once is not a close")
         print("PASS reported closes identify the closed window, never a moved one")

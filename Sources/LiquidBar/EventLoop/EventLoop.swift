@@ -2431,6 +2431,9 @@ final class EventLoop {
     /// Apps whose window list has matched the screen exactly at an earlier probe. Only
     /// these are trusted to name a closed window; others fall back to the close watch.
     private var axReliablePids: Set<pid_t> = []
+    /// Windows named as closed by a probe, by owner. One still listed once its hold has
+    /// ended was not closed, so its app stops being trusted.
+    private var reportedCloseGuesses: [UInt32: pid_t] = [:]
 
     private func closeReportedWindows(pids: Set<pid_t>) {
         let now = CFAbsoluteTimeGetCurrent()
@@ -2473,8 +2476,16 @@ final class EventLoop {
         let now = CFAbsoluteTimeGetCurrent()
         guard !MouseTracker.isDragging, now - lastSpaceChangeAt > 0.6, now - lastScreenParametersChangeAt > 0.6 else { return }
         var closing = Set<UInt32>()
+        let pending = pendingWindowCloses.windowIds
+        reportedCloseGuesses = reportedCloseGuesses.filter { knownWindowIds.contains($0.key) || pending.contains($0.key) }
         for result in results {
             guard let remaining = result.remaining, !result.bar.isEmpty else { continue }
+            if result.bar.keys.contains(where: { reportedCloseGuesses[$0] == result.pid }) {
+                // An earlier guess for this app came back after its hold: it was wrong.
+                axReliablePids.remove(result.pid)
+                reportedCloseGuesses = reportedCloseGuesses.filter { $0.value != result.pid }
+                continue
+            }
             let gone = Self.closedWindows(bar: result.bar, remaining: remaining)
             let accountedFor = result.bar.allSatisfy { _, frame in remaining.contains { Self.sameFrame($0, frame) } }
             if accountedFor {
@@ -2490,27 +2501,48 @@ final class EventLoop {
         closing.formIntersection(knownWindowIds.subtracting(pendingWindowCloses.windowIds))
         guard !closing.isEmpty else { return }
         let started = CACurrentMediaTime()
-        // If the guess is wrong, the window returns on the next poll after the hold.
-        for id in closing { pendingWindowCloses.begin(windowId: id, timeout: 1.0, now: started) }
+        for id in closing {
+            pendingWindowCloses.begin(windowId: id, timeout: Self.reportedCloseHold, now: started)
+            if let pid = results.first(where: { $0.bar[id] != nil })?.pid { reportedCloseGuesses[id] = pid }
+        }
         Log.ui.notice("Close motion reported count=\(closing.count)")
         renderClosingWindows(closing)
+        // If the guess was wrong, bring the window back as soon as the hold ends rather
+        // than at the next full enumeration, which can be seconds away when idle.
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.reportedCloseHold + 0.05) { [weak self] in
+            guard let self, !closing.isDisjoint(with: self.knownWindowIds) else { return }
+            self.markWindowRefreshNeeded(invalidateCaches: true)
+            self.pollAndUpdate(forceRender: false)
+        }
     }
+
+    nonisolated static let reportedCloseHold: CFTimeInterval = 1.0
 
     nonisolated static func sameFrame(_ a: CGRect, _ b: CGRect) -> Bool {
         abs(a.minX - b.minX) <= 4 && abs(a.minY - b.minY) <= 4
             && abs(a.width - b.width) <= 4 && abs(a.height - b.height) <= 4
     }
 
-    /// Bar windows (by WindowServer frame) that none of the app's remaining windows
-    /// accounts for. A remaining window of the same size that matches no bar window may
-    /// be one that moved, so it vetoes the guess. More than two at once is not a close.
+    /// Bar windows (by WindowServer frame) that the app's remaining windows do not
+    /// account for. Each remaining window must pair with its own bar window. Any remaining
+    /// window left unpaired may be one that moved, resized or took another's frame, so it
+    /// vetoes the guess, as does a count that did not drop. More than two at once is not
+    /// a close.
     nonisolated static func closedWindows(bar: [UInt32: CGRect], remaining: [CGRect]) -> Set<UInt32> {
-        let close = sameFrame
-        let unmatchedBar = bar.filter { _, frame in !remaining.contains { close($0, frame) } }
-        guard !unmatchedBar.isEmpty, unmatchedBar.count <= 2 else { return [] }
-        let unmatchedRemaining = remaining.filter { frame in !bar.values.contains { close($0, frame) } }
-        let sameSize = { (a: CGRect, b: CGRect) in abs(a.width - b.width) <= 2 && abs(a.height - b.height) <= 2 }
-        return Set(unmatchedBar.filter { _, frame in !unmatchedRemaining.contains { sameSize($0, frame) } }.keys)
+        guard remaining.count < bar.count else { return [] }
+        var unpaired = bar
+        for frame in remaining {
+            // Pair with the closest bar frame so near-identical frames pair consistently.
+            let candidates = unpaired.filter { sameFrame($0.value, frame) }
+            guard let match = candidates.min(by: { a, b in
+                let da = abs(a.value.minX - frame.minX) + abs(a.value.minY - frame.minY)
+                let db = abs(b.value.minX - frame.minX) + abs(b.value.minY - frame.minY)
+                return da != db ? da < db : a.key < b.key
+            }) else { return [] }
+            unpaired.removeValue(forKey: match.key)
+        }
+        guard !unpaired.isEmpty, unpaired.count <= 2 else { return [] }
+        return Set(unpaired.keys)
     }
 
     /// After an app reports a destroyed element, WindowServer can keep listing a closed
