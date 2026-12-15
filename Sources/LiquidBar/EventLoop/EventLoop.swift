@@ -2431,9 +2431,6 @@ final class EventLoop {
     /// Apps whose window list has matched the screen exactly at an earlier probe. Only
     /// these are trusted to name a closed window; others fall back to the close watch.
     private var axReliablePids: Set<pid_t> = []
-    /// Windows named as closed by a probe, by owner. One still listed once its hold has
-    /// ended was not closed, so its app stops being trusted.
-    private var reportedCloseGuesses: [UInt32: (pid: pid_t, holdEnds: CFAbsoluteTime)] = [:]
     /// Apps that named a live window as closed are not trusted again until this time.
     private var axDistrustedUntil: [pid_t: CFAbsoluteTime] = [:]
     nonisolated static let wrongGuessPenalty: CFAbsoluteTime = 60
@@ -2460,7 +2457,6 @@ final class EventLoop {
         guard !probes.isEmpty else { return }
         // AX and WindowServer reads run off the main thread. Frames are read fresh, together.
         Task.detached(priority: .userInitiated) { [weak self] in
-            let startedAt = CFAbsoluteTimeGetCurrent()
             let onScreen = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
                 as? [[CFString: Any]] ?? []
             var frames: [UInt32: CGRect] = [:]
@@ -2473,34 +2469,16 @@ final class EventLoop {
             let results = probes.map { probe -> (pid: pid_t, bar: [UInt32: CGRect], remaining: AccessibilityService.AXWindowFrames?) in
                 (probe.pid, frames.filter { probe.ids.contains($0.key) }, AccessibilityService.windowFrames(pid: probe.pid))
             }
-            await MainActor.run { self?.applyCloseProbes(results, startedAt: startedAt) }
+            await MainActor.run { self?.applyCloseProbes(results) }
         }
     }
 
-    private func applyCloseProbes(_ results: [(pid: pid_t, bar: [UInt32: CGRect], remaining: AccessibilityService.AXWindowFrames?)],
-                                  startedAt: CFAbsoluteTime) {
+    private func applyCloseProbes(_ results: [(pid: pid_t, bar: [UInt32: CGRect], remaining: AccessibilityService.AXWindowFrames?)]) {
         let now = CFAbsoluteTimeGetCurrent()
         guard !MouseTracker.isDragging, now - lastSpaceChangeAt > 0.6, now - lastScreenParametersChangeAt > 0.6 else { return }
         var closing = Set<UInt32>()
-        let pending = pendingWindowCloses.windowIds
-        // A guess is judged only shortly after its hold ends; later returns (another Space,
-        // a hidden app shown again) say nothing about it.
-        reportedCloseGuesses = reportedCloseGuesses.filter {
-            (knownWindowIds.contains($0.key) || pending.contains($0.key)) && now < $0.value.holdEnds + 3
-        }
         for result in results {
             guard let remaining = result.remaining, !result.bar.isEmpty else { continue }
-            // Only a probe started after the hold ended can see a guessed window legitimately;
-            // an earlier one may have read the screen before the window went away.
-            if result.bar.keys.contains(where: { id in
-                reportedCloseGuesses[id].map { $0.pid == result.pid && startedAt > $0.holdEnds } ?? false
-            }) {
-                // An earlier guess for this app came back after its hold: it was wrong.
-                axReliablePids.remove(result.pid)
-                axDistrustedUntil[result.pid] = now + Self.wrongGuessPenalty
-                reportedCloseGuesses = reportedCloseGuesses.filter { $0.value.pid != result.pid }
-                continue
-            }
             let visiblyUnpaired = Self.unpairedBarWindows(bar: result.bar, remaining: remaining.visible)
             let gone = Self.closedWindows(bar: result.bar, visiblyUnpaired: visiblyUnpaired,
                                           minimized: remaining.minimized, reported: remaining.visible)
@@ -2520,22 +2498,43 @@ final class EventLoop {
         closing.formIntersection(knownWindowIds.subtracting(pendingWindowCloses.windowIds))
         guard !closing.isEmpty else { return }
         let started = CACurrentMediaTime()
+        var guessedOwners: [UInt32: pid_t] = [:]
         for id in closing {
             pendingWindowCloses.begin(windowId: id, timeout: Self.reportedCloseHold, now: started)
-            if let pid = results.first(where: { $0.bar[id] != nil })?.pid {
-                reportedCloseGuesses[id] = (pid, now + Self.reportedCloseHold)
-            }
+            guessedOwners[id] = results.first(where: { $0.bar[id] != nil })?.pid
         }
         Log.ui.notice("Close motion reported count=\(closing.count)")
         renderClosingWindows(closing)
-        // If the guess was wrong, bring the window back as soon as the hold ends rather
-        // than at the next full enumeration, which can be seconds away when idle.
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.reportedCloseHold + 0.05) { [weak self] in
-            guard let self, !closing.isDisjoint(with: self.knownWindowIds) else { return }
+            guard let self else { return }
+            let listed = closing.intersection(self.knownWindowIds)
+            guard !listed.isEmpty else { return }
+            // If the guess was wrong, bring the window back as soon as the hold ends rather
+            // than at the next full enumeration, which can be seconds away when idle.
             self.markWindowRefreshNeeded(invalidateCaches: true)
             self.pollAndUpdate(forceRender: false)
+            self.judgeReportedCloses(listed, owners: guessedOwners)
         }
     }
+
+    /// A wrongly guessed window stays on screen after its hold. A closed surface can be
+    /// listed again for a moment, so the window must be on screen now and again shortly
+    /// after before its app is distrusted.
+    private func judgeReportedCloses(_ ids: Set<UInt32>, owners: [UInt32: pid_t]) {
+        guard let first = Self.onScreenWindowIds()?.intersection(ids), !first.isEmpty else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.reportedCloseConfirmDelay) { [weak self] in
+            guard let self, let alive = Self.onScreenWindowIds()?.intersection(first),
+                  !alive.isEmpty, alive.isSubset(of: self.knownWindowIds) else { return }
+            let now = CFAbsoluteTimeGetCurrent()
+            for pid in Set(alive.compactMap { owners[$0] }) {
+                self.axReliablePids.remove(pid)
+                self.axDistrustedUntil[pid] = now + Self.wrongGuessPenalty
+            }
+            Log.ui.notice("Close motion reported wrongly count=\(alive.count)")
+        }
+    }
+
+    nonisolated static let reportedCloseConfirmDelay: TimeInterval = 0.5
 
     nonisolated static let reportedCloseHold: CFTimeInterval = 1.0
 
