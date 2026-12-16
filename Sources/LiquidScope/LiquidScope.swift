@@ -88,14 +88,34 @@ enum Filter: Hashable {
     case all, apps, app(Identity), browsers, detached, storage, session(UUID)
 }
 
+enum SessionOrder: String, CaseIterable {
+    case name = "Name", cpu = "CPU", memory = "Memory"
+}
+
+enum SessionTab: String, CaseIterable {
+    case overview = "Overview", processes = "Processes"
+}
+
 struct Session: Identifiable {
     let id: UUID
     let name: String
     let label: String
     let hint: String
-    let count: Int
-    let memory: UInt64
-    let cpu: Double?
+    var count: Int
+    var memory: UInt64
+    var cpu: Double?
+    var origin: Origin? = nil
+    var info: SessionInfo? = nil
+    /// Start of the session's oldest process still running.
+    var started: Date? = nil
+    var lastBusy: Date? = nil
+    var browsers = 0
+    var detached = 0
+    /// CPU averaged over recent samples, so a CPU ordering stays readable.
+    var smoothedCPU: Double = 0
+
+    /// Claude Code's own status when known, else recent CPU activity.
+    var working: Bool { info?.busy ?? ((cpu ?? 0) >= 5) }
 }
 
 func bytes(_ value: UInt64) -> String {
@@ -182,11 +202,47 @@ final class InspectorModel: ObservableObject {
     var terminalCache: [UUID: (root: Identity, target: TerminalTarget?)] = [:]
     /// Each session's outermost processes, oldest first, from the last sample.
     private(set) var sessionRoots: [UUID: [Identity]] = [:]
+    /// Whole-Mac CPU per session over its last 60 samples.
+    private(set) var sessionHistory: [UUID: [Double]] = [:]
+    private var sessionSmoothed: [UUID: Double] = [:]
+    /// Largest combined footprint seen while LiquidScope was sampling.
+    private(set) var sessionPeak: [UUID: UInt64] = [:]
+    @Published var sessionOrder = SessionOrder.name {
+        didSet {
+            guard sessionOrder != oldValue else { return }
+            #if !SCOPE_UI_CHECK
+            UserDefaults.standard.set(sessionOrder.rawValue, forKey: "SessionOrder")
+            #endif
+            sortSessions()
+        }
+    }
+    @Published var sessionTab = SessionTab.overview
+
+    /// Name order keeps rows still. CPU order uses the smoothed value, so
+    /// rows move only when a session stays busier than its neighbor.
+    func sortSessions() {
+        func byName(_ a: Session, _ b: Session) -> Bool {
+            a.name == b.name ? a.id.uuidString < b.id.uuidString : a.name.localizedStandardCompare(b.name) == .orderedAscending
+        }
+        switch sessionOrder {
+        case .name: sessions.sort(by: byName)
+        case .cpu:
+            // Whole tenths of a percent, so near-equal sessions keep name order.
+            func bucket(_ s: Session) -> Int { Int((s.smoothedCPU * 10).rounded()) }
+            sessions.sort { bucket($0) == bucket($1) ? byName($0, $1) : bucket($0) > bucket($1) }
+        case .memory:
+            // Whole 8 MiB steps, so small footprint changes do not swap rows.
+            sessions.sort { $0.memory >> 23 == $1.memory >> 23 ? byName($0, $1) : $0.memory > $1.memory }
+        }
+    }
+
+    func session(_ id: UUID) -> Session? { sessions.first { $0.id == id } }
     private let collector = Collector()
 
     init() {
         #if !SCOPE_UI_CHECK
         treeMode = UserDefaults.standard.bool(forKey: "ProcessTree")
+        sessionOrder = UserDefaults.standard.string(forKey: "SessionOrder").flatMap(SessionOrder.init) ?? .name
         #endif
     }
     private var sampling: Task<Void, Never>?
@@ -216,26 +272,40 @@ final class InspectorModel: ObservableObject {
         // Each process resolves to at most one session, so these are exact
         // sums over distinct processes. A process without a CPU reading yet
         // (first sample) adds nothing rather than blanking the whole session.
-        var totals: [UUID: (origin: Origin, count: Int, memory: UInt64, cpu: Double, known: Bool)] = [:]
+        var totals: [UUID: Session] = [:]
         var roots: [UUID: [Sample]] = [:]
+        let detached = tree.detached
         for row in next.rows {
             guard let origin = row.origin else { continue }
             if tree.parent(of: row)?.origin?.session != origin.session { roots[origin.session, default: []].append(row) }
-            if var total = totals[origin.session] {
-                total.count += 1
-                total.memory &+= row.memory
-                if let cpu = row.cpu { total.cpu += cpu; total.known = true }
-                totals[origin.session] = total
-            } else {
-                totals[origin.session] = (origin, 1, row.memory, row.cpu ?? 0, row.cpu != nil)
-            }
+            var total = totals[origin.session] ?? Session(
+                id: origin.session, name: origin.displayName, label: origin.label, hint: origin.hint,
+                count: 0, memory: 0, cpu: nil, origin: origin, info: next.sessions[origin.session])
+            total.count += 1
+            total.memory &+= row.memory
+            if let cpu = row.cpu { total.cpu = (total.cpu ?? 0) + cpu }
+            total.started = min(total.started ?? row.started, row.started)
+            if let busy = row.lastBusy, busy > total.lastBusy ?? .distantPast { total.lastBusy = busy }
+            if row.browser { total.browsers += 1 }
+            if detached.contains(row.id) { total.detached += 1 }
+            totals[origin.session] = total
         }
-        sessions = totals.map { id, total in
-            Session(id: id, name: total.origin.displayName, label: total.origin.label, hint: total.origin.hint,
-                    count: total.count, memory: total.memory, cpu: total.known ? total.cpu : nil)
+        for (id, var total) in totals {
+            let now = macCPU(total.cpu) ?? 0
+            total.smoothedCPU = sessionSmoothed[id].map { $0 * 0.6 + now * 0.4 } ?? now
+            sessionSmoothed[id] = total.smoothedCPU
+            var history = sessionHistory[id] ?? []
+            if history.count >= 60 { history.removeFirst() }
+            if total.cpu != nil { history.append(now) }
+            sessionHistory[id] = history
+            sessionPeak[id] = max(sessionPeak[id] ?? 0, total.memory)
+            totals[id] = total
         }
-        // Keep navigation targets stationary as live CPU rankings change.
-        sessions.sort { $0.name == $1.name ? $0.id.uuidString < $1.id.uuidString : $0.name < $1.name }
+        sessionHistory = sessionHistory.filter { totals[$0.key] != nil }
+        sessionSmoothed = sessionSmoothed.filter { totals[$0.key] != nil }
+        sessionPeak = sessionPeak.filter { totals[$0.key] != nil }
+        sessions = Array(totals.values)
+        sortSessions()
         sessionRoots = roots.mapValues { $0.sorted { $0.started < $1.started }.map(\.id) }
         if !terminalCache.isEmpty { terminalCache = terminalCache.filter { totals[$0.key] != nil } }
         if !expanded.isEmpty { expanded = expanded.filter { tree.sample($0) != nil } }
@@ -366,12 +436,15 @@ final class InspectorModel: ObservableObject {
         filter = .app(app)
     }
 
-    func request(_ targets: [Sample], force: Bool) {
+    /// Targets must list parents before their children. `title` replaces the
+    /// default "process and its descendants" question for other groupings.
+    func request(_ targets: [Sample], force: Bool, title: String? = nil) {
         guard let first = targets.first else { return }
         let verb = force ? "Force quit" : "Stop"
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "\(verb) \(first.name) (PID \(first.id.pid))\(targets.count > 1 ? " and \(targets.count - 1) descendants" : "")?"
+        alert.messageText = title.map { "\(verb) \($0)?" }
+            ?? "\(verb) \(first.name) (PID \(first.id.pid))\(targets.count > 1 ? " and \(targets.count - 1) descendants" : "")?"
         let risk = force ? "Immediate termination can lose unsaved data." : "This requests termination. No automatic force quit."
         alert.informativeText = risk + "\nOther sessions may rely on these processes."
         let list = NSTextView(frame: NSRect(x: 0, y: 0, width: 380, height: 100))

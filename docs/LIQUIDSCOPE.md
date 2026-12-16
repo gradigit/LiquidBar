@@ -32,7 +32,9 @@ differ slightly from LiquidScope.
 - **Browsers** and **Detached** filter to browser processes and to process
   trees whose parent has exited.
 - **Agent Sessions** in the sidebar lists Claude Code and Codex CLI sessions
-  with their CPU and memory.
+  with their CPU and memory. A green dot marks a session that is working.
+  Use the sort button in the section header, or the context menu, to order
+  sessions by name, CPU or memory.
 - **Storage** shows home-volume capacity. **Check Folders** estimates the size
   of developer and agent data folders without changing anything. Use the
   magnifying glass beside a result to reveal it in Finder.
@@ -72,6 +74,28 @@ Sessions are identified from Claude Code's local session records and from the
 Codex conversation ID on Codex command lines. Some processes cannot be
 attributed: the Codex desktop app's shared server and the Codex CLI's main
 process carry no conversation ID.
+
+Selecting a session opens its **Overview**; **Processes** shows the process
+list. The overview shows:
+
+- Status: Claude Code's own working or waiting state, else recent activity.
+- Recent CPU, memory with its peak, process, browser and
+  detached counts, and how long the session has run.
+- Codex token use, or the size of the Claude Code transcript.
+- The session folder with its Git branch, upstream, changed and untracked
+  files and last commit.
+- TCP ports the session's processes listen on, marked loopback-only or
+  reachable from the network. Ephemeral loopback ports, usually agent and tool
+  messaging, are grouped.
+- The busiest processes, and any detached processes the session left behind,
+  with a reviewed **Stop Detached…** action.
+- **Check Disk Usage**: a read-only estimate of the folder and its Git,
+  dependency and build subfolders, plus the agent's transcripts.
+
+CPU history and peak memory cover the time LiquidScope has been sampling. Git
+runs with optional locks off and the repository's file-system monitor
+disabled. Sorting by CPU uses a smoothed value, so rows move only when a
+session stays busier.
 
 To jump to the terminal tab that runs a session, click the terminal icon on
 its sidebar row, double-click the row, or press **⌘J** while the session or

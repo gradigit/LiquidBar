@@ -206,7 +206,14 @@ struct WindowCommandTests {
 
     @Test func defaultHotkeysAllParseAndAvoidRaycastsBindings() {
         let bindings = WindowCommandService.bindings(from: WindowCommandHotkey.defaults)
-        #expect(bindings.count == WindowCommand.allCases.count)
+        // Every default parses and none is dropped as a duplicate.
+        #expect(bindings.count == WindowCommandHotkey.defaults.count)
+        // Halves, undo, maximize, reasonable size and sends have keys. Thirds,
+        // quarters, fourths and center are driven by name and have none.
+        let bound = Set(WindowCommandHotkey.defaults.map(\.command))
+        let core: Set<WindowCommand> = [.leftHalf, .rightHalf, .topHalf, .bottomHalf, .undo,
+                                        .maximize, .reasonableSize, .sendLeft, .sendRight]
+        #expect(bound == core)
         let raycast = ["alt+cmd+left", "ctrl+alt+cmd+left"].compactMap(HotkeyShortcut.parse)
         for binding in bindings {
             #expect(!raycast.contains(binding.shortcut))

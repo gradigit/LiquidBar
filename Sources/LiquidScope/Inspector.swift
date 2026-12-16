@@ -42,6 +42,30 @@ struct Inspector: View {
                     .foregroundStyle(.secondary).font(.callout).padding(.bottom, 8)
             }
             Divider()
+            if case .session(let id) = model.filter {
+                Picker("Session view", selection: $model.sessionTab) {
+                    Text("Overview").tag(SessionTab.overview)
+                    Text("Processes · \(model.session(id)?.count ?? 0)").tag(SessionTab.processes)
+                }
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
+                .padding(.vertical, 8)
+                .frame(maxWidth: .infinity)
+                Divider()
+            }
+            if case .session(let id) = model.filter, model.sessionTab == .overview {
+                SessionOverview(model: model, id: id).id(id)
+            } else {
+                processList
+            }
+            Divider()
+            footer
+        }
+        .navigationTitle(title)
+        .toolbar { toolbar }
+        .searchable(text: $model.query, placement: .toolbar, prompt: "Process, PID, project or session")
+    }
+
+    @ViewBuilder private var processList: some View {
             ProcessTable(model: model)
             if let selected = model.selected {
                 Divider()
@@ -57,11 +81,9 @@ struct Inspector: View {
                     details(selected)
                 }
             }
-            Divider()
-            footer
-        }
-        .navigationTitle(title)
-        .toolbar {
+    }
+
+    @ToolbarContentBuilder private var toolbar: some ToolbarContent {
             ToolbarItemGroup(placement: .primaryAction) {
                 Picker("View", selection: $model.treeMode) {
                     Label("List", systemImage: "list.bullet").tag(false)
@@ -94,8 +116,6 @@ struct Inspector: View {
                     }
                 }.help("Open Activity Monitor for all users and system processes")
             }
-        }
-        .searchable(text: $model.query, placement: .toolbar, prompt: "Process, PID, project or session")
     }
 
     private var title: String {
@@ -223,12 +243,16 @@ struct Inspector: View {
                     .badge(model.detached.count)
                 Label("Storage", systemImage: "internaldrive").tag(Filter.storage)
             }
-            Section("Agent Sessions") {
+            Section {
                 if model.sessions.isEmpty { Text("No sessions identified").foregroundStyle(.secondary) }
                 ForEach(model.sessions) { session in
                     let terminal = model.terminal(for: session.id)
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 4) {
+                            Circle().fill(session.working ? Color.green : Color.secondary.opacity(0.35))
+                                .frame(width: 6, height: 6)
+                                .help(session.working ? "Working" : "Idle")
+                                .accessibilityLabel(session.working ? "Working" : "Idle")
                             Text(session.name == session.label ? "\(session.count) processes" : session.name).lineLimit(1)
                             Spacer(minLength: 0)
                             if let terminal {
@@ -245,8 +269,7 @@ struct Inspector: View {
                         HStack {
                             Text(session.label).lineLimit(1)
                             Spacer()
-                            Text(model.metric == .cpu ? percent(macCPU(session.cpu)) : bytes(session.memory))
-                                .monospacedDigit()
+                            Text(sessionMetric(session)).monospacedDigit()
                         }.font(.caption).foregroundStyle(.secondary)
                     }
                     .padding(.vertical, 3)
@@ -254,19 +277,53 @@ struct Inspector: View {
                           + (terminal.map { "\nDouble-click to show its \($0.name) tab" } ?? ""))
                     .tag(Filter.session(session.id))
                 }
+            } header: {
+                HStack {
+                    Text("Agent Sessions")
+                    Spacer()
+                    Menu {
+                        Picker("Sort Sessions By", selection: $model.sessionOrder) {
+                            ForEach(SessionOrder.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                        }.pickerStyle(.inline)
+                    } label: {
+                        Image(systemName: "arrow.up.arrow.down")
+                    }
+                    .menuStyle(.button).buttonStyle(.borderless).menuIndicator(.hidden).fixedSize()
+                    .help("Sort sessions by \(model.sessionOrder == .name ? "name" : model.sessionOrder.rawValue). Click to change.")
+                }
             }
         }
         .listStyle(.sidebar)
         .contextMenu(forSelectionType: Filter.self) { items in
-            if items.count == 1, case .session(let id) = items.first, let target = model.terminal(for: id) {
-                Button(target.title) { model.revealTerminal(for: id) }
-                Button("Copy session ID") {
+            if items.count == 1, case .session(let id) = items.first {
+                if let target = model.terminal(for: id) {
+                    Button(target.title) { model.revealTerminal(for: id) }
+                }
+                if let folder = model.session(id)?.origin?.directory {
+                    Button("Reveal Folder in Finder") {
+                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: folder)])
+                    }
+                }
+                Button("Copy Session ID") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(id.uuidString.lowercased(), forType: .string)
+                }
+                Divider()
+                Picker("Sort Sessions By", selection: $model.sessionOrder) {
+                    ForEach(SessionOrder.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
             }
         } primaryAction: { items in
             if items.count == 1, case .session(let id) = items.first { model.revealTerminal(for: id) }
+        }
+    }
+
+    /// The sorted metric, or the process table's metric in name order.
+    private func sessionMetric(_ session: Session) -> String {
+        switch model.sessionOrder {
+        case .cpu: return percent(session.smoothedCPU)
+        case .memory: return bytes(session.memory)
+        case .name: return model.metric == .cpu ? percent(macCPU(session.cpu)) : bytes(session.memory)
         }
     }
 

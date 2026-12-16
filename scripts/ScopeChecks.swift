@@ -89,6 +89,7 @@ enum ScopeChecks {
         try checkLaunchRecords()
         checkForest()
         checkTerminal()
+        checkPorts()
         try checkCounters()
 
         let collector = Collector()
@@ -185,6 +186,29 @@ enum ScopeChecks {
         print("Terminal lookup tty \(location.tty ?? "none"), ancestors \(location.ancestors.count)")
     }
 
+    /// A real loopback listener on an ephemeral port is reported once,
+    /// as loopback only, and disappears when closed.
+    static func checkPorts() {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        precondition(fd >= 0)
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = UInt32(0x7f000001).bigEndian
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let bound = withUnsafeMutablePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, length) == 0 && listen(fd, 1) == 0 && getsockname(fd, $0, &length) == 0 }
+        }
+        precondition(bound)
+        let port = UInt16(bigEndian: address.sin_port)
+        let found = ListeningPorts.read([getpid()]).filter { $0.port == port }
+        precondition(found == [ListeningPort(port: port, pid: getpid(), local: true)])
+        close(fd)
+        precondition(!ListeningPorts.read([getpid()]).contains { $0.port == port })
+        precondition(ListeningPorts.read([-1, 0, 1]).isEmpty)
+        print("PASS listening ports: loopback listener found, closed listener gone")
+    }
+
     /// Synthetic agent trees: inheritance, nesting, orphans, exact totals, session end.
     static func checkAttribution() {
         let claude = Tag(service: "Claude", session: UUID())
@@ -247,7 +271,7 @@ enum ScopeChecks {
         precondition(!SessionIndex.started(info.started + 3600, matches: utc))
         let session = UUID()
         func write(_ pid: Int32, _ procStart: String) throws {
-            let json = #"{"pid":\#(pid),"sessionId":"\#(session.uuidString)","procStart":"\#(procStart)","name":"Fix tree","cwd":"/tmp/Example"}"#
+            let json = #"{"pid":\#(pid),"sessionId":"\#(session.uuidString)","procStart":"\#(procStart)","name":"Fix tree","cwd":"/tmp/Example","status":"busy","statusUpdatedAt":1796806238634,"startedAt":1796804615443,"version":"2.1.332","kind":"bg"}"#
             try Data(json.utf8).write(to: folder.appendingPathComponent("\(pid).json"))
         }
         var index = SessionIndex(home: home)
@@ -263,6 +287,23 @@ enum ScopeChecks {
         index.refresh(processes)
         precondition(index.roots == [own.id: [Tag(service: "Claude", session: session)]])
         precondition(index.titles.first?.value == "Fix tree" && index.directories.first?.value == "/tmp/Example")
+        // A Claude-only refresh rebuilds the same Claude state.
+        let (roots, titles, records) = (index.roots, index.titles, index.details)
+        index.refresh(processes, codex: false)
+        precondition(index.roots == roots && index.titles == titles && index.details == records)
+        let details = index.details.first?.value
+        precondition(details?.busy == true && details?.background == true && details?.version == "2.1.332")
+        precondition(details?.started == Date(timeIntervalSince1970: 1796804615.443))
+        precondition(details?.transcript == home.path + "/.claude/projects/-tmp-Example/\(session.uuidString.lowercased()).jsonl")
+        precondition(SessionIndex.claudeTranscript(home: home, cwd: "/Users/a.b/My Repo_x", session: session)
+            .hasSuffix("/.claude/projects/-Users-a-b-My-Repo-x/\(session.uuidString.lowercased()).jsonl"))
+        precondition(SessionIndex.date(milliseconds: 12) == nil && SessionIndex.short("a\nb") == "ab")
+        // An in-place status rewrite leaves the folder time alone but still counts.
+        _ = index.claudeRecordsChanged()
+        precondition(!index.claudeRecordsChanged())
+        let record = folder.appendingPathComponent("\(getpid()).json").path
+        var times = [timeval(tv_sec: time(nil) + 30, tv_usec: 0), timeval(tv_sec: time(nil) + 30, tv_usec: 0)]
+        precondition(utimes(record, &times) == 0 && index.claudeRecordsChanged() && !index.claudeRecordsChanged())
         print("PASS launch records by PID + UTC start, recycled and missing PIDs, change signal")
     }
 

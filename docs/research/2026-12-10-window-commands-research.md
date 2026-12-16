@@ -15,7 +15,7 @@ Nothing was built or changed, and the user's config was not touched. Confidence 
    - **(a) Write order:** restore sets size, then position. Every mature tool sets size, then position, then size again. Size first, while the window is still on the laptop, likely gets clamped to the laptop screen.
    - **(b) Drag wipes the memory:** dragging any window within 36 s of *undocking* deletes the whole saved layout.
    - **(c) Restore ignores the bar:** the restore target is fitted to the full display, so taskbar adjustment shrinks it again afterwards.
-   - **(d) Display identity:** the two identical LG monitors may come back with new or swapped UUIDs. Restore then either refuses to run or puts windows on the wrong monitor.
+   - **(d) Display identity:** two identical monitors may come back with new or swapped UUIDs. Restore then either refuses to run or puts windows on the wrong monitor.
 2. **Snapping should copy Rectangle's model:**
    - Remember, per window, the frame read back after each snap.
    - Count a press as a repeat only when the current frame equals that stored frame.
@@ -41,9 +41,9 @@ Nothing was built or changed, and the user's config was not touched. Confidence 
 | L1 | Restore calls `setAXSize`, then `setAXPosition`, with no second size write. A window going from the laptop (1710×1112 pt, visible height 1074 pt, read via `NSScreen` on 2026-12-10) to a QHD display (1440 pt tall) is likely clamped to the laptop screen while it is resized. A wrong final size counts as `.verificationFailed`, which is marked *completed* and never retried. | `AccessibilityService.swift:822-823`, `:766-773` | Code verified; the clamping is inferred, but it is the reason Rectangle, AeroSpace, yabai and Silica all write size → position → size (see §2) |
 | L2 | Undocking also starts the 36 s restore sequence. While the externals are gone, every pass fails with `missing_displays`. A drag seen during that time runs `cancelWindowLayoutMemoryRestoreForUserDrag`, which runs `clear()`, which deletes the snapshot. Undocking and then moving any window on the laptop within 36 s leaves nothing to restore at redock. | `EventLoop.swift:5262-5269, 5535-5546`; `WindowLayoutMemoryService.swift:415-418` | Code verified; not yet observed |
 | L3 | Restore fits windows inside the full display bounds, not the area above the bar. Taskbar adjustment shrinks them again once its 30 s gate ends. | `AccessibilityService.swift:880-900` | Verified (already in the review) |
-| L4 | Restore needs every snapshot display UUID to be present, and display frames compatible in size and aspect. If the LGs return with new UUIDs, restore stops with `missing_displays`. If their UUIDs swap, every window lands on the other monitor. | `WindowLayoutMemoryService.swift:436-458` | Code verified; whether UUIDs change is unknown (see §3) |
+| L4 | Restore needs every snapshot display UUID to be present, and display frames compatible in size and aspect. If the external monitors return with new UUIDs, restore stops with `missing_displays`. If their UUIDs swap, every window lands on the other monitor. | `WindowLayoutMemoryService.swift:436-458` | Code verified; whether UUIDs change is unknown (see §3) |
 | L5 | Snapshots are taken with `.optionOnScreenOnly`, so they cover the current Space only. They live in memory only. | `AccessibilityService.swift:643-646` | Verified (already in the review) |
-| L7 | Stuck recovery. While a snapshot is recovery-pending, `captureCurrentLayout` returns before capturing (`WindowLayoutMemoryService.swift:180-191`), ahead of the 30-minute max-age check. The final restore pass ends recovery only on `partial`/`attempted` (`EventLoop.swift:5506-5511`). After a redock that stays `missing_displays` (for example LGs back under new UUIDs) or `incompatible_display_geometry`, layout memory never captures again until LiquidBar restarts. In a dock log this shows as no `mode=stable_refresh` capture line after the redock. | as cited | Code verified; not yet observed |
+| L7 | Stuck recovery. While a snapshot is recovery-pending, `captureCurrentLayout` returns before capturing (`WindowLayoutMemoryService.swift:180-191`), ahead of the 30-minute max-age check. The final restore pass ends recovery only on `partial`/`attempted` (`EventLoop.swift:5506-5511`). After a redock that stays `missing_displays` (for example monitors back under new UUIDs) or `incompatible_display_geometry`, layout memory never captures again until LiquidBar restarts. In a dock log this shows as no `mode=stable_refresh` capture line after the redock. | as cited | Code verified; not yet observed |
 | L6 | Restore info lines go to `Log.event.info`. macOS does not keep info-level logs, and `log show --last 1d` for `com.liquidbar` returned 0 lines. There is no history of past dock cycles. | `Log.swift`; command run 2026-12-10 | Verified |
 
 **How to measure without touching the user's config:** run `log stream --level debug --predicate 'subsystem == "com.liquidbar"'` across a real undock/redock. Debug level is needed: zero-completion passes and "kept existing snapshot" are logged at `.debug`. No existing line logs display UUIDs, so a separate read-only listing of each display's ID, UUID, serial and bounds per cycle is needed to settle L4. `performance_logging_enabled` adds the `window_layout_memory_restore_pass` diagnostics on top, but changing it needs the user's OK.
@@ -90,13 +90,13 @@ Rectangle `99bfa54` (2026-12-07):
 | M4 | A `CGDirectDisplayID` is stable only until restart and depends on I/O Kit position. `CGDisplaySerialNumber` can be 0. The UUID function documents no stability guarantee. | verified | Apple docs for CGDirectDisplayID, CGDisplaySerialNumber, CGDisplayCreateUUIDFromDisplayID |
 | M5 | UUIDs "usually stay the same" but can change when external screens wake in a non-deterministic order. | single-source (displayplacer README:35-40) | — |
 | M6 | macOS can restore identical monitors in swapped positions. | single-source (Plugable KB, updated 2026-10-05) | — |
-| M7 | This Mac's WindowServer plist has at least 4 different UUIDs recorded for 2560×1440 externals. | low (the plist format is undocumented, and the LGs were not attached so these cannot be tied to them) | `/Library/Preferences/com.apple.windowserver.displays.plist` |
+| M7 | This Mac's WindowServer plist has at least 4 different UUIDs recorded for 2560×1440 externals. | low (the plist format is undocumented, and the external monitors were not attached so these cannot be tied to them) | `/Library/Preferences/com.apple.windowserver.displays.plist` |
 | M8 | No studied tool restores *floating* frames on reconnect: yabai, AeroSpace and Amethyst retile, and Rectangle does nothing. Only Memmon (keyed by screen count, unverified, no persistence) and Spaceman (verify with 64 pt tolerance, at most 3 retries, rejects mid-animation frames, persists to disk) do. | verified in source | yabai `event_loop.c:1103-1135`; AeroSpace `Monitor.swift:26-103`; Rectangle `SnappingManager.swift:268-273`; Memmon `main.swift`; spaceman `src/app/parking.rs`, `displays.rs` |
 | M9 | AeroSpace identifies monitors by their top-left corner, not UUID, and sorts by minX, then minY. Spaceman uses the UUID and labels identical twins "left"/"right" by position. | verified | AeroSpace `Monitor.swift`, `MonitorInfo.swift:113-115`; spaceman `src/macos/displays.rs:161-210` |
 
 **What this means for LiquidBar (inferred):**
 - Treat the begin callback as "freeze the continuously refreshed cache", not as the moment to capture. LiquidBar half does this already.
-- Identify a display by UUID, with a fallback to its size plus its position relative to the built-in display. That covers re-minted or swapped LG UUIDs.
+- Identify a display by UUID, with a fallback to its size plus its position relative to the built-in display. That covers re-minted or swapped monitor UUIDs.
 - Store frames relative to each display's visible frame, because the global origin moves when the primary display changes.
 
 ## 4. Speed and idle cost (measured)
@@ -168,15 +168,15 @@ L4 is not fixed. It still needs the display-identity data from a real dock cycle
 
 | Display | Model | Serial | Position | UUID |
 |---|---|---|---|---|
-| Main: "LG HDR QHD" | 23445 | nonzero | (0, 0), 2560×1440 | (redacted) |
-| Left: "LG IPS QHD" | 23742 | nonzero | (−2560, 0) | (redacted) |
+| Main external, QHD | model A | nonzero | (0, 0), 2560×1440 | (redacted) |
+| Left external, QHD | model B | nonzero | (−2560, 0) | (redacted) |
 | Built-in | — | — | (0, 1440), 1710×1112 | — |
 
 Both external UUIDs match entries already in the WindowServer plist (M7), which points to stable UUIDs for these monitors. This comes from one docked state; it has not been checked across reconnects.
 
 **Window commands on the installed build.** Hotkeys were triggered with synthetic System Events keystrokes.
-- **Left Half (⌃⌥←) ×4, TextEdit on the main LG:** widths 1280 → 1707 → 853 → 1280, y = 30, height 1378. The bottom edge is at 1408 = 1440 − 32 pt bar.
-- **Top Half ×3, Maximize, Reasonable Size:** these acted on the frontmost app's focused window (1Password, on the built-in display). Frames came out as designed:
+- **Left Half (⌃⌥←) ×4, TextEdit on the main external display:** widths 1280 → 1707 → 853 → 1280, y = 30, height 1378. The bottom edge is at 1408 = 1440 − 32 pt bar.
+- **Top Half ×3, Maximize, Reasonable Size:** these acted on the frontmost app's focused window (an app window on the built-in display). Frames came out as designed:
   - Top Half: half 1710×521 → right quarter → left quarter;
   - Maximize: 1710×1042 at y = 1478;
   - Reasonable Size: 1026×729, centred.

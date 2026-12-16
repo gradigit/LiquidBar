@@ -195,10 +195,15 @@ package actor Collector {
         // New tagged workers already have an ID. New Claude launch records
         // apply on the next sample; Codex records and titles follow the
         // regular cadence, even when a build spawns hundreds of workers.
-        if sessions.claudeRecordsChanged() || uptime - refreshed >= 15 {
+        // Claude status changes rewrite records often, so they reread only
+        // Claude's records; everything is reread every 15 seconds.
+        let claudeChanged = sessions.claudeRecordsChanged()
+        if uptime - refreshed >= 15 {
             sessions.refresh(meta)
             sessions.resolve(Set(tags.values.joined()).union(sessions.roots.values.joined()))
             refreshed = uptime
+        } else if claudeChanged {
+            sessions.refresh(meta, codex: false)
         }
         let resolver = Attribution(direct: tags, registry: sessions.roots, processes: meta, titles: sessions.titles,
                                    directories: sessions.directories)
@@ -232,8 +237,11 @@ package actor Collector {
         previous = readings
         lastTicks = ticks
         lastSwap = swap
+        var details = [UUID: SessionInfo]()
+        for (tag, info) in sessions.details { details[tag.session] = info }
         return Snapshot(rows: rows, total: total, pressure: pressure(), swap: swap,
-                        swapChange: change, hostCPU: baseline ? host : nil, date: now, cores: cores, traffic: traffic)
+                        swapChange: change, hostCPU: baseline ? host : nil, date: now, cores: cores, traffic: traffic,
+                        sessions: details)
     }
 
     private func appBundle(_ pid: Int32) -> Bool {

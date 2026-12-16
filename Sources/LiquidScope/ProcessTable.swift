@@ -375,23 +375,27 @@ final class NameCell: NSTableCellView {
 
 struct Sparkline: NSViewRepresentable {
     let samples: [Double]
+    /// The value drawn at full height.
+    var ceiling: Double = 100
 
     func makeNSView(context: Context) -> Plot { Plot() }
     func updateNSView(_ plot: Plot, context: Context) {
-        guard plot.samples != samples else { return }
+        guard plot.samples != samples || plot.ceiling != ceiling else { return }
         plot.samples = samples
+        plot.ceiling = ceiling
         plot.needsDisplay = true
     }
 
     final class Plot: NSView {
         var samples: [Double] = []
+        var ceiling: Double = 100
         override func draw(_ dirtyRect: NSRect) {
-            guard samples.count > 1 else { return }
+            guard samples.count > 1, ceiling > 0 else { return }
             let size = bounds.size
             let path = NSBezierPath()
             for (index, sample) in samples.enumerated() {
                 let point = CGPoint(x: size.width * CGFloat(index) / CGFloat(samples.count - 1),
-                                    y: 1 + (size.height - 2) * min(100, max(0, sample)) / 100)
+                                    y: 1 + (size.height - 2) * min(ceiling, max(0, sample)) / ceiling)
                 if index == 0 { path.move(to: point) } else { path.line(to: point) }
             }
             NSColor.systemBlue.setStroke()

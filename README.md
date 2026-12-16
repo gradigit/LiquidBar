@@ -17,7 +17,17 @@ Click CPU, GPU or RAM in the bar. Switch to **Tree** to see every process
 under its parent with subtree totals, then **Stop tree…** ends a runaway
 build, browser automation run or agent session in one step. Processes started
 by Codex or Claude Code carry their session and project, and a storage view
-finds the caches eating your disk. [Read more](docs/LIQUIDSCOPE.md)
+finds the caches eating your disk.
+
+Agent sessions get a page of their own:
+- Whether the session is working or waiting for you.
+- Its CPU and memory, Git branch and changes, and the ports its dev servers
+  listen on.
+- The processes it left behind, and how much disk its folder and transcripts
+  use.
+
+Sort sessions by CPU or memory. Press **⌘J** or double-click a session to jump
+to the Ghostty, Terminal or iTerm2 tab it runs in. [Read more](docs/LIQUIDSCOPE.md)
 
 <img src="Assets/Screenshots/liquidscope-stop-tree.gif" alt="LiquidScope: searching for a running swift build, selecting its process tree and stopping it" width="760">
 
@@ -156,7 +166,9 @@ multi-monitor behavior, language, previews, permissions, diagnostics, and plugin
   [AI Usage Indicators](docs/AI_USAGE_INDICATORS.md).
 - **LiquidScope** *(next release)*: click CPU, GPU or RAM to open a process
   inspector with app grouping, a **Tree** view with subtree totals,
-  **Stop Tree**, agent sessions and storage checks. See
+  **Stop Tree**, agent sessions and storage checks. Each Codex or Claude Code
+  session has an overview with its status, resources, Git state, listening
+  ports, leftovers and disk use, and a jump to its terminal tab. See
   [LiquidScope](docs/LIQUIDSCOPE.md).
 - **Multi-monitor support:** choose all displays, main display only, or
   per-display window behavior. *(Next release)* On dense external displays,
@@ -206,6 +218,7 @@ multi-monitor behavior, language, previews, permissions, diagnostics, and plugin
 | Snap a window into a zone *(next release)* | Hold Shift while dragging its title bar |
 | Span several zones *(next release)* | Hold Shift and Control while dragging |
 | Window commands *(next release)* | `⌃⌥←/→/↑/↓`, `⌃⌥⇧` + arrows, undo `⌃⌥⌘Z`. See [Window Management](docs/WINDOW_MANAGEMENT.md#window-commands) |
+| Jump to an agent session's terminal tab *(next release)* | In LiquidScope, `⌘J` or double-click the session |
 
 The switcher hotkey is configurable. If you do not want LiquidBar to intercept
 Cmd-Tab, change `switcher_hotkey` or disable `switcher_enabled` in config.
@@ -225,7 +238,8 @@ experience uses macOS privacy permissions:
 - **Input Monitoring** is used only when a global shortcut needs to intercept
   keystrokes before macOS handles them, especially Cmd-Tab.
 - **Automation** may appear for optional provider/media-control actions that
-  control another app.
+  control another app, and when LiquidScope selects an agent session's tab in
+  Ghostty, Terminal or iTerm2.
 
 Other system-facing features are narrower in scope: the Codex and Claude tiles
 read only usage percentages (see [AI Usage Indicators](docs/AI_USAGE_INDICATORS.md)),

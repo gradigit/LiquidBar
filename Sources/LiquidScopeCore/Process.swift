@@ -146,6 +146,8 @@ package struct Snapshot: Sendable {
     package let date: Date
     package var cores: [Double?] = []
     package var traffic: (down: Double, up: Double)? = nil
+    /// Agent record details for sessions with running processes.
+    package var sessions: [UUID: SessionInfo] = [:]
 
     package func descendants(of root: Identity) -> [Sample] {
         ProcessTree(rows).descendants(of: root)

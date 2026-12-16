@@ -227,6 +227,16 @@ struct ScopeViewChecks {
         try render("detached")
         panel.appearance = NSAppearance(named: .aqua)
         panel.setContentSize(NSSize(width: 1100, height: 680))
+        var described = snapshot
+        described.sessions = [session: SessionInfo(busy: true, statusSince: date.addingTimeInterval(-300),
+                                                   started: date.addingTimeInterval(-7200), version: "2.1.332")]
+        model.apply(described)
+        model.filter = .session(session)
+        model.sessionTab = .overview
+        precondition(model.session(session)?.info?.busy == true && model.session(session)?.browsers == 2)
+        try render("session")
+        model.sessionTab = .processes
+        precondition(model.rows.count == 12)
         model.filter = .storage
         try render("storage")
         model.filter = .all
@@ -235,7 +245,57 @@ struct ScopeViewChecks {
         precondition(model.selected == nil && model.sessions.isEmpty && model.rows.isEmpty && model.message.isEmpty)
         try render("unavailable")
         try checkStorage(output)
+        checkSessions()
         print("PASS sorting, filters, session totals, tiny values, selection and hidden rendering")
+    }
+
+    /// Session order by name, smoothed CPU and memory; Git status parsing.
+    @MainActor static func checkSessions() {
+        let model = InspectorModel()
+        let ids = (0..<3).map { _ in UUID() }
+        let names = ["beta", "alpha", "gamma"]
+        func snapshot(_ cpu: [Double]) -> Snapshot {
+            let rows = (0..<3).map { i in
+                Sample(id: Identity(pid: Int32(500 + i), birth: 1), parent: 1, name: "agent", started: Date(),
+                       cpu: cpu[i], memory: UInt64(i + 1) << 30, growth: nil, diskRate: 0, lastBusy: nil,
+                       origin: Origin(service: "Claude", session: ids[i], title: names[i], evidence: ""),
+                       conflict: false, browser: false)
+            }
+            return Snapshot(rows: rows, total: 3, pressure: "Normal", swap: nil, swapChange: nil, hostCPU: 1, date: Date())
+        }
+        model.apply(snapshot([0, 400, 100]))
+        model.sessionOrder = .name
+        precondition(model.sessions.map(\.name) == ["alpha", "beta", "gamma"])
+        model.sessionOrder = .memory
+        precondition(model.sessions.map(\.name) == ["gamma", "alpha", "beta"])
+        model.sessionOrder = .cpu
+        precondition(model.sessions.map(\.name) == ["alpha", "gamma", "beta"])
+        // One idle sample does not reorder: the smoothed value still leads.
+        model.apply(snapshot([0, 0, 120]))
+        precondition(model.sessions.map(\.name) == ["alpha", "gamma", "beta"])
+        for _ in 0..<6 { model.apply(snapshot([0, 0, 120])) }
+        precondition(model.sessions.map(\.name) == ["gamma", "beta", "alpha"]
+                     || model.sessions.map(\.name) == ["gamma", "alpha", "beta"])
+        precondition(model.sessionHistory[ids[2]]?.count == 8 && model.sessionPeak[ids[2]] == 3 << 30)
+        model.apply(Snapshot(rows: [], total: 3, pressure: "Normal", swap: nil, swapChange: nil, hostCPU: 1, date: Date()))
+        precondition(model.sessions.isEmpty && model.sessionHistory.isEmpty && model.sessionPeak.isEmpty)
+        model.sessionOrder = .name
+
+        let git = GitState.parse(status: """
+        # branch.oid 0123
+        # branch.head main
+        # branch.upstream origin/main
+        # branch.ab +2 -1
+        1 .M N... 100644 100644 100644 a b Sources/A.swift
+        2 R. N... 100644 100644 100644 a b R100 New.swift\tOld.swift
+        u UU N... 100644 100644 100644 100644 a b c Conflict.swift
+        ? notes.txt
+        ? scratch/
+        """)
+        precondition(git.branch == "main" && git.upstream == "origin/main" && git.ahead == 2 && git.behind == 1)
+        precondition(git.changed == 2 && git.conflicts == 1 && git.untracked == 2)
+        precondition(GitState.parse(status: "# branch.head (detached)\n").branch == "Detached HEAD")
+        print("PASS session order by name, smoothed CPU and memory, session history and Git status parsing")
     }
 
     /// Tree mode on the real table: reveal, totals, sibling order, expansion and
