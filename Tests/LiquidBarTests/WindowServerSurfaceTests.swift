@@ -5,6 +5,19 @@ import Testing
 
 @Suite("WindowServerSurface")
 struct WindowServerSurfaceTests {
+    @MainActor @Test func frontmostSkipsOwnPanelsMalformedRowsAndOffscreenFallbacks() {
+        let manager = WindowManager()
+        func row(_ id: Int, pid: Int32 = 42, layer: Int = 0, visible: Bool = true) -> [CFString: Any] {
+            [kCGWindowOwnerPID: pid, kCGWindowNumber: id, kCGWindowLayer: layer,
+             kCGWindowIsOnscreen: visible,
+             kCGWindowBounds: ["X": 0.0, "Y": 0.0, "Width": 800.0, "Height": 600.0]]
+        }
+        let rows = [row(1, layer: 2), row(2, pid: ProcessInfo.processInfo.processIdentifier),
+                    [kCGWindowNumber: 3], row(4, visible: false), row(5), row(6)]
+        #expect(manager.frontmostWindowId(in: rows, usingAllFallback: true) == 5)
+        #expect(manager.frontmostWindowId(in: rows, usingAllFallback: false) == 4)
+    }
+
     @Test func parsesCommonCGWindowDictionaryTypes() throws {
         let dict: [CFString: Any] = [
             kCGWindowOwnerPID as CFString: NSNumber(value: 42),

@@ -7,10 +7,14 @@ and one Swift Testing target.
 
 - `Package.swift`: SwiftPM package definition.
 - `Sources/LiquidBar`: app source.
+- `Sources/LiquidScope` and `Sources/LiquidScopeCore`: the bundled process
+  inspector app and its collector, attribution and tree logic.
 - `Tests/LiquidBarTests`: unit and integration tests.
 - `UITests`: XCUITest suite and screenshot baselines.
 - `XcodeGen/project.yml`: generated Xcode project spec for UI tests.
-- `scripts`: build, UI test, screenshot, and performance helpers.
+- `scripts`: build, UI test, screenshot, and performance helpers, plus the
+  windowless console checks `check_headless.sh`, `check_scope.sh` and
+  `check_scope_view.sh`.
 - `docs`: public-safe contributor, architecture, testing, and maintainer docs.
 
 ## Runtime Flow
@@ -65,7 +69,9 @@ before editing. A filename is not a complete ownership boundary.
 | Commands, refresh cadence, focus, switcher sessions | `EventLoop/EventLoop.swift`, `Command.swift`, `SwitcherHotkeySession.swift` | `EventLoop*Tests.swift`, `SwitcherSessionStateTests.swift` |
 | Window inventory, filtering, identity, retained state | `Window/WindowManager.swift`, `WindowServerSurface.swift`, `WindowSurfaceClassifier.swift`, `WindowLogicalIdentity.swift`, `WindowStateStore.swift` | `WindowManagerAXGatingTests.swift`, `WindowServerSurfaceTests.swift`, `WindowStateStoreTests.swift` |
 | Accessibility actions, observers, Spaces | `Services/AccessibilityService.swift`, `AXObserverService.swift`, `SpacesService.swift` | `AccessibilityService*Tests.swift`, `AXObserverServiceTests.swift`, `SpacesServiceCurrentSpaceInfoTests.swift` |
-| Experimental display-layout recovery | `Services/WindowLayoutMemoryService.swift`, `Services/AccessibilityService.swift`, `EventLoop/EventLoop.swift` | `WindowLayoutMemoryServiceTests.swift`, `AppDelegatePermissionTests.swift` |
+| Experimental display-layout recovery | `Services/WindowLayoutMemoryService.swift`, `Services/AccessibilityService.swift`, `EventLoop/EventLoop.swift` | `WindowLayoutMemoryServiceTests.swift`, `DisplayChangeHygieneTests.swift`, `AppDelegatePermissionTests.swift` |
+| Window commands, hotkeys, display numbering | `Services/WindowCommandService.swift`, `Services/HotkeyRegistry.swift`, `Window/WindowCommand.swift`, `Window/DisplayNumbering.swift`, `UI/DisplayIdentifyOverlay.swift` | `WindowCommandTests.swift` |
+| Taskbar item order | `Window/WindowOrderBook.swift`, `Window/WindowStateStore.swift`, `EventLoop/EventLoop.swift` | `WindowOrderBookTests.swift`, `WindowStateStoreTests.swift` |
 | Panels, drag, previews, switcher UI | `UI/PanelManager.swift`, `NativeBarView.swift`, preview and switcher panels | `PanelManager*Tests.swift`, `NativeBarView*Tests.swift`, `DragLifecycleTests.swift`, `WindowSwitcherPanelTests.swift` |
 | Retained layout and rendering | `Renderer/NativeBarRenderer.swift` | `NativeBarRenderer*Tests.swift` |
 | Thumbnail capture, scheduling, and retention | `Services/WindowThumbnailService.swift` | `WindowThumbnail*Tests.swift`, `EventLoopThumbnailIntegrationTests.swift` |
@@ -94,6 +100,17 @@ be shown while an asynchronous refresh runs. Memory pressure removes large
 entries and queued prewarm work. Do not add disk thumbnail persistence because
 captured windows can contain private content.
 
+An open switcher can display prewarm results that arrive after its first
+paint. The session token and producer generation guard delivery. Holding the
+shortcut does not start extra captures. Cache insertion checks the affected
+tier and last-good budgets, sorting only when eviction is necessary. Stable
+inventory polls skip pruning unless new work arrived outside the live set.
+The event loop's live inventory controls image eviction. A window can disappear
+from ScreenCaptureKit's shareable list while remaining open. That lookup can
+fail without dropping the consumer callback or the window's retained image.
+When a window ID returns during a retired capture, a new request for that ID
+gets a fresh capture before delivery.
+
 ## Windowing Model
 
 LiquidBar creates per-display panels and keeps app/window state separate from
@@ -108,6 +125,21 @@ Windowing-sensitive code lives primarily in:
 - `Sources/LiquidBar/Services/AXObserverService.swift`
 - `Sources/LiquidBar/Services/AccessibilityService.swift`
 - `Sources/LiquidBar/Services/SpacesService.swift`
+
+The user's taskbar order is kept by `WindowOrderBook`. The bar lists only
+windows on the current Space, and a window can drop out of that list without
+closing (another Space, a background native tab, a reconnecting display, a
+poll that sees no windows). Such a window keeps its slot while it still exists
+anywhere; existence is checked against the full window list at most every 10
+seconds. A closed window's slot is held for 10 minutes so a window its app
+recreates (same app and title, or the app's single new window within 60
+seconds) takes it over. Genuinely new windows are appended in creation order,
+not focus order.
+
+`WindowStateStore` shares ordered and logically deduplicated snapshots across
+readers. Changes to the window map or order invalidate both, including geometry
+updates that alone do not trigger a bar repaint. The switcher applies only
+the changes in card order and reuses views for windows that move.
 
 Accessibility APIs are used for permission-gated window focus, close, minimize,
 unminimize, and window adjustment operations. Core Graphics is used for window
@@ -129,10 +161,26 @@ A unique bundle-and-title match may bridge an app process restart only during
 the first 30 minutes; the stricter original-process matches and the pending
 topology baseline remain eligible across longer disconnects. Restored frames
 are translated relative to the target display and clamped to its current
-bounds. A physical user window drag cancels an active recovery sequence so
-stale frames cannot override the new placement. A submitted frame mutation is
+bounds; when taskbar adjustment is on, they are clamped to the area between the
+menu bar and LiquidBar's panel instead, so adjustment does not shrink them
+again. Frames are written size, then position, then size again, because the
+first size write happens on the old display and may be clamped there. A
+physical user window drag cancels an active recovery sequence so stale frames
+cannot override the new placement; the snapshot itself is discarded only when at
+least as many displays are connected as it was captured on, so a drag on the
+laptop just after undocking does not lose the layout for the next reconnect. If
+the final restore pass finds that many displays but not the snapshot's UUIDs or
+geometry, the snapshot is discarded so stable captures can resume. A submitted frame mutation is
 also not repeated solely because immediate Accessibility verification was
 unavailable or the target app applied the frame asynchronously.
+
+The stable refresh also asks each app for its window's Accessibility size and
+skips frames whose WindowServer size differs by more than 2 points (a window
+mid-minimize, mid-Exposé or still resizing), keeping that window's previous
+frame instead. The display-change capture skips this check because WindowServer
+waits only about 0.25 seconds for it. Forty seconds after a display change,
+when taskbar adjustment or layout memory is on, windows whose centre is on no
+display are moved onto the nearest display, inside the area above the panel.
 
 The baseline is not written to disk. It cannot survive a LiquidBar relaunch,
 recreate closed windows, or restore a window whose original display is still
@@ -141,13 +189,19 @@ outcomes, and fallback policy without window titles or application content.
 
 ## Runtime Cadence And Expensive Boundaries
 
-`EventLoop` is main-actor isolated. Its timer wakes every 0.2 seconds in normal
-operation and every 0.1 seconds while dragging, but a wake does not always
-enumerate windows. A full inventory currently runs when forced, while dragging,
-after a relevant event marks the inventory dirty, or when the 0.8-second
-fallback interval expires. Every debounced AX event batch schedules an
-inventory refresh; only batches that require it invalidate the enumeration
-caches.
+`EventLoop` is main-actor isolated. Its timer normally wakes every 0.2 seconds
+and every 0.1 seconds while dragging. A full inventory runs when forced, while
+dragging, after an event marks the inventory dirty, or at the next tick after
+the 0.8-second fallback interval. After ten quiet seconds with AX observers
+installed, the tick slows to 0.5 seconds and the fallback to two seconds.
+Vertical bars, detected fullscreen windows and subsecond indicator refreshes
+keep the normal cadence. A missed notification can therefore take longer to
+recover in quiet mode. AX and workspace events still request an immediate
+refresh. If a timer already handled it, the delayed callback skips the work.
+
+Display sleep and session inactivity independently suspend polling, AX
+observation and switcher prewarming. When both conditions clear, a forced
+inventory refresh precedes the return to normal polling.
 
 `WindowManager.enumerate` performs an on-screen WindowServer pass and may
 perform a separately cached off-screen pass for hidden or minimized windows.
@@ -191,7 +245,82 @@ provider actions should update state first and then request a renderer sync.
 
 Global keyboard shortcuts use Carbon hotkeys when possible. Cmd-Tab style
 shortcuts require a CGEventTap because macOS intercepts them before Carbon
-hotkeys fire.
+hotkeys fire. Carbon hotkey handlers return `eventNotHandledErr` for hotkeys
+they did not register, so the switcher's `HotkeyMonitor` and the window
+commands' `HotkeyRegistry` can coexist.
+
+Window commands (`window_commands_enabled`, on by default) are run by
+`WindowCommandService.perform(_:)`, which hotkeys and any future command
+surface share. Frames are computed inside the area between the menu bar and
+LiquidBar's panel, written size, then position, then size with the app's
+`AXEnhancedUserInterface` turned off, and read back. A repeated press counts as
+a repeat only when the window still has the frame read back after the previous
+command. Send left/right uses the per-display table in `display_send_rules`,
+keyed by the display numbers in `display_number_assignments`; numbers follow a
+display by vendor, model, serial and position relative to the built-in display,
+with the UUID as a tie-breaker, and missing rules fall back to position order.
+
+## LiquidScope
+
+LiquidBar routes CPU, GPU and RAM clicks to the embedded LiquidScope application
+using an explicit bundle URL and a view-only route. The inspector owns its
+window, sampling task and process controls. The host does not import
+LiquidScopeCore. The packaging scripts sign the companion inside
+`Contents/Helpers` before signing the enclosing app. An unpackaged host
+falls back to Activity Monitor.
+
+The inspector uses reusable AppKit cells in a SwiftUI split view. Column
+headers sort raw values with PID tie-breaking and missing values last.
+CPU shares use active logical processor count. Apps assigns each readable
+process to its closest regular running app using validated parent links.
+GPU time uses consecutive I/O Registry client counters. Missing readings,
+client churn, counter resets and rates above 100% produce a dash. App GPU
+estimates cover only reporting clients and may omit work in other processes.
+The CPU chart retains 45 readings. Home-volume capacity refreshes on entry
+and at most once per minute during live process sampling. Selecting Storage
+pauses process sampling. Folder measurements only run on explicit request
+and stop when leaving Storage.
+
+The collector enumerates the effective user's processes, caches names by
+PID and kernel start time, and reads footprint and cumulative counters.
+Parent links refresh every sample. Each process uses the interval between
+its own two counter reads in Mach ticks. The indexed tree rejects parent
+links to a newer process with a recycled PID. A new identity
+or a long gap resets the CPU baseline. Session metadata and inherited tags
+can be missing or disagree. A detached tree means a headless or tagged
+root under launchd, which may still serve other clients. Activity means
+at least 1% of a core or observed disk traffic since the previous sample.
+Memory change is measured between readings. The pressure level comes from
+a system query and can be unavailable. The process list excludes other users
+and protected processes, while the CPU and memory pressure header covers the Mac.
+Pausing or fully occluding the inspector cancels its sampling loop. Session
+IDs can appear before titles, which refresh at most once every 15 seconds.
+
+`ProcessForest` builds the tree view from the same samples: roots are
+processes under launchd or whose parent is not readable, and every row carries
+subtree totals so sorting and Stop Tree agree. Session attribution walks down
+from each session's root process, keeps the session tag on children whose
+parent exited, assigns a nested agent to the inner session, and excludes
+regular apps a session merely launched, so each process counts once.
+
+## Zones And Window Commands
+
+`WindowCommandService` owns the hotkeys, the undo history and the zone
+controller. Zone layouts (`Window/ZoneModel.swift`, `Window/Workspace.swift`)
+store zones as integer rectangles in 1/10 000 of the placement area, so shared
+edges land on the same pixel on every display. Hit testing, Shift+Control
+spanning and the editor operations (split, splitter drag, merge closure,
+magnet) are pure functions covered by `check_headless.sh`.
+
+`ZoneDragController` is event driven. One global monitor delivers left-button
+down, drag, up and modifier changes. The dragged window comes from the
+WindowServer list, a move is confirmed by reading that one window's bounds,
+and the highlight changes only when the selected zone set changes. Overlay
+panels are built once per display and layout and then only shown or hidden.
+Accessibility is called once, on drop. `ZoneEditorSession` is the full-screen
+editor: a key panel per display with layer-backed zones, splitter handles and
+window outlines. Live snapping applies frames after each discrete edit, never
+during a drag.
 
 ## Plugins And Providers
 

@@ -112,6 +112,7 @@ enum TaskbarItem: Sendable {
     }
 
     func displayTitle(iconsOnly: Bool) -> String {
+        if case .customText(let id, let text, _) = self, id.hasPrefix("workspace.") { return text }
         if iconsOnly { return "" }
 
         switch self {
@@ -211,7 +212,7 @@ enum UIRenderer {
     @MainActor
     static func render(from state: WindowStateStore, config: Config) -> [TaskbarItem] {
         var items: [TaskbarItem] = []
-        let allWindows = WindowLogicalIdentity.deduped(state.getWindows())
+        let allWindows = state.logicalWindows()
 
         if config.groupByApp {
             for bucket in groupedWindows(allWindows, config: config) {

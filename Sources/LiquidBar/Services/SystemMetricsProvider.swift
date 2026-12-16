@@ -79,9 +79,28 @@ enum ThermalLevel: String, Sendable {
     }
 }
 
+struct CPUShare: Equatable, Sendable {
+    let active: Double
+    let user: Double
+    var system: Double { active - user }
+    var idle: Double { 100 - active }
+
+    init?(previous: [UInt32], current: [UInt32]) {
+        guard previous.count == Int(CPU_STATE_MAX), current.count == previous.count else { return nil }
+        func delta(_ index: Int) -> Double { Double(current[index] &- previous[index]) }
+        let apps = delta(Int(CPU_STATE_USER)) + delta(Int(CPU_STATE_NICE))
+        let busy = apps + delta(Int(CPU_STATE_SYSTEM))
+        let total = busy + delta(Int(CPU_STATE_IDLE))
+        guard total > 0 else { return nil }
+        active = 100 * busy / total
+        user = 100 * apps / total
+    }
+}
+
 struct SystemMetricsSnapshot: Equatable, Sendable {
     var sampledAt: CFAbsoluteTime = 0
     var cpuPercent: Double?
+    var cpuShare: CPUShare?
     var gpuPercent: Double?
     var ramPercent: Double?
     var temperatureCelsius: Double?
@@ -104,12 +123,14 @@ struct SystemIndicatorVisual: Equatable, Sendable {
     var history: [Float]
     /// 0...1 urgency tint used for thermal-aware accents.
     var severity: Float
+    var cpuShare: CPUShare?
     /// Optional app icon used to identify a provider.
     var iconKey: String? = nil
     /// Controls whether the provider icon consumes layout width or sits behind the value.
     var iconPresentation: SystemIndicatorIconPresentation = .inline
     /// Optional provider-specific hover details.
     var toolTipOverride: String? = nil
+    var accounts: [UsageProfiles.Account] = []
 
     var toolTipText: String {
         if let toolTipOverride { return toolTipOverride }
@@ -280,7 +301,8 @@ enum SystemMetricsFormatter {
             valueText: valueText,
             valuePercent: valuePercent,
             history: normalizedHistory(history[metric] ?? []),
-            severity: Float(min(max(snapshot.thermalLevel.severityPercent / 100.0, 0), 1))
+            severity: Float(min(max(snapshot.thermalLevel.severityPercent / 100.0, 0), 1)),
+            cpuShare: metric == .cpu ? snapshot.cpuShare : nil
         )
     }
 
@@ -334,7 +356,7 @@ final class SystemMetricsProvider {
     private var cached = SystemMetricsSnapshot()
     private var history: [SystemIndicatorMetric: [Double]] = [:]
     private var lastSampleAt: CFAbsoluteTime = 0
-    private var previousCPUTicks: [UInt64]?
+    private var previousCPUTicks: [UInt32]?
 
     init(sampler: Sampler? = nil) {
         self.sampler = sampler
@@ -425,35 +447,17 @@ final class SystemMetricsProvider {
     }
 
     private func sample(config: Config) -> SystemMetricsSnapshot {
-        SystemMetricsSnapshot(
-            cpuPercent: config.systemIndicatorCpuEnabled ? sampleCPUPercent() : nil,
+        let ticks = config.systemIndicatorCpuEnabled ? currentCPUTicks() : nil
+        let share = ticks.flatMap { CPUShare(previous: previousCPUTicks ?? [], current: $0) }
+        previousCPUTicks = ticks
+        return SystemMetricsSnapshot(
+            cpuPercent: share?.active.rounded(),
+            cpuShare: share,
             gpuPercent: config.systemIndicatorGpuEnabled ? sampleGPUPercent() : nil,
             ramPercent: config.systemIndicatorRamEnabled ? sampleRAMPercent() : nil,
             temperatureCelsius: config.systemIndicatorThermalEnabled ? sampleBatteryTemperatureCelsius() : nil,
             thermalLevel: ThermalLevel(ProcessInfo.processInfo.thermalState)
         )
-    }
-
-    private func sampleCPUPercent() -> Double? {
-        guard let ticks = currentCPUTicks(), ticks.count >= 4 else { return nil }
-        defer { previousCPUTicks = ticks }
-
-        guard let previous = previousCPUTicks, previous.count == ticks.count else {
-            return nil
-        }
-
-        var deltas: [UInt64] = []
-        deltas.reserveCapacity(ticks.count)
-        for index in ticks.indices {
-            deltas.append(ticks[index] >= previous[index] ? ticks[index] - previous[index] : 0)
-        }
-
-        let idleIndex = Int(CPU_STATE_IDLE)
-        let idle = idleIndex < deltas.count ? deltas[idleIndex] : 0
-        let total = deltas.reduce(0, +)
-        guard total > 0, total >= idle else { return nil }
-        let active = total - idle
-        return (Double(active) / Double(total) * 100.0).rounded()
     }
 
     private func sampleGPUPercent() -> Double? {
@@ -529,7 +533,9 @@ final class SystemMetricsProvider {
         return min(max(percent, 0), 100).rounded()
     }
 
-    private func currentCPUTicks() -> [UInt64]? {
+    private func currentCPUTicks() -> [UInt32]? {
+        let host = mach_host_self()
+        defer { mach_port_deallocate(mach_task_self_, host) }
         var info = host_cpu_load_info()
         var count = mach_msg_type_number_t(
             MemoryLayout<host_cpu_load_info_data_t>.stride / MemoryLayout<integer_t>.stride
@@ -537,17 +543,19 @@ final class SystemMetricsProvider {
 
         let result = withUnsafeMutablePointer(to: &info) { infoPtr in
             infoPtr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { pointer in
-                host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, pointer, &count)
+                host_statistics(host, HOST_CPU_LOAD_INFO, pointer, &count)
             }
         }
         guard result == KERN_SUCCESS else { return nil }
 
         return withUnsafeBytes(of: info.cpu_ticks) { rawBuffer in
-            Array(rawBuffer.bindMemory(to: natural_t.self).map(UInt64.init))
+            Array(rawBuffer.bindMemory(to: UInt32.self))
         }
     }
 
     private func sampleRAMPercent() -> Double? {
+        let host = mach_host_self()
+        defer { mach_port_deallocate(mach_task_self_, host) }
         var stats = vm_statistics64()
         var count = mach_msg_type_number_t(
             MemoryLayout<vm_statistics64_data_t>.stride / MemoryLayout<integer_t>.stride
@@ -555,13 +563,13 @@ final class SystemMetricsProvider {
 
         let result = withUnsafeMutablePointer(to: &stats) { statsPtr in
             statsPtr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { pointer in
-                host_statistics64(mach_host_self(), HOST_VM_INFO64, pointer, &count)
+                host_statistics64(host, HOST_VM_INFO64, pointer, &count)
             }
         }
         guard result == KERN_SUCCESS else { return nil }
 
         var pageSize = vm_size_t(0)
-        guard host_page_size(mach_host_self(), &pageSize) == KERN_SUCCESS, pageSize > 0 else {
+        guard host_page_size(host, &pageSize) == KERN_SUCCESS, pageSize > 0 else {
             return nil
         }
 

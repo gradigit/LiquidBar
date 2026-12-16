@@ -328,31 +328,17 @@ final class WindowThumbnailService {
         }
 
         private func nextQueuedKeyForDispatch() -> ThumbnailRequestKey? {
-            queuedByKey.values
-                .sorted { lhs, rhs in
-                    compare(lhs, rhs)
-                }
-                .first?
-                .request
-                .key
+            queuedByKey.values.min(by: compare)?.request.key
         }
 
         private func worstDroppableQueuedKey() -> ThumbnailRequestKey? {
-            queuedByKey.values
-                .sorted { lhs, rhs in
-                    let lhsPriority = Self.priority(for: lhs.request.producer)
-                    let rhsPriority = Self.priority(for: rhs.request.producer)
-                    if lhsPriority != rhsPriority {
-                        return lhsPriority > rhsPriority
-                    }
-                    if lhs.order != rhs.order {
-                        return lhs.order < rhs.order
-                    }
-                    return lhs.request.windowId < rhs.request.windowId
-                }
-                .first?
-                .request
-                .key
+            queuedByKey.values.min { lhs, rhs in
+                let lhsPriority = Self.priority(for: lhs.request.producer)
+                let rhsPriority = Self.priority(for: rhs.request.producer)
+                if lhsPriority != rhsPriority { return lhsPriority > rhsPriority }
+                if lhs.order != rhs.order { return lhs.order < rhs.order }
+                return lhs.request.windowId < rhs.request.windowId
+            }?.request.key
         }
 
         private func compare(_ lhs: RankedRequest, _ rhs: RankedRequest) -> Bool {
@@ -406,12 +392,17 @@ final class WindowThumbnailService {
 
     // Cache window IDs -> SCWindow. Refresh periodically.
     private var cachedContentAt: CFAbsoluteTime = 0
+    private var cachedFetchStartedAt: CFTimeInterval?
     private var cachedWindowsById: [CGWindowID: SCWindow] = [:]
     private var isRefreshingContent: Bool = false
     private var contentFetchFailedAt: CFAbsoluteTime?
     private var isContentFetchScheduled: Bool = false
     /// Window IDs from the most recent live-window prune.
     private var knownLiveWindowIds: Set<CGWindowID> = []
+    private var needsLivePrune = false
+    /// A switcher opened mid-prewarm can show the result without initiating
+    /// or promoting capture work while the shortcut is held.
+    var onPrewarmImage: ((CGWindowID, NSImage) -> Void)?
     private var pendingContentCallbacks: [(windowId: CGWindowID, callback: (SCWindow?) -> Void)] = []
 
     /// A waiter on a capture. Requests from different producers can share one capture,
@@ -514,6 +505,16 @@ final class WindowThumbnailService {
     }
 
     /// Returns best currently cached thumbnail without triggering capture.
+    /// Presentation only. A soft first frame must never suppress a full-size
+    /// capture or count as a hit when scheduling prewarm.
+    func firstFrame(windowId: CGWindowID, targetSizePoints: CGSize) -> NSImage? {
+        if let ready = cachedThumbnail(windowId: windowId, targetSizePoints: targetSizePoints) {
+            return ready
+        }
+        return lookup(imageCacheByKey, windowId: windowId)?.image
+            ?? lookup(lastGoodImageByKey, windowId: windowId)?.image
+    }
+
     /// Prefers short-term cache, then (optionally) last-known-good image.
     func cachedThumbnail(
         windowId: CGWindowID,
@@ -560,6 +561,15 @@ final class WindowThumbnailService {
             return lookup(lastGoodImageByKey, windowId: windowId, targetSizePoints: targetSizePoints)?.image
         }
         return nil
+    }
+
+    /// Speculation must never queue behind actual requests or initiate a prompt.
+    func prepareIfMissing(windowId: CGWindowID, size: CGSize, scale: CGFloat) -> Bool {
+        guard scheduler.inFlightRequestCount == 0, scheduler.queuedRequestCount == 0,
+              knownLiveWindowIds.contains(windowId), cachedThumbnail(windowId: windowId) == nil,
+              hasScreenCaptureAccess(now: CFAbsoluteTimeGetCurrent()) else { return false }
+        prefetchWindowThumbnail(windowId: windowId, targetSizePoints: size, screenScale: scale)
+        return true
     }
 
     /// Starts capture warmup for a window without requiring a consumer callback yet.
@@ -653,6 +663,8 @@ final class WindowThumbnailService {
     }
 
     func pruneToLiveWindowIds(_ liveWindowIds: Set<CGWindowID>) {
+        guard needsLivePrune || liveWindowIds != knownLiveWindowIds else { return }
+        needsLivePrune = false
         knownLiveWindowIds = liveWindowIds
         imageCacheByKey = imageCacheByKey.filter { liveWindowIds.contains($0.key.windowId) }
         lastGoodImageByKey = lastGoodImageByKey.filter { liveWindowIds.contains($0.key.windowId) }
@@ -668,6 +680,28 @@ final class WindowThumbnailService {
         enforceRetentionBudgets()
     }
 
+    /// Piggyback on the existing memory check, even when no one requests previews.
+    func releaseIdleResources(now: CFAbsoluteTime) {
+        if now - cachedContentAt >= contentCacheTTL {
+            cachedWindowsById.removeAll(keepingCapacity: false)
+        }
+        sweepStaleEntries(now: now)
+        // Retain a live fallback, but not an expired smaller version when a
+        // newer image can serve every request the older one could satisfy.
+        for (key, old) in lastGoodImageByKey where key.tier != .large
+            && now - old.capturedAt > retentionPolicy.staleCacheAge {
+            for tier in ThumbnailTier.allCases where tier > key.tier {
+                let larger = ThumbnailRequestKey(windowId: key.windowId, tier: tier)
+                guard let replacement = lastGoodImageByKey[larger],
+                      replacement.capturedAt >= old.capturedAt,
+                      replacement.sizePoints.width >= old.sizePoints.width,
+                      replacement.sizePoints.height >= old.sizePoints.height else { continue }
+                lastGoodImageByKey.removeValue(forKey: key)
+                break
+            }
+        }
+    }
+
     func applyMemoryPreset(_ preset: PreviewMemoryPreset) {
         let next = RetentionPolicy.forMemoryPreset(preset)
         guard retentionPolicy != next else { return }
@@ -676,6 +710,7 @@ final class WindowThumbnailService {
     }
 
     func trimForMemoryPressure() -> MemorySummary {
+        cachedWindowsById.removeAll(keepingCapacity: false)
         let result = scheduler.invalidate(producer: .prewarm)
         requeueLiveWaiters(of: result.droppedQueued)
         imageCacheByKey = imageCacheByKey.filter { $0.key.tier != .large }
@@ -699,6 +734,9 @@ final class WindowThumbnailService {
         _ request: CaptureRequest,
         completion: ((NSImage?) -> Void)? = nil
     ) {
+        // A request can arrive between inventory polls, even for an ID absent
+        // from both snapshots. The next prune must still retire that work.
+        if !knownLiveWindowIds.contains(request.windowId) { needsLivePrune = true }
         let result = scheduler.enqueue(request)
         let now = CACurrentMediaTime()
         if let trackedRequest = result.trackedRequest {
@@ -791,8 +829,12 @@ final class WindowThumbnailService {
             }
         }
 
-        resolveSCWindow(windowId: request.windowId) { [weak self] scWindow in
+        resolveSCWindow(windowId: request.windowId, queuedAt: queuedAt) { [weak self] scWindow in
             guard let self else { return }
+            guard self.requestQueuedAtByIdentity[request.identity] == queuedAt else {
+                self.finishRetiredCapture(request)
+                return
+            }
             guard let scWindow else {
                 self.recordThumbnailCaptureEvent(
                     request: request,
@@ -807,7 +849,7 @@ final class WindowThumbnailService {
             }
 
             let filter = SCContentFilter(desktopIndependentWindow: scWindow)
-            let cfg = Self.screenshotConfiguration(for: request, contentSize: filter.contentRect.size)
+            let cfg = Self.screenshotConfiguration(for: self.refreshRequest(request), contentSize: filter.contentRect.size)
             SCScreenshotManager.captureScreenshot(contentFilter: filter, configuration: cfg) { [weak self] output, error in
                 let cgImage = output?.sdrImage
                 Task { @MainActor in
@@ -815,7 +857,7 @@ final class WindowThumbnailService {
                     // Pruning removes the submission timestamp. An old pixel buffer must
                     // not repopulate a closed window's cache, even if its ID reappears.
                     guard self.requestQueuedAtByIdentity[request.identity] == queuedAt else {
-                        self.completeCapture(request: request, image: nil)
+                        self.finishRetiredCapture(request)
                         return
                     }
                     if let error {
@@ -858,7 +900,8 @@ final class WindowThumbnailService {
                     if Self.shouldStoreLastGood(for: request.producer) {
                         self.lastGoodImageByKey[request.key] = entry
                     }
-                    self.enforceRetentionBudgets()
+                    self.enforceTierBudget(for: request.key.tier)
+                    self.enforceLastGoodBudget()
                     self.recordThumbnailCaptureEvent(
                         request: request,
                         outcome: "captured",
@@ -871,6 +914,23 @@ final class WindowThumbnailService {
                 }
             }
         }
+    }
+
+    // Hover and carousel can collide in the same tier. Refresh a recent
+    // larger frame in place rather than retaining a second pixel buffer.
+    func refreshRequest(_ request: CaptureRequest) -> CaptureRequest {
+        guard request.producer != .prewarm && request.producer != .switcher,
+              let prior = imageCacheByKey[request.key] ?? lastGoodImageByKey[request.key],
+              CFAbsoluteTimeGetCurrent() - prior.capturedAt < prewarmReuseAge else { return request }
+        let a = prior.sizePoints
+        let b = request.targetSizePoints
+        guard a.width >= b.width, a.height >= b.height, a != b,
+              b.width > 0, b.height > 0,
+              abs(a.width * b.height / (b.width * a.height) - 1) < 0.04,
+              a.width * a.height <= 2.5 * b.width * b.height,
+              Self.approximateByteCost(sizePoints: a, screenScale: request.screenScale) <= prior.byteCost else { return request }
+        return CaptureRequest(key: request.key, windowId: request.windowId, targetSizePoints: a,
+                              screenScale: request.screenScale, producer: request.producer, generation: request.generation)
     }
 
     private func hasScreenCaptureAccess(now: CFAbsoluteTime) -> Bool {
@@ -898,10 +958,26 @@ final class WindowThumbnailService {
         environment["LIQUIDBAR_DISABLE_SCREEN_RECORDING_PROMPT"] != "1"
     }
 
+    /// If the ID came back during an old capture, its new consumers joined
+    /// the occupied slot. Give them a new capture, never the old pixels.
+    private func finishRetiredCapture(_ request: CaptureRequest) {
+        if requestQueuedAtByIdentity[request.identity] != nil {
+            // A shareable-content response predating the prune might just
+            // have installed an obsolete SCWindow for this numeric ID.
+            cachedWindowsById.removeValue(forKey: request.windowId)
+            dispatchCaptures([request])
+        } else {
+            completeCapture(request: request, image: nil)
+        }
+    }
+
     private func completeCapture(request: CaptureRequest, image: NSImage?) {
-        requestQueuedAtByIdentity.removeValue(forKey: request.identity)
+        let wasTracked = requestQueuedAtByIdentity.removeValue(forKey: request.identity) != nil
         let callbacks = callbacksByIdentity.removeValue(forKey: request.identity) ?? []
         let nextDispatch = scheduler.finish(request.key)
+        if wasTracked, request.producer == .prewarm, scheduler.isCurrent(request), let image {
+            onPrewarmImage?(request.windowId, image)
+        }
         for callback in callbacks where
             callback.generation == scheduler.currentGeneration(for: callback.producer) {
             callback.deliver(image)
@@ -914,17 +990,20 @@ final class WindowThumbnailService {
         windowId: CGWindowID,
         targetSizePoints: CGSize? = nil
     ) -> CacheEntry? {
-        if let targetSizePoints {
-            let minimum = ThumbnailTier.forTargetSize(targetSizePoints)
-            for tier in ThumbnailTier.allCases where tier >= minimum {
-                let key = ThumbnailRequestKey(windowId: windowId, tier: tier)
-                if let entry = cache[key], isEntry(entry, sufficientFor: targetSizePoints) { return entry }
-            }
-        } else {
-            for tier in ThumbnailTier.allCases.reversed() {
-                if let entry = cache[ThumbnailRequestKey(windowId: windowId, tier: tier)] { return entry }
-            }
+        guard let targetSizePoints else {
+            return cache[.init(windowId: windowId, tier: .large)]
+                ?? cache[.init(windowId: windowId, tier: .standard)]
+                ?? cache[.init(windowId: windowId, tier: .tiny)]
         }
+        // Switcher cards usually land in the largest tier. Probe the exact
+        // key first, then only larger tiers that could satisfy the request.
+        let key = Self.requestKey(windowId: windowId, targetSizePoints: targetSizePoints)
+        if let entry = cache[key], isEntry(entry, sufficientFor: targetSizePoints) { return entry }
+        guard key.tier != .large else { return nil }
+        if key.tier == .tiny, let entry = cache[.init(windowId: windowId, tier: .standard)],
+           isEntry(entry, sufficientFor: targetSizePoints) { return entry }
+        if let entry = cache[.init(windowId: windowId, tier: .large)],
+           isEntry(entry, sufficientFor: targetSizePoints) { return entry }
         return nil
     }
 
@@ -974,7 +1053,6 @@ final class WindowThumbnailService {
         guard (now - lastMaintenanceAt) >= 0.5 else { return }
         lastMaintenanceAt = now
         sweepStaleEntries(now: now)
-        enforceRetentionBudgets()
     }
 
     private func sweepStaleEntries(now: CFAbsoluteTime) {
@@ -1000,7 +1078,14 @@ final class WindowThumbnailService {
         let maxEntries = retentionPolicy.maxEntriesPerTier[tier, default: Int.max]
         let maxBytes = retentionPolicy.maxBytesPerTier[tier, default: Int.max]
 
-        var tierEntries = imageCacheByKey
+        var count = 0
+        var totalBytes = 0
+        for (key, entry) in imageCacheByKey where key.tier == tier {
+            count += 1
+            totalBytes += entry.byteCost
+        }
+        guard count > maxEntries || totalBytes > maxBytes else { return }
+        let tierEntries = imageCacheByKey
             .filter { $0.key.tier == tier }
             .sorted {
                 if $0.value.capturedAt != $1.value.capturedAt {
@@ -1009,10 +1094,9 @@ final class WindowThumbnailService {
                 return $0.key.windowId < $1.key.windowId
             }
 
-        var totalBytes = tierEntries.reduce(0) { $0 + $1.value.byteCost }
-        while tierEntries.count > maxEntries || totalBytes > maxBytes {
-            guard let evicted = tierEntries.first else { break }
-            tierEntries.removeFirst()
+        for evicted in tierEntries {
+            guard count > maxEntries || totalBytes > maxBytes else { break }
+            count -= 1
             totalBytes -= evicted.value.byteCost
             imageCacheByKey.removeValue(forKey: evicted.key)
         }
@@ -1022,7 +1106,9 @@ final class WindowThumbnailService {
         let maxEntries = retentionPolicy.maxLastGoodEntries
         let maxBytes = retentionPolicy.maxLastGoodBytes
 
-        var entries = lastGoodImageByKey
+        var totalBytes = lastGoodImageByKey.values.reduce(0) { $0 + $1.byteCost }
+        guard lastGoodImageByKey.count > maxEntries || totalBytes > maxBytes else { return }
+        let entries = lastGoodImageByKey
             .sorted {
                 if $0.value.capturedAt != $1.value.capturedAt {
                     return $0.value.capturedAt < $1.value.capturedAt
@@ -1033,10 +1119,8 @@ final class WindowThumbnailService {
                 return $0.key.tier < $1.key.tier
             }
 
-        var totalBytes = entries.reduce(0) { $0 + $1.value.byteCost }
-        while entries.count > maxEntries || totalBytes > maxBytes {
-            guard let evicted = entries.first else { break }
-            entries.removeFirst()
+        for evicted in entries {
+            guard lastGoodImageByKey.count > maxEntries || totalBytes > maxBytes else { break }
             totalBytes -= evicted.value.byteCost
             lastGoodImageByKey.removeValue(forKey: evicted.key)
         }
@@ -1142,6 +1226,10 @@ final class WindowThumbnailService {
         completeCapture(request: request, image: image)
     }
 
+    func debugFinishRetiredCapture(_ request: CaptureRequest) {
+        finishRetiredCapture(request)
+    }
+
     func debugStoreCachedThumbnail(
         windowId: CGWindowID,
         targetSizePoints: CGSize,
@@ -1149,13 +1237,15 @@ final class WindowThumbnailService {
         capturedAt: CFAbsoluteTime = CFAbsoluteTimeGetCurrent(),
         screenScale: CGFloat = 2.0
     ) {
-        imageCacheByKey[Self.requestKey(windowId: windowId, targetSizePoints: targetSizePoints)] = CacheEntry(
+        if !knownLiveWindowIds.contains(windowId) { needsLivePrune = true }
+        let key = Self.requestKey(windowId: windowId, targetSizePoints: targetSizePoints)
+        imageCacheByKey[key] = CacheEntry(
             image: image,
             capturedAt: capturedAt,
             sizePoints: targetSizePoints,
             byteCost: Self.approximateByteCost(sizePoints: targetSizePoints, screenScale: screenScale)
         )
-        enforceRetentionBudgets()
+        enforceTierBudget(for: key.tier)
     }
 
     func debugCachedKeys(windowId: CGWindowID) -> Set<ThumbnailRequestKey> {
@@ -1176,13 +1266,14 @@ final class WindowThumbnailService {
         capturedAt: CFAbsoluteTime = CFAbsoluteTimeGetCurrent(),
         screenScale: CGFloat = 2.0
     ) {
+        if !knownLiveWindowIds.contains(windowId) { needsLivePrune = true }
         lastGoodImageByKey[Self.requestKey(windowId: windowId, targetSizePoints: sizePoints)] = CacheEntry(
             image: image,
             capturedAt: capturedAt,
             sizePoints: sizePoints,
             byteCost: Self.approximateByteCost(sizePoints: sizePoints, screenScale: screenScale)
         )
-        enforceRetentionBudgets()
+        enforceLastGoodBudget()
     }
 
     func debugLastGoodWindowIds() -> [CGWindowID] {
@@ -1239,6 +1330,7 @@ final class WindowThumbnailService {
             producer: producer,
             generation: scheduler.currentGeneration(for: producer)
         )
+        if !knownLiveWindowIds.contains(windowId) { needsLivePrune = true }
         let result = scheduler.enqueue(request)
         dropCallbacks(for: result.droppedQueued)
         return result.trackedRequest
@@ -1261,7 +1353,8 @@ final class WindowThumbnailService {
         timeSinceFetchFailure: CFAbsoluteTime?,
         contentTTL: CFAbsoluteTime = 12.0,
         failureBackoff: CFAbsoluteTime = 10.0,
-        minFetchInterval: CFAbsoluteTime = 1.0
+        minFetchInterval: CFAbsoluteTime = 1.0,
+        queuedBeforeFetch: Bool = false
     ) -> ShareableContentLookup {
         if windowInCache, contentAge >= 0, contentAge < contentTTL {
             return .useCached
@@ -1269,6 +1362,11 @@ final class WindowThumbnailService {
         if let timeSinceFetchFailure, timeSinceFetchFailure >= 0, timeSinceFetchFailure < failureBackoff {
             // A known window's SCWindow from the last good list is still a usable filter.
             return windowInCache ? .useCached : .failFast
+        }
+        // A fresh list fetched after this request was queued already answered
+        // it. Avoid holding both capture slots through another fetch interval.
+        if queuedBeforeFetch, !windowInCache, contentAge >= 0, contentAge < minFetchInterval {
+            return .failFast
         }
         // A window missing from a list fetched moments ago (e.g. several windows opening
         // at once): wait for one more fetch instead of starting back-to-back enumerations.
@@ -1278,13 +1376,15 @@ final class WindowThumbnailService {
         return .fetch
     }
 
-    private func resolveSCWindow(windowId: CGWindowID, completion: @escaping (SCWindow?) -> Void) {
+    private func resolveSCWindow(windowId: CGWindowID, queuedAt: CFTimeInterval,
+                                 completion: @escaping (SCWindow?) -> Void) {
         let now = CFAbsoluteTimeGetCurrent()
         switch Self.shareableContentLookup(
             windowInCache: cachedWindowsById[windowId] != nil,
             contentAge: now - cachedContentAt,
             timeSinceFetchFailure: contentFetchFailedAt.map { now - $0 },
-            contentTTL: contentCacheTTL
+            contentTTL: contentCacheTTL,
+            queuedBeforeFetch: cachedFetchStartedAt.map { queuedAt <= $0 } ?? false
         ) {
         case .useCached:
             completion(cachedWindowsById[windowId])
@@ -1310,6 +1410,7 @@ final class WindowThumbnailService {
     private func startShareableContentFetch() {
         guard !isRefreshingContent, !pendingContentCallbacks.isEmpty else { return }
         isRefreshingContent = true
+        let startedAt = CACurrentMediaTime()
 
         SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: false) { [weak self] content, error in
             Task { @MainActor in
@@ -1338,7 +1439,11 @@ final class WindowThumbnailService {
                 }
                 self.cachedWindowsById = map
                 self.cachedContentAt = CFAbsoluteTimeGetCurrent()
-                self.pruneToLiveWindowIds(Set(map.keys))
+                self.cachedFetchStartedAt = startedAt
+                // A list of capturable windows is not a live inventory. A
+                // missing window must still receive its failure callback and
+                // retain its fallback until the inventory actually removes it.
+                self.needsLivePrune = true
 
                 let callbacks = self.pendingContentCallbacks
                 self.pendingContentCallbacks.removeAll(keepingCapacity: false)

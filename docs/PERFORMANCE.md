@@ -233,6 +233,16 @@ Higher load that lines up with LiquidBar activity is evidence of correlation;
 attribute it to a specific LiquidBar path only after an A/B toggle or source
 instrumentation changes that path while the rest of the workload stays stable.
 
+For a headless capture comparison use two optimized checks binaries from
+`scripts/check_headless.sh --impact` that support `--capture-bar`. Pass their
+paths as A and B to `python3 scripts/compare_thumbnail_capture.py`. This
+opt-in check requires existing capture permission and a visible horizontal
+LiquidBar. It cycles ambient/A/B/B/A/ambient, targeting only the bar. It
+stores no frames. Compare the resulting samples.jsonl and summary.json
+under build/artifacts/perf. A missing process metric is unavailable.
+Use `scripts/check_scope_view.sh --live` for the inspector and add
+`--apps --details` to exercise the optional samplers and app icons.
+
 For thumbnail investigations, compare cold and warm phases separately. A cache
 hit should not call `SCScreenshotManager.captureScreenshot`; a miss can involve both
 the capture service and `WindowServer`. Include capture counts alongside latency
@@ -298,6 +308,9 @@ Live Cmd-Tab sessions intentionally do not start active `switcher` thumbnail
 captures while the modifier is held. They use memory-only cached/prewarmed
 thumbnails during traversal and defer prewarm work after close, so
 ScreenCaptureKit does not compete with the animation.
+After the close delay, the last selected window gets one opportunity to
+fill a missing thumbnail, even outside the normal first eight. Requests for
+the same window and tier coalesce. There is no periodic retry for idle windows.
 
 Because prewarm is the only source of switcher thumbnails, its cadence sets most
 of LiquidBar's background ScreenCaptureKit load (visible as `replayd` CPU). A
@@ -309,6 +322,14 @@ retention, capped at 45 seconds). Last-good images of windows that are still ope
 are exempt from the age sweep, so the switcher keeps showing a thumbnail after a
 long stretch in one window; closed windows are pruned and the per-preset entry and
 byte budgets still bound memory.
+
+Hidden switcher layout does not load images. A change in order or selection
+alone can refresh the thumbnail cache without laying out the hidden panel.
+The existing 30-second memory check releases expired ScreenCaptureKit window
+references and short-lived images. It retires an old live fallback only if
+a higher tier for that window is at least as recent, wide and tall. The two
+cache maps can share an image, so their byte estimates must not be added to
+estimate process memory.
 `LIQUIDBAR_DISABLE_SWITCHER_THUMBNAIL_PREWARM=1` turns prewarm off entirely.
 
 The 8-second settle window gives switcher thumbnail prewarm time to populate
@@ -342,6 +363,24 @@ The absolute thresholds are local gates. The A/B comparator is a relative gate.
 
 ## Tooling Self-Test
 
+### In-process measurements
+
+Run the same fixture on each revision with a quiet host, after the build has
+settled. Set `LIQUIDBAR_CONFIG_DIR` to an isolated directory as above.
+
+```sh
+LIQUIDBAR_BENCH_HOT_PATHS=1 swift test -c debug --filter benchmarkHotPaths
+```
+
+The test prints median microseconds per operation across 11 batches. It uses
+100 synthetic WindowServer rows, 48 mixed-app windows for identity and state,
+and 24 windows for order and thumbnail measurements. The cache fill updates
+both stores with preconstructed images through the debug helpers. It measures
+bookkeeping only. Use the switcher and host-impact runs above for rendering,
+capture and end-to-end behavior.
+
+### Parser and comparator
+
 Run the synthetic parser/comparator self-test after changing performance
 scripts:
 
@@ -364,3 +403,90 @@ When reporting a performance change, include:
 - A/B comparison result
 - process and system-impact aggregates when the changed path affects them
 - any remaining uncertainty, such as display layout or manual timing variance
+
+### Close feedback
+
+The console check in `scripts/check_headless.sh` reflows a two-window
+bar to one window with and without animation in A B B A order, 30 cycles
+per block. It checks the outgoing icon, slide of the remaining item,
+unchanged and unknown IDs, replacement during rapid closes and cleanup.
+Use a fresh profile for each run.
+
+On 2026-12-13 three runs gave paired CPU costs in milliseconds per cycle
+of 0.027/0.069, 0.044/0.078 and 0.076/0.136. These replace an earlier
+outline-only test that never removed a window. The measurement excludes
+actual window closure, screen presentation, inventory and WindowServer CPU.
+
+Middle-click uses the existing immediate removal path. Ordinary closes
+require a missing window to be absent from an all-Spaces inventory from
+the current poll. A fresh inventory is requested only for eligible removals
+when the poll has no current result. A standalone process on the same Mac
+took 94 ms on its first query and 6.8 and 6.3 ms on subsequent queries
+for 265 IDs. This is a separate measurement of potential latency, not an
+end-to-end close benchmark. A failed inventory skips the effect.
+
+The 2026-12-13 focus regression check uses two labeled windows. The
+previous build failed because the surviving item had a position animation
+and the focus tile had none. The check inspects the pending Core Animation
+transaction, including a focus update that replaces the tile with a dot,
+a background window close and expansion of a collapsed tab. It verifies
+the original and final centers, shared timing and cleanup. This checks
+animation parameters without presenting a window.
+
+With labeled windows and focus changes, three paired CPU measurements
+were 0.099/0.137, 0.173/0.425 and 0.112/0.154 ms per cycle without/with
+animation. The fixture and timing boundaries changed from the icon-only
+runs above, so compare only within each pair.
+
+### Opening feedback
+
+On 2026-12-13 the headless one-to-two window simulation measured CPU
+milliseconds per cycle without/with opening motion of 0.119/0.142,
+0.112/0.151 and 0.111/0.152 in three A B B A runs of 30 cycles per block.
+Each cycle includes resetting the initial layout. Checks cover a new
+window, the displaced neighbor, late focus, duplicate suppression and
+cleanup. They do not measure visible compositing or app launch latency.
+
+The previous window order excludes remembered IDs before reconciliation.
+Initial inventory, recent Space or display changes, dragging, Reduce Motion
+and Low Power Mode skip the effect. Removals take priority in mixed polls.
+Only a new individual window tile animates. A change to a group count
+does not replay an entrance.
+
+### Window creation latency
+
+On 2026-12-13 three headless runs measured 54.48/0.85, 58.58/0.53 and
+58.10/0.46 ms from synthetic notification to queued refresh. The first
+number replays the former 20 ms AX delay plus 30 ms workspace delay in
+quiet conditions. The second exercises creation arriving behind a title
+change in the revised AX service and a next-turn workspace callback.
+These figures exclude delivery from macOS, finding the window, rendering
+and display latency. The same check covers title throttling, cancellation,
+batched creation and the initial opacity of the incoming item.
+
+Creation can advance an existing deadline. Creation bursts use an 80 ms
+interval while ordinary AX traffic retains the 250 ms limit. Launch and
+activation refreshes run on the next main queue turn. When a foreground
+app activates without a visible inventory entry, LiquidBar checks once
+after 80 ms and only requests another refresh if that app is still
+frontmost and missing. Idle polling cadence is unchanged.
+
+### Finder window discovery
+
+On 2026-12-13 the installed build logged event inventories taking 119 and
+198 ms and AX registration calls taking 156–575 ms on the main thread.
+The logs do not identify these as specific Finder opens. Registration now
+runs one app at a time on a utility worker. Only the main actor installs
+the completed observer source. Finder stays eligible without a folder
+window, and its focus signal no longer delays a following creation.
+
+The headless checks binary accepts an explicit `--finder-inventory` option
+when Finder is running and accessibility permission already exists. Run it
+outside the default AX-disabled harness. It observes registration, compares
+production window enumeration with full versus source-specific invalidation
+in A B B A A B B A order, and prints counts or timings without titles.
+Three comparisons returned matching window IDs in all 24 reads. Median
+wall times in milliseconds were 1.23/0.55, 1.91/1.20 and 3.67/1.34.
+These were existing windows. The probe neither opens a window nor measures
+when the first frame reaches the display. Finder creation has one bounded
+35 ms follow-up if a new Finder ID has yet to appear and Finder stays active.

@@ -300,6 +300,15 @@ struct Config: Codable, Sendable, Equatable {
     var windowDisplayMode: WindowDisplayMode
     /// Keep LiquidBar edge-accessible in app full-screen Spaces while suppressing media fullscreen.
     var showBarInFullscreen: Bool
+    var hideOnlyFullscreenMedia = true
+    var mediaOnlyFullscreen: Bool { showBarInFullscreen && hideOnlyFullscreenMedia && !revealBarOverFullscreenMedia }
+    var revealBarOverFullscreenMedia: Bool = false
+    /// Grow the bar on dense external displays (for example a 32" 4K at native
+    /// resolution) so it keeps roughly the same physical size everywhere.
+    var autoScaleBarForDisplay: Bool = true
+    /// Explicit bar scale per display name. Overrides auto. A list, not a dictionary:
+    /// the config's snake_case coding would rewrite display names used as keys.
+    var displayBarScales: [DisplayBarScale] = []
     var blacklistedApps: [String]
     var pinnedApps: [String]
     var pinnedAppsScope: PinnedAppsScope
@@ -389,6 +398,13 @@ struct Config: Codable, Sendable, Equatable {
     /// Experimental: remember visible window frames before display reconfiguration and
     /// restore them after the same display topology returns.
     var experimentalWindowLayoutMemoryEnabled: Bool
+    /// Global hotkeys that snap, maximize and move the focused window.
+    var windowCommandsEnabled: Bool
+    var windowCommandHotkeys: [WindowCommandHotkey]
+    /// Numbers the user gave displays in Settings → Windows.
+    var displayNumberAssignments: [DisplayNumberAssignment]
+    /// Per-display targets for "send left" and "send right", by display number.
+    var displaySendRules: [DisplaySendRule]
     /// Enable the plugin system (plugins are discovered from `configDirectory/Plugins`).
     var pluginsEnabled: Bool
     /// Explicitly disabled plugin IDs (even if present on disk).
@@ -405,11 +421,11 @@ struct Config: Codable, Sendable, Equatable {
 
     init(
         taskbarHeight: Int = 32,
-        iconSize: Int = 32,
+        iconSize: Int = 24,
         fontSize: Int = 11,
         maxItemWidth: Int = 150,
         maxTitleWidth: Int = 120,
-        iconsOnly: Bool = true,
+        iconsOnly: Bool = false,
         taskbarPosition: Position = .bottom,
         theme: Theme = .system,
         appLanguage: AppLanguage = .system,
@@ -423,13 +439,13 @@ struct Config: Codable, Sendable, Equatable {
         tilePopupSingleton: Bool = true,
         hoverDelayMs: Int = 0,
         hoverIntentGuardEnabled: Bool = true,
-        animationProfile: AnimationProfile = .balancedSpring,
+        animationProfile: AnimationProfile = .snappyMinimal,
         showHiddenApps: Bool = true,
         showMinimizedWindows: Bool = true,
-        adjustWindowsForTaskbar: Bool = false,
+        adjustWindowsForTaskbar: Bool = true,
         multiMonitorMode: MultiMonitorMode = .allDisplays,
         windowDisplayMode: WindowDisplayMode = .perDisplay,
-        showBarInFullscreen: Bool = false,
+        showBarInFullscreen: Bool = true,
         blacklistedApps: [String] = [],
         pinnedApps: [String] = [],
         pinnedAppsScope: PinnedAppsScope = .global,
@@ -440,11 +456,11 @@ struct Config: Codable, Sendable, Equatable {
         systemIndicatorDisplayScope: SystemIndicatorDisplayScope = .allDisplays,
         systemIndicatorSelectedDisplayId: UInt32? = nil,
         systemIndicatorCpuEnabled: Bool = true,
-        systemIndicatorGpuEnabled: Bool = true,
+        systemIndicatorGpuEnabled: Bool = false,
         systemIndicatorRamEnabled: Bool = true,
         systemIndicatorThermalEnabled: Bool = false,
-        systemIndicatorCodexEnabled: Bool = false,
-        systemIndicatorClaudeEnabled: Bool = false,
+        systemIndicatorCodexEnabled: Bool = true,
+        systemIndicatorClaudeEnabled: Bool = true,
         systemIndicatorCpuVisualMode: SystemIndicatorVisualMode = .percentage,
         systemIndicatorGpuVisualMode: SystemIndicatorVisualMode = .percentage,
         systemIndicatorRamVisualMode: SystemIndicatorVisualMode = .percentage,
@@ -454,8 +470,8 @@ struct Config: Codable, Sendable, Equatable {
         systemIndicatorRamColorHex: String? = nil,
         systemIndicatorThermalColorHex: String? = nil,
         systemIndicatorTemperatureUnit: SystemIndicatorTemperatureUnit = .celsius,
-        systemIndicatorChipPreset: SystemIndicatorChipPreset = .compact,
-        systemIndicatorAppearance: SystemIndicatorAppearance = .glass,
+        systemIndicatorChipPreset: SystemIndicatorChipPreset = .dense,
+        systemIndicatorAppearance: SystemIndicatorAppearance = .underline,
         systemIndicatorGraphSamples: Int = 16,
         centerItems: Bool = false,
         hideDock: Bool = false,
@@ -463,17 +479,17 @@ struct Config: Codable, Sendable, Equatable {
         hiddenWindowMode: HiddenWindowMode = .inPlace,
         minimizedWindowMode: HiddenWindowMode = .inPlace,
         barStyle: BarStyle = .flush,
-        glassStyle: GlassStyle = .publicRegular,
+        glassStyle: GlassStyle = .publicClear,
         hoverIntensity: HoverIntensity = .subtle,
-        visualDepth: VisualDepth = .balanced,
+        visualDepth: VisualDepth = .subtle,
         focusIndicatorStyle: FocusIndicatorStyle = .tile,
-        appGroupStackStyle: AppGroupStackStyle = .filled,
-        appGroupStackGeometry: AppGroupStackGeometry = .subtle,
-        appGroupStackHoverSpreadEnabled: Bool = false,
+        appGroupStackStyle: AppGroupStackStyle = .outline,
+        appGroupStackGeometry: AppGroupStackGeometry = .strong,
+        appGroupStackHoverSpreadEnabled: Bool = true,
         appGroupCountBadgeInIconsOnly: Bool = true,
         appGroupCountBadgeStyle: AppGroupCountBadgeStyle = .minimal,
-        secondClickAction: SecondClickAction = .hide,
-        scrollWheelMode: ScrollWheelMode = .cycleWindows,
+        secondClickAction: SecondClickAction = .none,
+        scrollWheelMode: ScrollWheelMode = .off,
         launcherEnabled: Bool = false,
         launcherAction: LauncherAction = .spotlight,
         launcherCustomUrl: String? = nil,
@@ -489,6 +505,10 @@ struct Config: Codable, Sendable, Equatable {
         tabGroupHoverExpandDelayMs: Int = 1000,
         tabGroupCollapseOnOutsideClick: Bool = true,
         experimentalWindowLayoutMemoryEnabled: Bool = false,
+        windowCommandsEnabled: Bool = true,
+        windowCommandHotkeys: [WindowCommandHotkey] = WindowCommandHotkey.defaults,
+        displayNumberAssignments: [DisplayNumberAssignment] = [],
+        displaySendRules: [DisplaySendRule] = [],
         pluginsEnabled: Bool = false,
         disabledPluginIds: [String] = [],
         switcherEnabled: Bool = true,
@@ -585,6 +605,10 @@ struct Config: Codable, Sendable, Equatable {
         self.tabGroupHoverExpandDelayMs = tabGroupHoverExpandDelayMs
         self.tabGroupCollapseOnOutsideClick = tabGroupCollapseOnOutsideClick
         self.experimentalWindowLayoutMemoryEnabled = experimentalWindowLayoutMemoryEnabled
+        self.windowCommandsEnabled = windowCommandsEnabled
+        self.windowCommandHotkeys = windowCommandHotkeys
+        self.displayNumberAssignments = displayNumberAssignments
+        self.displaySendRules = displaySendRules
         self.pluginsEnabled = pluginsEnabled
         self.disabledPluginIds = disabledPluginIds
         self.switcherEnabled = switcherEnabled
@@ -626,6 +650,10 @@ struct Config: Codable, Sendable, Equatable {
         adjustWindowsForTaskbar = try c.decodeIfPresent(Bool.self, forKey: .adjustWindowsForTaskbar) ?? false
         multiMonitorMode = try c.decode(MultiMonitorMode.self, forKey: .multiMonitorMode)
         windowDisplayMode = try c.decode(WindowDisplayMode.self, forKey: .windowDisplayMode)
+        hideOnlyFullscreenMedia = try c.decodeIfPresent(Bool.self, forKey: .hideOnlyFullscreenMedia) ?? false
+        revealBarOverFullscreenMedia = try c.decodeIfPresent(Bool.self, forKey: .revealBarOverFullscreenMedia) ?? false
+        autoScaleBarForDisplay = try c.decodeIfPresent(Bool.self, forKey: .autoScaleBarForDisplay) ?? true
+        displayBarScales = try c.decodeIfPresent([DisplayBarScale].self, forKey: .displayBarScales) ?? []
         showBarInFullscreen = try c.decodeIfPresent(Bool.self, forKey: .showBarInFullscreen) ?? false
         blacklistedApps = try c.decode([String].self, forKey: .blacklistedApps)
         pinnedApps = try c.decode([String].self, forKey: .pinnedApps)
@@ -686,6 +714,12 @@ struct Config: Codable, Sendable, Equatable {
         tabGroupHoverExpandDelayMs = try c.decodeIfPresent(Int.self, forKey: .tabGroupHoverExpandDelayMs) ?? 1000
         tabGroupCollapseOnOutsideClick = try c.decodeIfPresent(Bool.self, forKey: .tabGroupCollapseOnOutsideClick) ?? true
         experimentalWindowLayoutMemoryEnabled = try c.decodeIfPresent(Bool.self, forKey: .experimentalWindowLayoutMemoryEnabled) ?? false
+        windowCommandsEnabled = try c.decodeIfPresent(Bool.self, forKey: .windowCommandsEnabled) ?? false
+        // One unknown or misspelled command must not make the whole config unreadable.
+        windowCommandHotkeys = try c.decodeIfPresent([LossyHotkey].self, forKey: .windowCommandHotkeys)?
+            .compactMap(\.value) ?? WindowCommandHotkey.defaults
+        displayNumberAssignments = try c.decodeIfPresent([DisplayNumberAssignment].self, forKey: .displayNumberAssignments) ?? []
+        displaySendRules = try c.decodeIfPresent([DisplaySendRule].self, forKey: .displaySendRules) ?? []
         pluginsEnabled = try c.decodeIfPresent(Bool.self, forKey: .pluginsEnabled) ?? false
         disabledPluginIds = try c.decodeIfPresent([String].self, forKey: .disabledPluginIds) ?? []
         switcherEnabled = try c.decodeIfPresent(Bool.self, forKey: .switcherEnabled) ?? false
@@ -842,6 +876,23 @@ struct Config: Codable, Sendable, Equatable {
         max(taskbarHeight, iconSize)
     }
 
+    func barScale(forDisplayNamed name: String) -> Double? {
+        displayBarScales.last { $0.name == name }?.scale
+    }
+
+    /// The same settings with every bar dimension multiplied for one display.
+    func scaledForDisplay(_ scale: CGFloat) -> Config {
+        guard abs(scale - 1) > 0.01 else { return self }
+        func scaled(_ value: Int) -> Int { Int((CGFloat(value) * scale).rounded()) }
+        var copy = self
+        copy.taskbarHeight = scaled(taskbarHeight)
+        copy.iconSize = scaled(iconSize)
+        copy.fontSize = scaled(fontSize)
+        copy.maxItemWidth = scaled(maxItemWidth)
+        copy.maxTitleWidth = scaled(maxTitleWidth)
+        return copy
+    }
+
     /// Returns true when a config transition requires destroying/recreating panel windows
     /// instead of an in-place data/render refresh.
     ///
@@ -849,12 +900,15 @@ struct Config: Codable, Sendable, Equatable {
     /// Non-visual runtime settings (e.g. `secondClickAction`) should not trigger panel churn.
     func requiresPanelRebuild(comparedTo previous: Config) -> Bool {
         effectiveTaskbarHeight != previous.effectiveTaskbarHeight ||
+        autoScaleBarForDisplay != previous.autoScaleBarForDisplay ||
+        displayBarScales != previous.displayBarScales ||
         taskbarPosition != previous.taskbarPosition ||
         barStyle != previous.barStyle ||
         theme != previous.theme ||
         glassStyle != previous.glassStyle ||
         multiMonitorMode != previous.multiMonitorMode ||
         showBarInFullscreen != previous.showBarInFullscreen ||
+        mediaOnlyFullscreen != previous.mediaOnlyFullscreen ||
         sidebarModeEnabled != previous.sidebarModeEnabled ||
         sidebarStateDefault != previous.sidebarStateDefault
     }
@@ -884,5 +938,21 @@ struct Config: Codable, Sendable, Equatable {
 extension Comparable {
     func clamped(to range: ClosedRange<Self>) -> Self {
         min(max(self, range.lowerBound), range.upperBound)
+    }
+}
+
+/// One explicit bar scale, matched against the display's name as macOS reports it.
+struct DisplayBarScale: Codable, Equatable, Sendable {
+    var name: String
+    var scale: Double
+}
+
+/// Decodes one hotkey entry, or nil when its command or shape is not understood.
+private struct LossyHotkey: Decodable {
+    let value: WindowCommandHotkey?
+
+    init(from decoder: Decoder) throws {
+        value = try? WindowCommandHotkey(from: decoder)
+        if value == nil { Log.app.notice("Skipping an unknown window_command_hotkeys entry") }
     }
 }

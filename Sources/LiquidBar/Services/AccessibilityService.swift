@@ -156,17 +156,10 @@ final class AccessibilityService {
             kCGNullWindowID
         ) as? [[CFString: Any]] else { return nil }
 
-        let ownPid = ProcessInfo.processInfo.processIdentifier
-        let ownSwitcherWindowIds = ownAppSwitcherWindowIds()
-        for surface in WindowServerSurface.surfaces(from: windowList) {
-            guard surface.layer == 0 else { continue }
-            if surface.pid == ownPid, !ownSwitcherWindowIds.contains(surface.windowId) {
-                continue
-            }
-            return (pid: surface.pid, windowId: surface.windowId)
-        }
-
-        return nil
+        guard let surface = WindowServerSurface.firstNormalWindow(
+            in: windowList, ownPid: getpid(), ownWindows: { ownAppSwitcherWindowIds() }
+        ) else { return nil }
+        return (pid: surface.pid, windowId: surface.windowId)
     }
 
     static func isOwnAppSwitcherWindow(_ window: NSWindow) -> Bool {
@@ -310,7 +303,7 @@ final class AccessibilityService {
         let needsResize: Bool
     }
 
-    struct RestorableWindowSnapshot: Equatable, Sendable {
+    struct RestorableWindowSnapshot: Codable, Equatable, Sendable {
         let pid: pid_t
         let bundleId: String
         let windowId: UInt32
@@ -640,6 +633,67 @@ final class AccessibilityService {
         }
     }
 
+    /// Where windows may be placed on each display: the display minus LiquidBar's panel and
+    /// minus the menu bar, keyed by display ID, in the global top-left coordinates of
+    /// `CGDisplayBounds`. Displays without a panel are omitted.
+    static func windowPlacementBoundsByDisplayId(panels: [PanelInfo]) -> [CGDirectDisplayID: CGRect] {
+        guard !panels.isEmpty else { return [:] }
+        let activeDisplayBounds = activeDisplayBoundsById()
+        let nsScreensByDisplayId: [CGDirectDisplayID: NSScreen] = Dictionary(
+            NSScreen.screens.compactMap { screen in
+                guard let did = screen.displayId else { return nil }
+                return (did, screen)
+            },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let planner = WindowAdjustmentPlanner()
+        var result: [CGDirectDisplayID: CGRect] = [:]
+        for panel in panels {
+            guard let screenCG = activeDisplayBounds[panel.displayId],
+                  let screenNS = nsScreensByDisplayId[panel.displayId],
+                  let usable = planner.usableFrame(
+                      panel: panel,
+                      screenCGBounds: screenCG,
+                      screenNSFrame: screenNS.frame
+                  ) else { continue }
+            let bounds = placementBounds(
+                usable: usable,
+                screenCGBounds: screenCG,
+                menuBarInset: max(0, screenNS.frame.maxY - screenNS.visibleFrame.maxY)
+            )
+            // visibleFrame also excludes a visible Dock. Keep windows out from under it,
+            // as on displays without a panel.
+            let primaryTop = NSScreen.screens.first?.frame.maxY ?? screenNS.frame.maxY
+            let visible = screenNS.visibleFrame
+            let visibleCG = CGRect(x: visible.minX, y: primaryTop - visible.maxY,
+                                   width: visible.width, height: visible.height)
+            result[panel.displayId] = excludingDock(bounds, visible: visibleCG)
+        }
+        return result
+    }
+
+    /// The placement area inside the display's visible frame. Falls back to the
+    /// unclipped area when the two do not overlap sensibly.
+    nonisolated static func excludingDock(_ bounds: CGRect, visible: CGRect) -> CGRect {
+        let clipped = bounds.intersection(visible)
+        guard !clipped.isNull, clipped.width >= bounds.width / 2, clipped.height >= bounds.height / 2 else {
+            return bounds
+        }
+        return clipped
+    }
+
+    /// Trims the menu bar off a panel-aware usable frame. macOS keeps windows below the menu
+    /// bar, so a frame that starts above it would be pushed down into the panel.
+    nonisolated static func placementBounds(
+        usable: CGRect,
+        screenCGBounds: CGRect,
+        menuBarInset: CGFloat
+    ) -> CGRect {
+        let top = max(usable.minY, screenCGBounds.minY + menuBarInset)
+        guard top < usable.maxY else { return usable }
+        return CGRect(x: usable.minX, y: top, width: usable.width, height: usable.maxY - top)
+    }
+
     // MARK: - Experimental Window Layout Memory
 
     static func captureRestorableWindowSnapshots(
@@ -704,6 +758,7 @@ final class AccessibilityService {
     static func restoreWindowFrame(
         _ snapshot: RestorableWindowSnapshot,
         activeDisplayBoundsByUUID: [String: CGRect],
+        clampBoundsByUUID: [String: CGRect] = [:],
         allowCrossProcessFallback: Bool = true
     ) -> Bool {
         let catalog = makeRestorableWindowCatalog()
@@ -711,6 +766,7 @@ final class AccessibilityService {
         return restoreWindowFrameResult(
             snapshot,
             activeDisplayBoundsByUUID: activeDisplayBoundsByUUID,
+            clampBoundsByUUID: clampBoundsByUUID,
             liveWindowCatalog: catalog,
             axWindowsByPID: &axWindowsByPID,
             allowCrossProcessFallback: allowCrossProcessFallback
@@ -720,6 +776,7 @@ final class AccessibilityService {
     static func restoreWindowFrames(
         _ snapshots: [RestorableWindowSnapshot],
         activeDisplayBoundsByUUID: [String: CGRect],
+        clampBoundsByUUID: [String: CGRect] = [:],
         allowCrossProcessFallback: Bool = true
     ) -> RestorableWindowRestoreBatchResult {
         guard !snapshots.isEmpty else {
@@ -741,6 +798,7 @@ final class AccessibilityService {
             let result = restoreWindowFrameResult(
                 snapshot,
                 activeDisplayBoundsByUUID: activeDisplayBoundsByUUID,
+                clampBoundsByUUID: clampBoundsByUUID,
                 liveWindowCatalog: catalog,
                 axWindowsByPID: &axWindowsByPID,
                 allowCrossProcessFallback: allowCrossProcessFallback
@@ -787,6 +845,7 @@ final class AccessibilityService {
     private static func restoreWindowFrameResult(
         _ snapshot: RestorableWindowSnapshot,
         activeDisplayBoundsByUUID: [String: CGRect],
+        clampBoundsByUUID: [String: CGRect],
         liveWindowCatalog: RestorableWindowCatalog,
         axWindowsByPID: inout [pid_t: CFArray],
         allowCrossProcessFallback: Bool
@@ -796,7 +855,8 @@ final class AccessibilityService {
         }
         guard let targetFrame = windowLayoutRestoreTargetFrame(
             for: snapshot,
-            activeDisplayBoundsByUUID: activeDisplayBoundsByUUID
+            activeDisplayBoundsByUUID: activeDisplayBoundsByUUID,
+            clampBoundsByUUID: clampBoundsByUUID
         ) else {
             return WindowFrameRestoreResult(outcome: .targetDisplayUnavailable)
         }
@@ -812,6 +872,7 @@ final class AccessibilityService {
         }
 
         let appEl = AXUIElementCreateApplication(liveWindow.pid)
+        AXUIElementSetMessagingTimeout(appEl, 0.25)
         guard let axWindows = copyAXWindows(for: liveWindow.pid, appElement: appEl, cache: &axWindowsByPID) else {
             return WindowFrameRestoreResult(outcome: .accessibilityWindowsUnavailable)
         }
@@ -823,9 +884,12 @@ final class AccessibilityService {
             targetBounds: liveWindow.frame,
             targetTitle: targetTitle
         ) {
-            let resized = setAXSize(axWin, size: targetFrame.size)
-            let moved = setAXPosition(axWin, point: targetFrame.origin)
-            guard resized || moved else {
+            let write = applyFrameSizePositionSize(
+                targetFrame,
+                setSize: { setAXSize(axWin, size: $0) },
+                setPosition: { setAXPosition(axWin, point: $0) }
+            )
+            guard write.resized || write.moved else {
                 return WindowFrameRestoreResult(outcome: .mutationRejected)
             }
             guard let finalPosition = getAXPosition(axWin),
@@ -843,6 +907,22 @@ final class AccessibilityService {
         return WindowFrameRestoreResult(outcome: .accessibilityWindowUnmatched)
     }
 
+    /// Writes a frame as size → position → size, the order Rectangle, AeroSpace, yabai and
+    /// Silica use. The first size write happens while the window is still on its old
+    /// display, where macOS may clamp it (for example to the laptop's height); the second
+    /// write applies the full size once the window sits on the target display.
+    @discardableResult
+    nonisolated static func applyFrameSizePositionSize(
+        _ frame: CGRect,
+        setSize: (CGSize) -> Bool,
+        setPosition: (CGPoint) -> Bool
+    ) -> (resized: Bool, moved: Bool) {
+        let firstResize = setSize(frame.size)
+        let moved = setPosition(frame.origin)
+        let secondResize = setSize(frame.size)
+        return (firstResize || secondResize, moved)
+    }
+
     nonisolated static func framesAreClose(_ lhs: CGRect, _ rhs: CGRect, tolerance: CGFloat) -> Bool {
         abs(lhs.origin.x - rhs.origin.x) <= tolerance &&
             abs(lhs.origin.y - rhs.origin.y) <= tolerance &&
@@ -850,9 +930,13 @@ final class AccessibilityService {
             abs(lhs.height - rhs.height) <= tolerance
     }
 
+    /// - Parameter clampBoundsByUUID: optional per-display area the restored window must fit
+    ///   in, such as the area above LiquidBar's taskbar. Missing entries fall back to the
+    ///   full display bounds; translation and scaling always use the full display bounds.
     nonisolated static func windowLayoutRestoreTargetFrame(
         for snapshot: RestorableWindowSnapshot,
-        activeDisplayBoundsByUUID: [String: CGRect]
+        activeDisplayBoundsByUUID: [String: CGRect],
+        clampBoundsByUUID: [String: CGRect] = [:]
     ) -> CGRect? {
         guard let activeDisplayFrame = activeDisplayBoundsByUUID[snapshot.displayUUID],
               activeDisplayFrame.width > 0,
@@ -878,7 +962,15 @@ final class AccessibilityService {
             width: snapshot.frame.width * scaleX,
             height: snapshot.frame.height * scaleY
         )
-        return clampedWindowLayoutRestoreFrame(translated, inside: activeDisplayFrame)
+        let clampFrame: CGRect
+        if let usable = clampBoundsByUUID[snapshot.displayUUID],
+           usable.width >= 80, usable.height >= 80,
+           activeDisplayFrame.contains(usable) {
+            clampFrame = usable
+        } else {
+            clampFrame = activeDisplayFrame
+        }
+        return clampedWindowLayoutRestoreFrame(translated, inside: clampFrame)
     }
 
     private nonisolated static func clampedWindowLayoutRestoreFrame(
@@ -1108,11 +1200,8 @@ final class AccessibilityService {
             kCGNullWindowID
         ) as? [[CFString: Any]] else { return nil }
 
-        for surface in WindowServerSurface.surfaces(from: windowList) {
-            guard surface.windowId == windowId else { continue }
-            return (surface.pid, surface.frame, surface.title)
-        }
-        return nil
+        guard let surface = WindowServerSurface.find(windowId, in: windowList) else { return nil }
+        return (surface.pid, surface.frame, surface.title)
     }
 
     /// Find a window that may be off-screen (minimized/hidden)
@@ -1122,11 +1211,8 @@ final class AccessibilityService {
             kCGNullWindowID
         ) as? [[CFString: Any]] else { return nil }
 
-        for surface in WindowServerSurface.surfaces(from: windowList) {
-            guard surface.windowId == windowId else { continue }
-            return (surface.pid, surface.frame, surface.title)
-        }
-        return nil
+        guard let surface = WindowServerSurface.find(windowId, in: windowList) else { return nil }
+        return (surface.pid, surface.frame, surface.title)
     }
 
     private static func focusAXWindow(
@@ -1684,6 +1770,15 @@ final class AccessibilityService {
         return AXUIElementSetAttributeValue(element, kAXSizeAttribute as CFString, value) == .success
     }
 
+    /// Areas that displays covered before a change and no display covers now.
+    nonisolated static func vacatedDisplayAreas(before: [CGDirectDisplayID: CGRect],
+                                                after: [CGDirectDisplayID: CGRect]) -> [CGRect] {
+        let now = Set(after.values.map { [$0.minX, $0.minY, $0.width, $0.height] })
+        return before.values.filter { !now.contains([$0.minX, $0.minY, $0.width, $0.height]) }
+    }
+
+    static func currentDisplayBoundsById() -> [CGDirectDisplayID: CGRect] { activeDisplayBoundsById() }
+
     private static func activeDisplayBoundsById() -> [CGDirectDisplayID: CGRect] {
         var count: UInt32 = 0
         guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else {
@@ -1768,5 +1863,342 @@ extension AccessibilityService {
 private extension CGRect {
     var area: CGFloat {
         max(0, width) * max(0, height)
+    }
+}
+
+// MARK: - Window commands
+
+extension AccessibilityService {
+    /// The focused window of the frontmost app, unless that app is LiquidBar itself.
+    static func focusedWindowForCommand() -> (element: AXUIElement, pid: pid_t)? {
+        guard AXIsProcessTrusted(),
+              let app = NSWorkspace.shared.frontmostApplication,
+              app.processIdentifier != ProcessInfo.processInfo.processIdentifier else {
+            return nil
+        }
+        let pid = app.processIdentifier
+        let appElement = AXUIElementCreateApplication(pid)
+        // A hung app must not stall the main thread for the 6 s default.
+        AXUIElementSetMessagingTimeout(appElement, 0.5)
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, &value) == .success,
+              let window = axElement(from: value) else {
+            return nil
+        }
+        // A returned element keeps the 6 s default timeout. Bound it like the app.
+        AXUIElementSetMessagingTimeout(window, 0.5)
+        return (window, pid)
+    }
+
+    /// Frames of an app's windows, or nil when they cannot be read. Safe off the main
+    /// thread. Bounded: a short timeout per call and at most 16 windows.
+    struct AXWindowFrames: Sendable {
+        var visible: [CGRect] = []
+        var minimized: [CGRect] = []
+    }
+
+    nonisolated static func windowFrames(pid: pid_t) -> AXWindowFrames? {
+        guard AXIsProcessTrusted() else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.05)
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success,
+              let windows = value as? [AXUIElement], windows.count <= 16 else { return nil }
+        var frames = AXWindowFrames()
+        for window in windows {
+            AXUIElementSetMessagingTimeout(window, 0.05)
+            // Minimized windows may be off screen, or still on screen during the genie.
+            var minimizedValue: CFTypeRef?
+            let minimized = AXUIElementCopyAttributeValue(window, kAXMinimizedAttribute as CFString, &minimizedValue) == .success
+                && (minimizedValue as? Bool) == true
+            var position: CFTypeRef?, size: CFTypeRef?
+            var point = CGPoint.zero, extent = CGSize.zero
+            guard AXUIElementCopyAttributeValue(window, kAXPositionAttribute as CFString, &position) == .success,
+                  AXUIElementCopyAttributeValue(window, kAXSizeAttribute as CFString, &size) == .success,
+                  let position, let size, CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID(),
+                  AXValueGetValue(position as! AXValue, .cgPoint, &point),
+                  AXValueGetValue(size as! AXValue, .cgSize, &extent) else { return nil }
+            if minimized {
+                frames.minimized.append(CGRect(origin: point, size: extent))
+            } else {
+                frames.visible.append(CGRect(origin: point, size: extent))
+            }
+        }
+        return frames
+    }
+
+    /// The app window whose frame matches a WindowServer frame. Tries the focused
+    /// window first, which is the dragged window in nearly every title-bar move.
+    static func windowElement(pid: pid_t, matching frame: CGRect) -> AXUIElement? {
+        guard AXIsProcessTrusted() else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        func matches(_ element: AXUIElement) -> Bool {
+            AXUIElementSetMessagingTimeout(element, 0.25)
+            return axFrame(of: element).map { framesAreClose($0, frame, tolerance: 6) } ?? false
+        }
+        var value: CFTypeRef?
+        if AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &value) == .success,
+           let focused = axElement(from: value), matches(focused) {
+            return focused
+        }
+        guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success,
+              let windows = value as? [AXUIElement] else { return nil }
+        return windows.first(where: matches)
+    }
+
+    static func axFrame(of element: AXUIElement) -> CGRect? {
+        guard let position = getAXPosition(element), let size = getAXSize(element) else { return nil }
+        return CGRect(origin: position, size: size)
+    }
+
+    /// Writes `frame` as size → position → size with the app's `AXEnhancedUserInterface`
+    /// turned off, as Rectangle, AeroSpace and yabai do: with it on, some apps animate or
+    /// drop frame writes. Returns the frame read back afterwards.
+    @discardableResult
+    static func setAXFrameForCommand(_ element: AXUIElement, pid: pid_t, frame: CGRect) -> CGRect? {
+        let appElement = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(appElement, 0.5)
+        // Undo history and the zone editor keep elements; never let one block for 6 s.
+        AXUIElementSetMessagingTimeout(element, 0.5)
+        let enhancedKey = "AXEnhancedUserInterface" as CFString
+        var enhancedValue: CFTypeRef?
+        let enhancedWasOn = AXUIElementCopyAttributeValue(appElement, enhancedKey, &enhancedValue) == .success
+            && (enhancedValue as? Bool) == true
+        if enhancedWasOn {
+            AXUIElementSetAttributeValue(appElement, enhancedKey, kCFBooleanFalse)
+        }
+        applyFrameSizePositionSize(
+            frame,
+            setSize: { setAXSize(element, size: $0) },
+            setPosition: { setAXPosition(element, point: $0) }
+        )
+        if enhancedWasOn {
+            AXUIElementSetAttributeValue(appElement, enhancedKey, kCFBooleanTrue)
+        }
+        return axFrame(of: element)
+    }
+
+    /// A display's visible frame (menu bar and Dock excluded) in global top-left
+    /// coordinates, for displays where LiquidBar has no panel.
+    static func visibleBoundsForCommand(displayId: CGDirectDisplayID) -> CGRect? {
+        guard let primary = NSScreen.screens.first,
+              let screen = NSScreen.screens.first(where: { $0.displayId == displayId }) else {
+            return nil
+        }
+        let visible = screen.visibleFrame
+        return CGRect(
+            x: visible.minX,
+            y: primary.frame.maxY - visible.maxY,
+            width: visible.width,
+            height: visible.height
+        )
+    }
+}
+
+// MARK: - Display change hygiene
+
+extension AccessibilityService {
+    /// A WindowServer frame whose size differs from the app's own Accessibility size by
+    /// more than this is mid-animation (minimize, Exposé, Show Desktop, a resize still
+    /// settling). Spaceman uses the same 2 pt rule.
+    nonisolated static let transientFrameSizeTolerance: CGFloat = 2
+
+    nonisolated static func isTransientFrame(windowServerSize: CGSize, accessibilitySize: CGSize) -> Bool {
+        abs(windowServerSize.width - accessibilitySize.width) > transientFrameSizeTolerance
+            || abs(windowServerSize.height - accessibilitySize.height) > transientFrameSizeTolerance
+    }
+
+    /// Windows in `snapshots` whose captured frame is mid-animation. Windows that cannot be
+    /// matched over Accessibility are not reported.
+    static func transientWindowIds(in snapshots: [RestorableWindowSnapshot]) -> Set<UInt32> {
+        var axWindowsByPID: [pid_t: CFArray] = [:]
+        var result = Set<UInt32>()
+        for snapshot in snapshots {
+            let appElement = AXUIElementCreateApplication(snapshot.pid)
+            AXUIElementSetMessagingTimeout(appElement, 0.1)
+            guard let axWindows = copyAXWindows(for: snapshot.pid, appElement: appElement, cache: &axWindowsByPID),
+                  let axWindow = matchAXWindow(
+                      in: axWindows,
+                      targetWindowId: snapshot.windowId,
+                      targetBounds: snapshot.frame,
+                      targetTitle: snapshot.title
+                  ),
+                  let axSize = getAXSize(axWindow) else {
+                continue
+            }
+            if isTransientFrame(windowServerSize: snapshot.frame.size, accessibilitySize: axSize) {
+                result.insert(snapshot.windowId)
+            }
+        }
+        return result
+    }
+
+    /// Where to move a window whose centre is on no display, or nil when it is reachable.
+    /// It goes to the nearest display, inside that display's placement area (above the bar)
+    /// when one is given, keeping its size where it fits and its position clamped.
+    /// With `vacated`, only a window whose centre lies where a removed display used to
+    /// be counts as stranded. Window managers park hidden windows past a screen edge on
+    /// purpose, and those must stay where they are.
+    nonisolated static func strandedRescueFrame(
+        for frame: CGRect,
+        displayBounds: [CGDirectDisplayID: CGRect],
+        placementBounds: [CGDirectDisplayID: CGRect],
+        vacated: [CGRect]? = nil
+    ) -> CGRect? {
+        let center = CGPoint(x: frame.midX, y: frame.midY)
+        // A window that still shows on a live display, even by a sliver, is reachable.
+        // Window managers park hidden windows that way, just past an edge.
+        guard !displayBounds.isEmpty,
+              !displayBounds.values.contains(where: { $0.contains(center) }),
+              vacated == nil || !displayBounds.values.contains(where: { $0.intersects(frame) }),
+              vacated.map({ $0.contains { $0.contains(center) } }) ?? true else {
+            return nil
+        }
+        func distance(_ rect: CGRect) -> CGFloat {
+            let dx = max(rect.minX - center.x, 0, center.x - rect.maxX)
+            let dy = max(rect.minY - center.y, 0, center.y - rect.maxY)
+            return (dx * dx + dy * dy).squareRoot()
+        }
+        guard let nearest = displayBounds.min(by: {
+            let lhs = distance($0.value), rhs = distance($1.value)
+            return lhs != rhs ? lhs < rhs : $0.key < $1.key
+        }) else { return nil }
+        let area = placementBounds[nearest.key].flatMap { nearest.value.contains($0) ? $0 : nil } ?? nearest.value
+        let width = min(frame.width, area.width)
+        let height = min(frame.height, area.height)
+        let x = min(max(frame.minX, area.minX), area.maxX - width)
+        let y = min(max(frame.minY, area.minY), area.maxY - height)
+        return CGRect(x: x, y: y, width: width, height: height).integral
+    }
+
+    /// Moves windows left with their centre on no display (for example on a display that
+    /// was unplugged or rearranged) back onto the nearest display. Returns how many moved.
+    @discardableResult
+    static func rescueStrandedWindows(placementBoundsByDisplayId: [CGDirectDisplayID: CGRect],
+                                      vacated: [CGRect]) -> Int {
+        guard AXIsProcessTrusted(), !MouseTracker.isUserDragActive, !vacated.isEmpty else { return 0 }
+        guard let windowList = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements],
+            kCGNullWindowID
+        ) as? [[CFString: Any]] else { return 0 }
+        let displayBounds = activeDisplayBoundsById()
+        let candidates = windowMutationCandidates(
+            from: windowList,
+            excludingPid: ProcessInfo.processInfo.processIdentifier
+        )
+        var axWindowsByPID: [pid_t: CFArray] = [:]
+        var moved = 0
+        for candidate in candidates {
+            guard isMutableWindowSurfaceCandidate(candidate, among: candidates),
+                  candidate.frame.width >= 80, candidate.frame.height >= 80,
+                  let target = strandedRescueFrame(
+                      for: candidate.frame,
+                      displayBounds: displayBounds,
+                      placementBounds: placementBoundsByDisplayId,
+                      vacated: vacated
+                  ) else { continue }
+            let appElement = AXUIElementCreateApplication(candidate.pid)
+            AXUIElementSetMessagingTimeout(appElement, 0.3)
+            guard let axWindows = copyAXWindows(for: candidate.pid, appElement: appElement, cache: &axWindowsByPID),
+                  let axWindow = matchAXWindow(
+                      in: axWindows,
+                      targetWindowId: candidate.windowId,
+                      targetBounds: candidate.frame,
+                      targetTitle: candidate.title
+                  ) else { continue }
+            let write = applyFrameSizePositionSize(
+                target,
+                setSize: { setAXSize(axWindow, size: $0) },
+                setPosition: { setAXPosition(axWindow, point: $0) }
+            )
+            if write.moved || write.resized {
+                moved += 1
+                Log.ax.info("Rescued stranded window id=\(candidate.windowId) pid=\(candidate.pid) to x=\(target.minX) y=\(target.minY)")
+            }
+        }
+        return moved
+    }
+}
+
+extension AccessibilityService {
+    // Hit-test geometry and roles only. A custom play button can be a sibling
+    // of the video instead of its descendant. Bound work independently of page size.
+    nonisolated static func confirmsVideo(_ probe: FullscreenProbe) -> Bool {
+        guard AXIsProcessTrusted() else { return false }
+        let app = AXUIElementCreateApplication(probe.pid)
+        let deadline = ProcessInfo.processInfo.systemUptime + 0.08
+        let frame = probe.frame
+        let keys = [kAXRoleAttribute, kAXSubroleAttribute, kAXParentAttribute,
+                    kAXPositionAttribute, kAXSizeAttribute] as CFArray
+        var remaining = 14
+        func ready(_ element: AXUIElement) -> Bool {
+            let time = deadline - ProcessInfo.processInfo.systemUptime
+            guard time > 0.001, remaining > 0 else { return false }
+            AXUIElementSetMessagingTimeout(element, Float(min(time, 0.04)))
+            return true
+        }
+        func read(_ element: AXUIElement) -> (role: String, parent: AXUIElement?, rect: CGRect?)? {
+            guard ready(element) else { return nil }
+            remaining -= 1
+            var values: CFArray?
+            guard AXUIElementCopyMultipleAttributeValues(element, keys, [], &values) == .success,
+                  let values, let fields = values as? [Any], fields.count == 5,
+                  let role = fields[0] as? String else { return nil }
+            var origin = CGPoint.zero, size = CGSize.zero
+            var rect: CGRect?
+            if let pos = axValue(from: fields[3] as AnyObject), let dim = axValue(from: fields[4] as AnyObject),
+               AXValueGetValue(pos, .cgPoint, &origin), AXValueGetValue(dim, .cgSize, &size) {
+                rect = CGRect(origin: origin, size: size)
+            }
+            return (fields[1] as? String == "AXVideo" ? "AXVideo" : role, axElement(at: 2, in: values), rect)
+        }
+        var checkedGroup = false
+        for point in [CGPoint(x: frame.midX, y: frame.midY),
+                      CGPoint(x: frame.midX, y: frame.minY + frame.height * 0.32)] {
+            var hit: AXUIElement?
+            guard ready(app), AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success,
+                  var element = hit else { break }
+            for _ in 0..<7 {
+                guard let node = read(element) else { break }
+                if node.role == "AXVideo", let video = node.rect {
+                    if FullscreenProbe.fillsPlayer(video, in: frame) { return true }
+                    guard let parent = node.parent, let group = read(parent), group.role == "AXGroup" else { return false }
+                    return FullscreenProbe.isPresentedVideo(video, container: group.rect, in: frame)
+                }
+                if node.role == "AXWindow" || node.role == "AXWebArea" { break }
+                if !checkedGroup, node.role == "AXGroup", let rect = node.rect,
+                   FullscreenProbe.fillsPlayer(rect, in: frame), ready(element) {
+                    checkedGroup = true
+                    var children: CFArray?
+                    if AXUIElementCopyAttributeValues(element, kAXChildrenAttribute as CFString, 0, 5, &children) == .success,
+                       let children {
+                        for index in 0..<CFArrayGetCount(children) {
+                            guard let child = axElement(at: index, in: children), let item = read(child),
+                                  item.role == "AXVideo", let video = item.rect else { continue }
+                            if FullscreenProbe.isPresentedVideo(video, container: rect, in: frame) { return true }
+                        }
+                    }
+                }
+                guard let parent = node.parent else { break }
+                element = parent
+            }
+        }
+        return false
+    }
+
+    /// Match the actual frame so another fullscreen window from the same app on
+    /// a different monitor cannot hide the bar here. Run off the event loop.
+    nonisolated static func confirmsFullscreen(pid: pid_t, frame: CGRect) -> Bool {
+        guard AXIsProcessTrusted() else { return false }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.12)
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &value) == .success,
+              let window = axElement(from: value) else { return false }
+        AXUIElementSetMessagingTimeout(window, 0.12)
+        guard getAXBool(window, attribute: "AXFullScreen" as CFString) == true,
+              let origin = getAXPosition(window), let size = getAXSize(window) else { return false }
+        return framesAreClose(CGRect(origin: origin, size: size), frame, tolerance: 3)
     }
 }

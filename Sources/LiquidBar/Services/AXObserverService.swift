@@ -1,6 +1,43 @@
 import AppKit
 import ApplicationServices
 
+/// Coalesce notifications at the earliest requested deadline. A later
+/// title or geometry event must never push back an imminent window update.
+@MainActor
+final class WindowRefreshQueue {
+    private var pending: DispatchWorkItem?
+    private var deadline: DispatchTime?
+
+    var isPending: Bool { pending != nil }
+
+    func cancel() {
+        pending?.cancel()
+        pending = nil
+        deadline = nil
+    }
+
+    func schedule(after delay: TimeInterval, _ action: @escaping @MainActor () -> Void) {
+        let next = DispatchTime.now() + delay
+        if let deadline, deadline <= next { return }
+        pending?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.pending = nil
+                self.deadline = nil
+                action()
+            }
+        }
+        pending = work
+        deadline = next
+        if delay <= 0 {
+            DispatchQueue.main.async(execute: work)
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: next, execute: work)
+        }
+    }
+}
+
 /// AX-driven invalidation for window/app state changes.
 ///
 /// One observer is installed per target app process. Notifications are coalesced
@@ -29,17 +66,34 @@ final class AXObserverService {
         let sourcePids: Set<pid_t>
         let notifications: [String]
         let observedGeometryChangeWhilePrimaryButtonDown: Bool
+        /// Apps that reported a destroyed element in this batch.
+        let destroySourcePids: Set<pid_t>
 
         init(
             reasons: Set<EventReason>,
             sourcePids: Set<pid_t>,
             notifications: [String],
-            observedGeometryChangeWhilePrimaryButtonDown: Bool = false
+            observedGeometryChangeWhilePrimaryButtonDown: Bool = false,
+            destroySourcePids: Set<pid_t> = []
         ) {
             self.reasons = reasons
             self.sourcePids = sourcePids
             self.notifications = notifications
             self.observedGeometryChangeWhilePrimaryButtonDown = observedGeometryChangeWhilePrimaryButtonDown
+            self.destroySourcePids = destroySourcePids
+        }
+
+        var requiresImmediateRefresh: Bool {
+            reasons.contains(.windowCreated) || reasons.contains(.focusChanged)
+                || reasons.contains(.mainWindowChanged)
+                || (!observedGeometryChangeWhilePrimaryButtonDown && reasons.contains(.windowResized))
+        }
+
+        var creationSources: Set<pid_t>? {
+            guard reasons.contains(.windowCreated), !sourcePids.isEmpty,
+                  reasons.isSubset(of: [.windowCreated, .focusChanged, .mainWindowChanged,
+                                        .titleChanged, .windowMoved, .windowResized]) else { return nil }
+            return sourcePids
         }
 
         var invalidatesEnumerationCaches: Bool {
@@ -111,32 +165,41 @@ final class AXObserverService {
         }
     }
 
-    private struct Entry {
+    // Constructed on one worker. Its run loop source is not attached until
+    // ownership passes to the main actor. The worker never uses it again.
+    private struct Entry: @unchecked Sendable {
         let observer: AXObserver
         let appElement: AXUIElement
         let notifications: [String]
     }
 
     private var entriesByPid: [pid_t: Entry] = [:]
+    var hasInstalledObservers: Bool { !entriesByPid.isEmpty }
     private var observerBackoff = ObserverBackoffState()
     private var onEvent: EventHandler?
-    private var debounceWorkItem: DispatchWorkItem?
+    private let events = WindowRefreshQueue()
+    private var lastResizeAt: CFAbsoluteTime?
+    private var lastCreationAt: CFAbsoluteTime?
+    private var lastFinderFocusAt: CFAbsoluteTime?
     private let debounceDelay: TimeInterval = 0.02
     private let minimumFlushInterval: TimeInterval = 0.25
     private var lastFlushAt: CFAbsoluteTime?
     private var pendingReasons: Set<EventReason> = []
     private var pendingSourcePids: Set<pid_t> = []
+    private var pendingDestroyPids: Set<pid_t> = []
     private var pendingNotifications: [String] = []
     private var pendingGeometryChangeWhilePrimaryButtonDown = false
     private let ownPid = ProcessInfo.processInfo.processIdentifier
     private var isStarted = false
     private var reconcileWorkItem: DispatchWorkItem?
-    private let maxObserverAddsPerPass = 1
+    private var registration: Task<Void, Never>?
+    private var finderPID: pid_t?
+    private var pendingFinderFocus = false
     private let batchReconcileDelay: TimeInterval = 0.25
     private let minimumReconcileDelay: TimeInterval = 0.25
     private let axMessagingTimeout: Float = 0.05
 
-    private static let notifications: [String] = [
+    private nonisolated static let notifications: [String] = [
         kAXWindowCreatedNotification,
         kAXUIElementDestroyedNotification,
         kAXWindowMovedNotification,
@@ -158,10 +221,18 @@ final class AXObserverService {
     }
 
     func stop() {
-        debounceWorkItem?.cancel()
-        debounceWorkItem = nil
+        events.cancel()
+        registration?.cancel()
+        registration = nil
+        finderPID = nil
+        pendingFinderFocus = false
+        lastCreationAt = nil
+        lastResizeAt = nil
+        lastFinderFocusAt = nil
+        lastFlushAt = nil
         pendingReasons.removeAll(keepingCapacity: true)
         pendingSourcePids.removeAll(keepingCapacity: true)
+        pendingDestroyPids.removeAll(keepingCapacity: true)
         pendingNotifications.removeAll(keepingCapacity: true)
         pendingGeometryChangeWhilePrimaryButtonDown = false
         reconcileWorkItem?.cancel()
@@ -180,6 +251,8 @@ final class AXObserverService {
     func refreshObservedApps() {
         guard isStarted else { return }
         guard AXIsProcessTrusted() else {
+            registration?.cancel()
+            registration = nil
             for pid in Array(entriesByPid.keys) {
                 removeObserver(for: pid)
             }
@@ -188,12 +261,21 @@ final class AXObserverService {
             return
         }
 
-        let wantedPids = PerformanceMonitor.shared.measureSegment(
+        guard registration == nil else {
+            scheduleReconcile(after: batchReconcileDelay)
+            return
+        }
+        var wantedPids = PerformanceMonitor.shared.measureSegment(
             "ax_observer_window_list",
             thresholdMs: 60.0
         ) {
             observablePids()
         }
+        // Finder can own the desktop without any layer-zero folder windows.
+        // Keep listening for the first folder even in that state.
+        finderPID = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder")
+            .first?.processIdentifier
+        if let finderPID, finderPID > 0 { wantedPids.insert(finderPID) }
         observerBackoff.prune(keeping: wantedPids)
 
         for pid in Array(entriesByPid.keys) where !wantedPids.contains(pid) {
@@ -212,30 +294,29 @@ final class AXObserverService {
             return
         }
 
-        var attempted = 0
-        for pid in retryableMissing {
-            attempted += 1
-            let added = PerformanceMonitor.shared.measureSegment(
-                "ax_observer_add",
-                thresholdMs: 80.0,
-                details: "pid=\(pid)"
-            ) {
-                addObserver(for: pid)
+        // A slow app can take hundreds of milliseconds to answer the AX
+        // registration calls. Keep one in flight and never wait on the UI.
+        let pid = finderPID.flatMap { retryableMissing.contains($0) ? $0 : nil } ?? retryableMissing[0]
+        let more = retryableMissing.count > 1
+        registration = Task.detached(priority: .utility) { [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            let entry = self.makeObserver(for: pid)
+            await MainActor.run {
+                guard !Task.isCancelled, self.isStarted else { return }
+                self.registration = nil
+                if let entry {
+                    self.entriesByPid[pid] = entry
+                    CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(entry.observer), .commonModes)
+                    self.observerBackoff.recordSuccess(pid: pid)
+                } else {
+                    self.observerBackoff.recordFailure(pid: pid, now: CFAbsoluteTimeGetCurrent())
+                }
+                if more {
+                    self.scheduleReconcile(after: self.batchReconcileDelay)
+                } else if let delay = self.observerBackoff.nextRetryDelay(now: CFAbsoluteTimeGetCurrent()) {
+                    self.scheduleReconcile(after: delay)
+                }
             }
-            if added {
-                observerBackoff.recordSuccess(pid: pid)
-            } else {
-                observerBackoff.recordFailure(pid: pid, now: now)
-            }
-            if attempted >= maxObserverAddsPerPass {
-                break
-            }
-        }
-
-        if retryableMissing.count > attempted {
-            scheduleReconcile(after: batchReconcileDelay)
-        } else if let delay = observerBackoff.nextRetryDelay(now: CFAbsoluteTimeGetCurrent()) {
-            scheduleReconcile(after: delay)
         }
     }
 
@@ -304,10 +385,10 @@ final class AXObserverService {
         WindowServerSurface.parsePid(value)
     }
 
-    private func addObserver(for pid: pid_t) -> Bool {
+    private nonisolated func makeObserver(for pid: pid_t) -> Entry? {
         var rawObserver: AXObserver?
         let createErr = AXObserverCreate(pid, liquidBarAXObserverCallback, &rawObserver)
-        guard createErr == .success, let observer = rawObserver else { return false }
+        guard createErr == .success, let observer = rawObserver else { return nil }
 
         let appElement = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(appElement, axMessagingTimeout)
@@ -317,6 +398,7 @@ final class AXObserverService {
         registered.reserveCapacity(Self.notifications.count)
 
         for note in Self.notifications {
+            guard !Task.isCancelled else { return nil }
             let err = AXObserverAddNotification(observer, appElement, note as CFString, refcon)
             switch err {
             case .success, .notificationAlreadyRegistered:
@@ -328,17 +410,9 @@ final class AXObserverService {
             }
         }
 
-        guard !registered.isEmpty else { return false }
+        guard !registered.isEmpty else { return nil }
 
-        let source = AXObserverGetRunLoopSource(observer)
-        CFRunLoopAddSource(CFRunLoopGetMain(), source, .defaultMode)
-
-        entriesByPid[pid] = Entry(
-            observer: observer,
-            appElement: appElement,
-            notifications: registered
-        )
-        return true
+        return Entry(observer: observer, appElement: appElement, notifications: registered)
     }
 
     private func removeObserver(for pid: pid_t) {
@@ -349,7 +423,7 @@ final class AXObserverService {
         }
 
         let source = AXObserverGetRunLoopSource(entry.observer)
-        CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .defaultMode)
+        CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
     }
 
     nonisolated static func reason(for notification: String) -> EventReason {
@@ -406,46 +480,69 @@ final class AXObserverService {
         notification: String,
         observedGeometryChangeWhilePrimaryButtonDown: Bool
     ) {
-        pendingReasons.insert(reason)
+        let firstReason = pendingReasons.isEmpty
+        let inserted = pendingReasons.insert(reason).inserted
         if let sourcePid {
             pendingSourcePids.insert(sourcePid)
+            if reason == .windowDestroyed { pendingDestroyPids.insert(sourcePid) }
         }
         pendingNotifications.append(notification)
         pendingGeometryChangeWhilePrimaryButtonDown =
             pendingGeometryChangeWhilePrimaryButtonDown
             || observedGeometryChangeWhilePrimaryButtonDown
 
-        // Throttle, not debounce: a flush already scheduled absorbs this event. With a
-        // cancel-and-reschedule debounce, a stream of events spaced just over 20 ms
-        // apart (a terminal title spinner) flushed every event, and each flush runs a
-        // full window inventory and bar update.
-        guard debounceWorkItem == nil else { return }
+        // The first non-drag resize may be a fullscreen transition. Give it a
+        // leading edge independent of title churn, keeping resize streams at 4 Hz.
+        let finderFocus = sourcePid != nil && sourcePid == finderPID &&
+            (reason == .mainWindowChanged || reason == .focusChanged)
+        let resize = reason == .windowResized && !observedGeometryChangeWhilePrimaryButtonDown
+        let urgent = reason == .windowCreated || finderFocus || resize
+        let promote = finderFocus && !pendingFinderFocus
+        pendingFinderFocus = pendingFinderFocus || finderFocus
+        guard firstReason || (urgent && inserted) || promote else { return }
         let delay = Self.flushDelay(
             now: CFAbsoluteTimeGetCurrent(),
-            lastFlushAt: lastFlushAt,
-            minimumDelay: debounceDelay,
-            minimumFlushInterval: minimumFlushInterval
+            lastFlushAt: resize ? lastResizeAt : (finderFocus ? lastFinderFocusAt : (urgent ? lastCreationAt : lastFlushAt)),
+            minimumDelay: urgent ? 0 : debounceDelay,
+            minimumFlushInterval: urgent && !resize ? 0.08 : minimumFlushInterval
         )
-        let work = DispatchWorkItem { [weak self] in
+        events.schedule(after: delay) { [weak self] in
             guard let self else { return }
-            self.debounceWorkItem = nil
             self.lastFlushAt = CFAbsoluteTimeGetCurrent()
+            if self.pendingReasons.contains(.windowCreated) { self.lastCreationAt = self.lastFlushAt }
+            if self.pendingReasons.contains(.windowResized) { self.lastResizeAt = self.lastFlushAt }
+            if self.pendingFinderFocus { self.lastFinderFocusAt = self.lastFlushAt }
+            self.pendingFinderFocus = false
             let batch = EventBatch(
                 reasons: self.pendingReasons,
                 sourcePids: self.pendingSourcePids,
                 notifications: self.pendingNotifications,
                 observedGeometryChangeWhilePrimaryButtonDown:
-                    self.pendingGeometryChangeWhilePrimaryButtonDown
+                    self.pendingGeometryChangeWhilePrimaryButtonDown,
+                destroySourcePids: self.pendingDestroyPids
             )
             self.pendingReasons.removeAll(keepingCapacity: true)
             self.pendingSourcePids.removeAll(keepingCapacity: true)
+            self.pendingDestroyPids.removeAll(keepingCapacity: true)
             self.pendingNotifications.removeAll(keepingCapacity: true)
             self.pendingGeometryChangeWhilePrimaryButtonDown = false
             self.onEvent?(batch)
         }
-        debounceWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
+
+    #if DEBUG
+    var debugFinderNotifications: [String] {
+        finderPID.flatMap { entriesByPid[$0]?.notifications } ?? []
+    }
+
+    // Exercise the real batching path without registering any desktop observers.
+    func debugEnqueue(_ reason: EventReason, finder: Bool = false, deliver: @escaping EventHandler) {
+        onEvent = deliver
+        if finder { finderPID = 42 }
+        scheduleDebouncedEvent(reason: reason, sourcePid: finder ? 42 : nil, notification: "fixture",
+                               observedGeometryChangeWhilePrimaryButtonDown: false)
+    }
+    #endif
 
     /// The first event after a quiet period flushes after `minimumDelay`; events in a
     /// busy stream are batched so flushes are at least `minimumFlushInterval` apart.

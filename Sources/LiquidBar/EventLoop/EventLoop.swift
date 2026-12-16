@@ -86,7 +86,7 @@ final class EventLoop {
 
     private var pollTimer: Timer?
     private let windowManager: WindowManager
-    private let windowListStabilizer = WindowListStabilizer()
+    private let windowListStabilizer = WindowListStabilizer(defaults: .standard)
     private let windowStateStore: WindowStateStore
     let panelManager: PanelManager
     private let renderer: NativeBarRenderer
@@ -188,9 +188,16 @@ final class EventLoop {
     private let idlePollInterval: TimeInterval = 0.2
     // Drag visuals are driven by the display link + mouse events; polling window state at
     // 60Hz while dragging can starve the main thread when AX/Spaces queries are enabled.
-    private let dragPollInterval: TimeInterval = 0.1
     // Event-first model with slow fallback polling for missed notifications.
-    private let fallbackPollInterval: TimeInterval = 0.8
+    private var lastWindowActivity: CFTimeInterval = 0
+
+    nonisolated static func pollCadence(
+        quietSeconds: TimeInterval, observing: Bool, dragging: Bool, needsFastTick: Bool
+    ) -> (tick: TimeInterval, fallback: TimeInterval) {
+        if dragging { return (0.1, 0.8) }
+        guard observing, quietSeconds >= 10, !needsFastTick else { return (0.2, 0.8) }
+        return (0.5, 2)
+    }
     private let axObserverFallbackRefreshInterval: CFAbsoluteTime = 8.0
     private var needsWindowRefresh: Bool = true
     private var lastWindowEnumerationAt: CFAbsoluteTime = 0
@@ -198,13 +205,20 @@ final class EventLoop {
     // Space change
     private var spaceChangeObserver: NSObjectProtocol?
     private var workspaceAppObservers: [NSObjectProtocol] = []
-    private var workspaceRefreshWorkItem: DispatchWorkItem?
+    private let workspaceRefresh = WindowRefreshQueue()
+    private let firstWindowRetry = WindowRefreshQueue()
+    /// Separate from `firstWindowRetry` so app activation never cancels a pending Finder check.
+    private let finderCreationRetry = WindowRefreshQueue()
     private var displayReconfigurationObserver: DisplayReconfigurationObserver?
     private var windowLayoutMemoryRestoreWorkItems: [DispatchWorkItem] = []
     private var lastWindowLayoutMemoryStableCaptureAt: CFAbsoluteTime = 0
     private var isWindowLayoutMemoryRestoreActive: Bool = false
     private var localEventMonitor: Any?
     private var hotkeyMonitor: HotkeyMonitor?
+    private(set) var windowCommandService: WindowCommandService?
+    private var windowOrderBook = WindowOrderBook()
+    private var isWindowOrderBookLoaded = false
+    private var lastWindowOrderExistenceCheckAt: CFAbsoluteTime = 0
     private var lastSpaceChangeAt: CFAbsoluteTime = 0
     private var spaceChangeToken: UInt64 = 0
     private var screenChangeToken: UInt64 = 0
@@ -215,10 +229,22 @@ final class EventLoop {
     private var switcherCommitWorkItem: DispatchWorkItem?
     private var switcherThumbnailWorkItem: DispatchWorkItem?
     private var switcherPrewarmWorkItem: DispatchWorkItem?
+    private struct PrewarmInputs: Equatable {
+        let revision: UInt64
+        let mru: [UInt32]
+        let focused: UInt32?
+        let display: UInt32?
+        let layout: SwitcherLayoutStyle
+        let glass: GlassStyle
+    }
+    private var completedPrewarmInputs: PrewarmInputs?
+    private var deferredPrewarmInputs: PrewarmInputs?
+    private var lastVisitedSwitcherWindow: UInt32?
     private var switcherPrewarmSignature: String = ""
     private var switcherPrewarmActivitySignature: String = ""
     private var lastSystemIndicatorDisplaySignature: Int?
-    private var isPollingPausedWhileInactive = false
+    private var inactiveReasons: Set<Notification.Name> = []
+    private var isPollingPausedWhileInactive: Bool { !inactiveReasons.isEmpty }
     nonisolated static let pollTimerToleranceFraction: Double = 0.2
     private var lastSwitcherPrewarmAt: CFAbsoluteTime = 0
     /// Focus/order/size churn re-runs prewarm at most this often. New or closed windows
@@ -371,18 +397,12 @@ final class EventLoop {
 
         var ordered: [WindowInfo] = []
         ordered.reserveCapacity(windows.count)
-        var seen = Set<UInt32>()
-        seen.reserveCapacity(windows.count)
-
         for raw in mruWindowIds {
-            guard let window = byId[raw],
-                  seen.insert(raw).inserted else {
-                continue
-            }
+            guard let window = byId.removeValue(forKey: raw) else { continue }
             ordered.append(window)
         }
 
-        for window in windows where seen.insert(window.id.raw).inserted {
+        for window in windows where byId[window.id.raw] != nil {
             ordered.append(window)
         }
 
@@ -521,6 +541,9 @@ final class EventLoop {
         scheduleAXObserverRefresh(delay: 1.50)
 
         reloadPlugins()
+        panelManager.videoProbes.onConfirmation = { [weak self] in self?.scheduleWorkspaceRefresh(immediate: true) }
+        panelManager.fullscreenProbes.onConfirmation = { [weak self] in self?.scheduleWorkspaceRefresh(immediate: true) }
+        configureWindowCommands()
 
         // Prime per-display Space keys before first render so per-space pins
         // don't call private Spaces APIs from inside renderUI().
@@ -557,9 +580,13 @@ final class EventLoop {
     }
 
     func stop() {
+        panelManager.videoProbes.onConfirmation = nil
+        panelManager.fullscreenProbes.onConfirmation = nil
+        panelManager.videoProbes.reset()
+        panelManager.fullscreenProbes.reset()
         pollTimer?.invalidate()
         pollTimer = nil
-        isPollingPausedWhileInactive = false
+        inactiveReasons.removeAll()
         if let obs = spaceChangeObserver {
             NSWorkspace.shared.notificationCenter.removeObserver(obs)
             spaceChangeObserver = nil
@@ -569,8 +596,10 @@ final class EventLoop {
             workspaceNC.removeObserver(obs)
         }
         workspaceAppObservers.removeAll()
-        workspaceRefreshWorkItem?.cancel()
-        workspaceRefreshWorkItem = nil
+        workspaceRefresh.cancel()
+        firstWindowRetry.cancel()
+        finderCreationRetry.cancel()
+        closeFollowUp.cancel()
         displayReconfigurationObserver?.stop()
         displayReconfigurationObserver = nil
         cancelWindowLayoutMemoryRestoreWorkItems()
@@ -597,6 +626,8 @@ final class EventLoop {
         }
         hotkeyMonitor?.unregister()
         hotkeyMonitor = nil
+        windowCommandService?.configure(with: Config(windowCommandsEnabled: false))
+        windowCommandService = nil
         memoryPressureSource?.cancel()
         memoryPressureSource = nil
         aiUsageIndicatorProvider.stop()
@@ -688,14 +719,21 @@ final class EventLoop {
         ]
 
         for name in lifecycleNames {
-            let obs = workspaceNC.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+            let obs = workspaceNC.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                let quitPid = name == NSWorkspace.didTerminateApplicationNotification
+                    ? (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
+                    : nil
                 MainActor.assumeIsolated {
                     guard let self else { return }
-                    self.markWindowRefreshNeeded(invalidateCaches: true)
-                    if self.isAXObserverActive {
-                        self.refreshAXObserversMeasured()
+                    if let quitPid {
+                        self.noteWindowDestroySources([quitPid])
+                        self.startCloseWatch()
                     }
-                    self.scheduleWorkspaceRefresh()
+                    self.markWindowRefreshNeeded(invalidateCaches: true)
+                    if self.isAXObserverActive && !self.isPollingPausedWhileInactive {
+                        self.scheduleAXObserverRefresh(delay: 0.15)
+                    }
+                    self.scheduleWorkspaceRefresh(immediate: name == NSWorkspace.didLaunchApplicationNotification)
                 }
             }
             workspaceAppObservers.append(obs)
@@ -709,7 +747,9 @@ final class EventLoop {
             let obs = workspaceNC.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
                     self?.markWindowRefreshNeeded(invalidateCaches: invalidatesCaches)
-                    self?.scheduleWorkspaceRefresh()
+                    let activated = name == NSWorkspace.didActivateApplicationNotification
+                    self?.scheduleWorkspaceRefresh(immediate: activated)
+                    if activated { self?.retryFirstWindowIfNeeded() }
                 }
             }
             workspaceAppObservers.append(obs)
@@ -728,15 +768,15 @@ final class EventLoop {
         for name in pauseNames {
             let obs = workspaceNC.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    self?.pausePollingWhileInactive()
+                    self?.pausePollingWhileInactive(reason: name)
                 }
             }
             workspaceAppObservers.append(obs)
         }
-        for name in resumeNames {
+        for (reason, name) in zip(pauseNames, resumeNames) {
             let obs = workspaceNC.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    self?.resumePollingAfterInactive()
+                    self?.resumePollingAfterInactive(reason: reason)
                 }
             }
             workspaceAppObservers.append(obs)
@@ -755,35 +795,119 @@ final class EventLoop {
             && name != NSWorkspace.didDeactivateApplicationNotification
     }
 
-    private func pausePollingWhileInactive() {
-        guard !isPollingPausedWhileInactive else { return }
-        isPollingPausedWhileInactive = true
+    private func pausePollingWhileInactive(reason: Notification.Name) {
+        guard inactiveReasons.insert(reason).inserted, inactiveReasons.count == 1 else { return }
+        workspaceRefresh.cancel()
+        firstWindowRetry.cancel()
+        finderCreationRetry.cancel()
+        closeFollowUp.cancel()
+        axObserverRefreshWorkItem?.cancel()
+        axObserverService.stop()
+        isAXObserverActive = false
+        switcherPrewarmWorkItem?.cancel()
+        switcherPrewarmWorkItem = nil
+        invalidateThumbnailRequests(for: .prewarm)
+        completedPrewarmInputs = nil
+        deferredPrewarmInputs = nil
+        switcherPrewarmSignature = ""
+        panelManager.pauseAllDisplayLinks()
         pollTimer?.invalidate()
         pollTimer = nil
         Log.event.info("Paused polling while displays sleep or the session is inactive")
     }
 
-    private func resumePollingAfterInactive() {
-        guard isPollingPausedWhileInactive else { return }
-        isPollingPausedWhileInactive = false
+    private func resumePollingAfterInactive(reason: Notification.Name) {
+        guard inactiveReasons.remove(reason) != nil else { return }
+        resumeIfNoLongerInactive()
+    }
+
+    /// A matching wake can be skipped (lid close, fast user switching). Never let a
+    /// stale reason keep the bar frozen: drop reasons the live state contradicts.
+    private func resumeIfNoLongerInactive() {
+        inactiveReasons = Self.stillInactive(inactiveReasons, displaysAsleep: Self.allDisplaysAsleep(),
+                                             sessionOnConsole: Self.sessionOnConsole())
+        guard inactiveReasons.isEmpty, pollTimer == nil else { return }
         startPollTimer(interval: idlePollInterval)
+        scheduleAXObserverRefresh(delay: 0.20)
         markWindowRefreshNeeded(invalidateCaches: true)
         pollAndUpdate(forceRender: true)
         panelManager.resumeAllDisplayLinks()
     }
 
-    private func scheduleWorkspaceRefresh() {
-        markWindowRefreshNeeded(invalidateCaches: false)
-        workspaceRefreshWorkItem?.cancel()
-
-        let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            self.pollAndUpdate(forceRender: false)
-            self.panelManager.resumeAllDisplayLinks()
+    /// Reasons that still hold given the live state.
+    nonisolated static func stillInactive(_ reasons: Set<Notification.Name>, displaysAsleep: Bool,
+                                          sessionOnConsole: Bool) -> Set<Notification.Name> {
+        reasons.filter { reason in
+            switch reason {
+            case NSWorkspace.screensDidSleepNotification: displaysAsleep
+            case NSWorkspace.sessionDidResignActiveNotification: !sessionOnConsole
+            default: true
+            }
         }
+    }
 
-        workspaceRefreshWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03, execute: work)
+    nonisolated static func allDisplaysAsleep() -> Bool {
+        var count: UInt32 = 0
+        guard CGGetOnlineDisplayList(0, nil, &count) == .success, count > 0 else { return false }
+        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetOnlineDisplayList(count, &ids, &count) == .success else { return false }
+        return ids.prefix(Int(count)).allSatisfy { CGDisplayIsAsleep($0) != 0 }
+    }
+
+    nonisolated static func sessionOnConsole() -> Bool {
+        guard let info = CGSessionCopyCurrentDictionary() as? [String: Any] else { return true }
+        return (info[kCGSessionOnConsoleKey as String] as? Bool) ?? true
+    }
+
+    /// Called on display changes, which also follow a wake whose notification was missed.
+    private func resumeIfStillPausedWithoutCause() {
+        guard !inactiveReasons.isEmpty else { return }
+        resumeIfNoLongerInactive()
+    }
+
+    // Activation can precede the first surface, before the app has an AX
+    // observer. Retry once only while that foreground app still has no window.
+    private func retryFirstWindowIfNeeded() {
+        firstWindowRetry.cancel()
+        guard !isPollingPausedWhileInactive,
+              let app = NSWorkspace.shared.frontmostApplication, app.activationPolicy == .regular,
+              let bundle = app.bundleIdentifier, !config.isBlacklisted(bundle),
+              !windowStateStore.windows.values.contains(where: { $0.bundleId.raw == bundle }) else { return }
+        let pid = app.processIdentifier
+        firstWindowRetry.schedule(after: 0.08) { [weak self] in
+            guard let self, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+                  !self.windowStateStore.windows.values.contains(where: { $0.bundleId.raw == bundle }) else { return }
+            self.scheduleWorkspaceRefresh(immediate: true)
+        }
+    }
+
+    // Finder often remains frontmost while opening another folder. An AX
+    // creation can arrive before WindowServer publishes the new surface.
+    // One delayed check covers that race without a recurring inventory scan.
+    private func retryFinderCreationIfNeeded(_ batch: AXObserverService.EventBatch) {
+        guard batch.reasons.contains(.windowCreated), !isPollingPausedWhileInactive,
+              let app = NSWorkspace.shared.frontmostApplication, app.bundleIdentifier == "com.apple.finder",
+              batch.sourcePids.contains(app.processIdentifier), !config.isBlacklisted("com.apple.finder") else { return }
+        let previous = knownWindowIds
+        let pid = app.processIdentifier
+        finderCreationRetry.schedule(after: 0.035) { [weak self] in
+            guard let self, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+                  Self.needsFinderRetry(previous: previous, current: self.windowStateStore.windows.values) else { return }
+            self.scheduleWorkspaceRefresh(immediate: true)
+        }
+    }
+
+    nonisolated static func needsFinderRetry(previous: Set<UInt32>, current: some Sequence<WindowInfo>) -> Bool {
+        !current.contains { $0.bundleId.raw == "com.apple.finder" && !previous.contains($0.id.raw) }
+    }
+
+    private func scheduleWorkspaceRefresh(immediate: Bool = false) {
+        guard !isPollingPausedWhileInactive else { return }
+        markWindowRefreshNeeded(invalidateCaches: false)
+        workspaceRefresh.schedule(after: immediate ? 0 : 0.03) { [weak self] in
+            guard let self, self.needsWindowRefresh else { return }
+            self.pollAndUpdate(forceRender: false)
+        }
     }
 
     private func markWindowRefreshNeeded(invalidateCaches: Bool) {
@@ -826,13 +950,65 @@ final class EventLoop {
         pollTimer = timer
     }
 
+    private var lastResourcePointer: NSPoint?
+    private var lastApproachCapture: CFTimeInterval = -.infinity
+
+    nonisolated static func approachingBar(_ frame: NSRect, from previous: NSPoint, to point: NSPoint) -> Bool {
+        guard !frame.contains(point), frame.insetBy(dx: -60, dy: -60).contains(point) else { return false }
+        if frame.width >= frame.height {
+            return point.x >= frame.minX && point.x < frame.maxX &&
+                abs(point.y - frame.midY) + 12 < abs(previous.y - frame.midY)
+        }
+        return point.y >= frame.minY && point.y < frame.maxY &&
+            abs(point.x - frame.midX) + 12 < abs(previous.x - frame.midX)
+    }
+
+    private func preparePreview(at point: NSPoint, from previous: NSPoint, now: CFTimeInterval) {
+        guard now - lastApproachCapture >= 2, switcherPanel?.isVisible != true,
+              !isSwitcherThumbnailPrewarmDisabledByEnv, !ProcessInfo.processInfo.isLowPowerModeEnabled else { return }
+        for panel in panelManager.allPanels where Self.approachingBar(panel.frame, from: previous, to: point) {
+            guard let id = panel.barView.approachingWindow(at: point),
+                  let window = windowStateStore.windows[id], !window.isHidden, !window.isMinimized,
+                  let screen = panel.screen else { continue }
+            let aspect = WindowSwitcherPanel.aspectRatio(for: window.bounds)
+            let size = CGSize(width: min(520, max(100, 180 * aspect)), height: 180)
+            if thumbnailService.prepareIfMissing(windowId: id.raw, size: size, scale: screen.backingScaleFactor) {
+                lastApproachCapture = now
+            }
+            return
+        }
+    }
     private func pollAndUpdate(forceRender: Bool) {
+        guard !isPollingPausedWhileInactive else { return }
         autoreleasepool {
             let pollStart = CACurrentMediaTime()
 
             // Adaptive polling: switch interval based on drag state
             let isDragging = MouseTracker.isDragging
-            let targetInterval = isDragging ? dragPollInterval : idlePollInterval
+            if !isDragging { windowCommandService?.zones.recoverMissedStart() }
+            let resources = config.systemIndicatorsEnabled && (config.systemIndicatorCpuEnabled || config.systemIndicatorRamEnabled)
+            if !isDragging, resources || config.previewsEnabled {
+                let pointer = NSEvent.mouseLocation
+                if pointer != lastResourcePointer {
+                    if config.previewsEnabled, let previous = lastResourcePointer {
+                        preparePreview(at: pointer, from: previous, now: pollStart)
+                    }
+                    lastResourcePointer = pointer
+                    if resources {
+                        for panel in panelManager.allPanels { panel.barView.prepareResourceHover(at: pointer) }
+                    }
+                }
+            }
+            if forceRender || needsWindowRefresh || isDragging { lastWindowActivity = pollStart }
+            let cadence = Self.pollCadence(
+                quietSeconds: pollStart - lastWindowActivity,
+                observing: axObserverService.hasInstalledObservers,
+                dragging: isDragging,
+                needsFastTick: config.taskbarPosition.isVertical
+                    || (config.showBarInFullscreen && !panelManager.appFullscreenDisplayIds.isEmpty)
+                    || (config.systemIndicatorsEnabled && config.systemIndicatorRefreshIntervalMs < 1000)
+            )
+            let targetInterval = cadence.tick
             if abs(currentPollInterval - targetInterval) > 0.001 {
                 startPollTimer(interval: targetInterval)
             }
@@ -867,7 +1043,7 @@ final class EventLoop {
                 return
             }
 
-            let fallbackDue = (now - lastWindowEnumerationAt) >= fallbackPollInterval
+            let fallbackDue = (now - lastWindowEnumerationAt) >= cadence.fallback || now < lastWindowEnumerationAt
             let eventDrivenDue = needsWindowRefresh
             let shouldEnumerate = forceRender || isDragging || eventDrivenDue || fallbackDue
             if !shouldEnumerate {
@@ -906,6 +1082,7 @@ final class EventLoop {
             // One on-screen WindowServer list per enumeration, shared by fullscreen
             // suppression and window adjustment below.
             let onScreenWindowList = windowManager.takeFullscreenWindowListSnapshot()
+            let previouslyHidden = panelManager.fullscreenSuppressedDisplayIds
             let fullscreenObservation = PerformanceMonitor.shared.measureSegment(
                 "fullscreen_suppression",
                 thresholdMs: 40.0
@@ -919,22 +1096,41 @@ final class EventLoop {
             }
             updateFullscreenBarVisibility(now: now)
 
-            let retainedDisplayIds: Set<UInt32> = config.showBarInFullscreen
-                ? fullscreenObservation.coveredDisplayIds
-                : []
-            let retainedCandidateIds = Set(
-                windowStateStore.getWindows().compactMap { window in
-                    retainedDisplayIds.contains(window.monitorId.raw) ? window.id.raw : nil
+            for id in panelManager.fullscreenSuppressedDisplayIds.subtracting(previouslyHidden) {
+                if pluginCardDisplayId == id { hidePluginCard() }
+                hideTabGroupOverlay(displayId: id)
+                if groupPreviewActiveKeyByDisplay[id] != nil { hideGroupPreview(displayId: id, immediate: true) }
+            }
+
+            // Fullscreen is a presentation of this desktop, even when its bar is hidden.
+            var retainedDisplayIds = fullscreenObservation.coveredDisplayIds
+                .union(panelManager.nativeFullscreenDisplays)
+            // A notched display may need an asynchronous AX confirmation.
+            // Keep rows during that gap without suppressing the bar itself.
+            if now - lastSpaceChangeAt < 1.25 {
+                retainedDisplayIds.formUnion(panelManager.fullscreenProbes.pending)
+            }
+            windowListStabilizer.rememberDesktop(observedWindows, displays: panelManager.allDisplayIds,
+                excluding: retainedDisplayIds, now: now)
+            // Restore saved desktops only where they can appear on an accessible bar, but
+            // validate every retained row: the switcher lists them even when a bar is hidden.
+            let visibleInventory = config.windowDisplayMode == .allWindows
+                ? retainedDisplayIds : retainedDisplayIds.subtracting(panelManager.fullscreenSuppressedDisplayIds)
+            var existingRetainedWindowIds: Set<UInt32>?
+            if !retainedDisplayIds.isEmpty {
+                var ids = visibleInventory.isEmpty ? [] : windowListStabilizer.desktopWindowIds(on: visibleInventory) { display, owners in
+                    windowManager.restoreDesktop(display: display, owners: owners)
                 }
-            )
-            let existingRetainedWindowIds: Set<UInt32>? = retainedCandidateIds.isEmpty
-                ? []
-                : PerformanceMonitor.shared.measureSegment(
-                    "fullscreen_inventory_validation",
-                    thresholdMs: 20.0
+                ids.formUnion(windowListStabilizer.retainedWindowIds(on: retainedDisplayIds))
+                for window in windowStateStore.getWindows() where retainedDisplayIds.contains(window.monitorId.raw) {
+                    ids.insert(window.id.raw)
+                }
+                existingRetainedWindowIds = PerformanceMonitor.shared.measureSegment(
+                    "fullscreen_inventory_validation", thresholdMs: 20.0
                 ) {
-                    windowManager.existingWindowIds(in: retainedCandidateIds)
+                    windowManager.existingWindowIds(in: ids)
                 }
+            }
             let windows = windowListStabilizer.stabilize(
                 observed: observedWindows,
                 retainingInventoryOnDisplayIds: retainedDisplayIds,
@@ -944,7 +1140,14 @@ final class EventLoop {
 
             // Detect new and moved windows
             let observedWindowIds = Set(windows.map { $0.id.raw })
-            let hasNewWindows = !observedWindowIds.subtracting(knownWindowIds).isEmpty
+            let added = observedWindowIds.subtracting(knownWindowIds)
+            let hasNewWindows = !added.isEmpty
+            // Reconciliation below records new slots. Check the previous order
+            // first so a returning Space, tab or minimized item keeps its slot.
+            let canAnimate = !isDragging && now - lastSpaceChangeAt > 0.6
+                && now - lastScreenParametersChangeAt > 0.6
+            let opening = canAnimate && isWindowOrderBookLoaded && hasNewWindows
+                ? Self.openingWindows(added: added, order: windowOrderBook.order, windows: windows) : []
             let hasMovedWindows = checkForMovedWindows(windows)
             let hiddenBundleIds = hiddenRunningBundleIdsForMissingWindows(observedWindowIds: observedWindowIds)
 
@@ -958,13 +1161,16 @@ final class EventLoop {
                     hiddenBundleIds: hiddenBundleIds,
                     excludedHiddenWindowIds: pendingWindowCloses.windowIds
                 )
-                // Restore persisted item/window ordering across app restarts.
-                let restoredOrderChanged = windowStateStore.applyPreferredWindowOrder(preferredWindowOrderForCurrentWindows())
-                // Keep persisted order pruned/aligned with the current live set.
-                userState.updateWindowOrder(windowStateStore.getWindows().map(\.id.raw))
+                // Keep each window's slot while it is out of view (other Space, background
+                // tab, reconnecting display) and apply the user's order to the live set.
+                reconcileWindowOrderBook(liveWindows: windowStateStore.getWindows(), now: now)
+                let restoredOrderChanged = windowStateStore.applyPreferredWindowOrder(windowOrderBook.order)
+                if userState.windowOrder != windowOrderBook.order {
+                    userState.updateWindowOrder(windowOrderBook.order)
+                }
                 return (changed, restoredOrderChanged)
             }
-            let liveWindowIds = Set(windowStateStore.getWindows().map { $0.id.raw })
+            let liveWindowIds = Set(windowStateStore.windows.keys.map(\.raw))
             // WindowServer can report a closing surface as absent and then briefly
             // return it on a later poll. Keep the close tombstone through the settle
             // window so that stale surface cannot animate back into the bar.
@@ -977,20 +1183,37 @@ final class EventLoop {
 
             let focusChanged = updateCachedFocusIfNeeded(frontmostWindowId: windowManager.lastFrontmostWindowId)
             let metricsRefreshed = refreshSystemMetricsIfNeeded(now: now)
-            let shouldRender = changed
+            let inventoryChanged = changed
                 || restoredOrderChanged
                 || pendingWindowClosesChanged
                 || forceRender
                 || focusChanged
-                || metricsRefreshed
+            if inventoryChanged || hasMovedWindows { lastWindowActivity = pollStart }
+            let shouldRender = inventoryChanged || metricsRefreshed
 
             if shouldRender {
-                renderUI()
+                if changed, canAnimate, !knownWindowIds.isSubset(of: liveWindowIds) {
+                    let missing = knownWindowIds.subtracting(liveWindowIds).subtracting(pendingWindowCloses.windowIds)
+                    // A missing bar item can still exist on another Space or in
+                    // the Dock. Only animate a verified removal, once per bar.
+                    renderClosingWindows(missing, verifySince: now)
+                } else if changed, !opening.isEmpty, NativeBarView.itemMotionEnabled {
+                    let transitions = panelManager.allPanels.filter { $0.isVisible }.map {
+                        $0.barView.prepareOpen(in: opening)
+                    }
+                    renderUI()
+                    for transition in transitions { transition(config.animationProfile) }
+                } else {
+                    renderUI()
+                }
             }
             scheduleSwitcherPrewarm()
 
             // Update known state
             knownWindowIds = liveWindowIds
+            // Only windows WindowServer really listed on screen. The store also retains
+            // windows behind fullscreen apps and during Space transitions.
+            onScreenBarWindowIds = liveWindowIds.intersection(windowManager.lastOnScreenWindowIds)
             updateWindowPositions(windows)
             maybeRefreshWindowLayoutMemoryStableSnapshot(now: now, observedWindowCount: windows.count)
 
@@ -1459,6 +1682,7 @@ final class EventLoop {
     private func maybeCheckMemory(now: CFAbsoluteTime) {
         guard now - lastMemoryCheck > 30 else { return }
         PerformanceMonitor.shared.measureSegment("memory_check", thresholdMs: 25.0) {
+            thumbnailService.releaseIdleResources(now: now)
             MemoryMonitor.checkMemoryHealth(baseline: memoryBaseline)
         }
         lastMemoryCheck = now
@@ -1508,6 +1732,32 @@ final class EventLoop {
 
     private static func fmt2(_ value: Double) -> String {
         String(format: "%.2f", value)
+    }
+
+    /// Checking whether out-of-view windows still exist scans every window on the system,
+    /// so it runs at most this often; between checks their slots are simply kept.
+    nonisolated static let windowOrderExistenceCheckInterval: CFAbsoluteTime = 10
+
+    private func reconcileWindowOrderBook(liveWindows: [WindowInfo], now: CFAbsoluteTime) {
+        if !isWindowOrderBookLoaded {
+            windowOrderBook = WindowOrderBook(order: preferredWindowOrderForCurrentWindows())
+            isWindowOrderBookLoaded = true
+        }
+        var existence: Set<UInt32>?
+        // A relaunched app's new window can reclaim its old slot only after that slot is
+        // known closed. Check at once in that case rather than on the 10 s cadence.
+        let due = now - lastWindowOrderExistenceCheckAt >= Self.windowOrderExistenceCheckInterval
+            || windowOrderBook.mayHandOff(to: liveWindows)
+        if due,
+           !windowOrderBook.order.elementsEqual(liveWindows, by: { $0 == $1.id.raw }) {
+            let liveIds = Set(liveWindows.map(\.id.raw))
+            let outOfView = windowOrderBook.outOfViewIds(liveIds: liveIds)
+            if !outOfView.isEmpty {
+                existence = windowManager.existingWindowIds(in: outOfView)
+                lastWindowOrderExistenceCheckAt = now
+            }
+        }
+        windowOrderBook.reconcile(live: liveWindows, existence: existence, now: now)
     }
 
     /// Preferred persisted window order for the current live set.
@@ -1657,6 +1907,10 @@ final class EventLoop {
             } else {
                 windowItemsWithExtras = systemIndicatorItems + custom + windowItemsWithExtras
             }
+        }
+
+        if config.windowCommandsEnabled, let badges = windowCommandService?.zones.badges, !badges.isEmpty {
+            windowItemsWithExtras.insert(contentsOf: badges, at: 0)
         }
 
         // Sidebar plugin tile zone (Dia-style).
@@ -1982,8 +2236,12 @@ final class EventLoop {
 
     private func handleClick(displayId: CGDirectDisplayID, index: Int, button: MouseButton) {
         let items = itemsForDisplay(displayId)
-        guard index >= 0 && index < items.count else { return }
+        guard index >= 0 && index < items.count else {
+            Log.ui.notice("Bar click ignored display=\(displayId) index=\(index) items=\(items.count)")
+            return
+        }
         let item = items[index]
+        Log.ui.notice("Bar click display=\(displayId) index=\(index) button=\(String(describing: button), privacy: .public) item=\(item.bundleId, privacy: .public)")
 
         // The overflow item toggles its own shelf. Other taskbar actions dismiss
         // hover previews so stale overlays cannot survive a focus change.
@@ -2116,7 +2374,15 @@ final class EventLoop {
             case .customSpacer:
                 break
             case .customText(let id, _, _):
-                if id == SystemIndicatorMetric.codex.id {
+                if id == "workspace.\(displayId)" {
+                    windowCommandService?.zones.showMenu(display: displayId) { [weak self] in
+                        self?.windowCommandService?.showWorkspaces()
+                    }
+                } else if id == SystemIndicatorMetric.cpu.id || id == SystemIndicatorMetric.ram.id || id == SystemIndicatorMetric.gpu.id {
+                    openInspector(id == SystemIndicatorMetric.gpu.id ? .gpu : id == SystemIndicatorMetric.ram.id ? .ram : .cpu)
+                } else if id == SystemIndicatorMetric.thermal.id {
+                    AccessibilityService.launchApp(bundleId: "com.apple.ActivityMonitor")
+                } else if id == SystemIndicatorMetric.codex.id {
                     AccessibilityService.launchApp(bundleId: AIUsageService.codex.appBundleIdentifier)
                 } else if id == SystemIndicatorMetric.claude.id {
                     AccessibilityService.launchApp(bundleId: AIUsageService.claude.appBundleIdentifier)
@@ -2146,6 +2412,327 @@ final class EventLoop {
         }
     }
 
+    nonisolated static func openingWindows(added: Set<UInt32>, order: [UInt32],
+                                           windows: [WindowInfo]) -> Set<UInt32> {
+        var ids = added.subtracting(order)
+        for window in windows where window.isHidden || window.isMinimized {
+            ids.remove(window.id.raw)
+        }
+        return ids
+    }
+
+    /// macOS keeps a closing window on screen for its own close animation (about 300 ms),
+    /// so waiting for WindowServer delays ours. When an app reports a destroyed element,
+    /// ask it which windows remain and start the animation for the bar window that is
+    /// gone, as a middle-click close does. Anything uncertain falls back to the watch.
+    private var lastCloseProbeAt: [pid_t: CFAbsoluteTime] = [:]
+    nonisolated static let closeProbeInterval: CFAbsoluteTime = 0.5
+
+    /// Apps whose window list has matched the screen exactly at an earlier probe. Only
+    /// these are trusted to name a closed window; others fall back to the close watch.
+    private var axReliablePids: Set<pid_t> = []
+    /// Apps that named a live window as closed are not trusted again until this time.
+    private var axDistrustedUntil: [pid_t: CFAbsoluteTime] = [:]
+    nonisolated static let wrongGuessPenalty: CFAbsoluteTime = 60
+
+    private func closeReportedWindows(pids: Set<pid_t>) {
+        let now = CFAbsoluteTimeGetCurrent()
+        // Space switches, display changes and drags change both lists independently.
+        guard NativeBarView.itemMotionEnabled, !isPollingPausedWhileInactive, !MouseTracker.isDragging,
+              now - lastSpaceChangeAt > 0.6, now - lastScreenParametersChangeAt > 0.6 else { return }
+        lastCloseProbeAt = lastCloseProbeAt.filter { now - $0.value < 5 }
+        axReliablePids = axReliablePids.filter { NSRunningApplication(processIdentifier: $0) != nil }
+        axDistrustedUntil = axDistrustedUntil.filter { $0.value > now }
+        let owners = windowManager.lastOnScreenOwners
+        let pending = pendingWindowCloses.windowIds
+        var probes: [(pid: pid_t, ids: Set<UInt32>)] = []
+        for pid in pids {
+            // Tooltips and menus also report destroyed elements: one probe per app per interval.
+            if let last = lastCloseProbeAt[pid], now - last < Self.closeProbeInterval { continue }
+            let ids = Set(owners.filter { $0.value.pid == pid && knownWindowIds.contains($0.key) && !pending.contains($0.key) }.keys)
+            guard !ids.isEmpty, ids.count <= 16 else { continue }
+            lastCloseProbeAt[pid] = now
+            probes.append((pid, ids))
+        }
+        guard !probes.isEmpty else { return }
+        // AX and WindowServer reads run off the main thread. Frames are read fresh, together.
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let onScreen = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                as? [[CFString: Any]] ?? []
+            var frames: [UInt32: CGRect] = [:]
+            for dict in onScreen {
+                guard let id = (dict[kCGWindowNumber as CFString] as? NSNumber)?.uint32Value,
+                      let bounds = dict[kCGWindowBounds as CFString] as? NSDictionary,
+                      let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { continue }
+                frames[id] = rect
+            }
+            let results = probes.map { probe -> (pid: pid_t, bar: [UInt32: CGRect], remaining: AccessibilityService.AXWindowFrames?) in
+                (probe.pid, frames.filter { probe.ids.contains($0.key) }, AccessibilityService.windowFrames(pid: probe.pid))
+            }
+            await MainActor.run { self?.applyCloseProbes(results) }
+        }
+    }
+
+    private func applyCloseProbes(_ results: [(pid: pid_t, bar: [UInt32: CGRect], remaining: AccessibilityService.AXWindowFrames?)]) {
+        let now = CFAbsoluteTimeGetCurrent()
+        guard !MouseTracker.isDragging, now - lastSpaceChangeAt > 0.6, now - lastScreenParametersChangeAt > 0.6 else { return }
+        var closing = Set<UInt32>()
+        for result in results {
+            guard let remaining = result.remaining, !result.bar.isEmpty else { continue }
+            let visiblyUnpaired = Self.unpairedBarWindows(bar: result.bar, remaining: remaining.visible)
+            let gone = Self.closedWindows(bar: result.bar, visiblyUnpaired: visiblyUnpaired,
+                                          minimized: remaining.minimized, reported: remaining.visible)
+            if visiblyUnpaired?.isEmpty == true {
+                // Trust is earned only by visible windows: a minimized frame can be stale.
+                if axDistrustedUntil[result.pid] == nil { axReliablePids.insert(result.pid) }
+            } else if (visiblyUnpaired?.count ?? 0) > 2 {
+                // Several on-screen windows missing: this app's list cannot be trusted to
+                // name a close. A reported window the bar lacks (a new window, one held by a
+                // pending close) decides nothing.
+                axReliablePids.remove(result.pid)
+            } else if axReliablePids.contains(result.pid) {
+                closing.formUnion(gone)
+            }
+        }
+        // Only windows still on the bar.
+        closing.formIntersection(knownWindowIds.subtracting(pendingWindowCloses.windowIds))
+        guard !closing.isEmpty else { return }
+        let started = CACurrentMediaTime()
+        var guessedOwners: [UInt32: pid_t] = [:]
+        for id in closing {
+            pendingWindowCloses.begin(windowId: id, timeout: Self.reportedCloseHold, now: started)
+            guessedOwners[id] = results.first(where: { $0.bar[id] != nil })?.pid
+        }
+        Log.ui.notice("Close motion reported count=\(closing.count)")
+        renderClosingWindows(closing)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.reportedCloseHold + 0.05) { [weak self] in
+            guard let self else { return }
+            let listed = closing.intersection(self.knownWindowIds)
+            guard !listed.isEmpty else { return }
+            // If the guess was wrong, bring the window back as soon as the hold ends rather
+            // than at the next full enumeration, which can be seconds away when idle.
+            self.markWindowRefreshNeeded(invalidateCaches: true)
+            self.pollAndUpdate(forceRender: false)
+            self.judgeReportedCloses(listed, owners: guessedOwners)
+        }
+    }
+
+    /// A wrongly guessed window stays on screen after its hold. A closed surface can be
+    /// listed again for a moment, so the window must be on screen now and again shortly
+    /// after before its app is distrusted.
+    private func judgeReportedCloses(_ ids: Set<UInt32>, owners: [UInt32: pid_t]) {
+        guard let first = Self.onScreenWindowIds()?.intersection(ids), !first.isEmpty else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.reportedCloseConfirmDelay) { [weak self] in
+            guard let self, let alive = Self.onScreenWindowIds()?.intersection(first),
+                  !alive.isEmpty, alive.isSubset(of: self.knownWindowIds) else { return }
+            let now = CFAbsoluteTimeGetCurrent()
+            for pid in Set(alive.compactMap { owners[$0] }) {
+                self.axReliablePids.remove(pid)
+                self.axDistrustedUntil[pid] = now + Self.wrongGuessPenalty
+            }
+            Log.ui.notice("Close motion reported wrongly count=\(alive.count)")
+        }
+    }
+
+    nonisolated static let reportedCloseConfirmDelay: TimeInterval = 0.5
+
+    nonisolated static let reportedCloseHold: CFTimeInterval = 1.0
+
+    nonisolated static func sameFrame(_ a: CGRect, _ b: CGRect) -> Bool {
+        abs(a.minX - b.minX) <= 4 && abs(a.minY - b.minY) <= 4
+            && abs(a.width - b.width) <= 4 && abs(a.height - b.height) <= 4
+    }
+
+    /// Pairs each visible window the app still reports with its own bar window (by
+    /// WindowServer frame). Nil when one pairs with none: it may have moved, resized,
+    /// zoomed or taken another's frame.
+    nonisolated static func unpairedBarWindows(bar: [UInt32: CGRect], remaining: [CGRect]) -> [UInt32: CGRect]? {
+        var unpaired = bar
+        for frame in remaining {
+            let match = unpaired.filter { sameFrame($0.value, frame) }.min { a, b in
+                let da = abs(a.value.minX - frame.minX) + abs(a.value.minY - frame.minY)
+                let db = abs(b.value.minX - frame.minX) + abs(b.value.minY - frame.minY)
+                return da != db ? da < db : a.key < b.key
+            }
+            guard let match else { return nil }
+            unpaired.removeValue(forKey: match.key)
+        }
+        return unpaired
+    }
+
+    /// Removes bar windows still in their genie animation: a minimized frame pairs with
+    /// one bar window at the same frame. A real close can hide behind a window minimized
+    /// long ago at the same spot; that close then waits for the WindowServer watch.
+    nonisolated static func pairingMinimized(_ unpaired: [UInt32: CGRect], minimized: [CGRect]) -> [UInt32: CGRect] {
+        var unpaired = unpaired
+        for frame in minimized {
+            if let match = unpaired.filter({ sameFrame($0.value, frame) }).min(by: { $0.key < $1.key }) {
+                unpaired.removeValue(forKey: match.key)
+            }
+        }
+        return unpaired
+    }
+
+    /// Bar windows the app no longer reports. More than two missing from the visible list
+    /// is not a close, counted before minimized frames pair, so a stale minimized frame
+    /// cannot bring a short read under the limit. An unpaired window close to any
+    /// reported frame (visible, or minimized: one minimized long ago at the same spot) or
+    /// to a remaining bar window is ambiguous. These cases are left to the WindowServer watch.
+    nonisolated static func closedWindows(bar: [UInt32: CGRect], visiblyUnpaired: [UInt32: CGRect]?,
+                                          minimized: [CGRect], reported: [CGRect]) -> Set<UInt32> {
+        guard let visiblyUnpaired, !visiblyUnpaired.isEmpty, visiblyUnpaired.count <= 2 else { return [] }
+        let unpaired = pairingMinimized(visiblyUnpaired, minimized: minimized)
+        guard !unpaired.isEmpty else { return [] }
+        let paired = bar.filter { unpaired[$0.key] == nil }.values
+        let nearby = Array(paired) + reported + minimized
+        guard !unpaired.values.contains(where: { frame in nearby.contains { sameFrame($0, frame) } }) else { return [] }
+        return Set(unpaired.keys)
+    }
+
+    nonisolated static func closedWindows(bar: [UInt32: CGRect], remaining: [CGRect],
+                                          minimized: [CGRect] = []) -> Set<UInt32> {
+        closedWindows(bar: bar, visiblyUnpaired: unpairedBarWindows(bar: bar, remaining: remaining),
+                      minimized: minimized, reported: remaining)
+    }
+
+    /// After an app reports a destroyed element, WindowServer can keep listing a closed
+    /// window for a moment, so the poll that follows may still see it and the next one is
+    /// up to 2 s away. Watch the on-screen list cheaply (one WindowServer read, no AX) and
+    /// refresh as soon as a window that was on screen at the last poll is gone. Destroyed
+    /// tooltips and menus cost at most these reads, never a full refresh.
+    private let closeFollowUp = WindowRefreshQueue()
+    /// First checks come quickly, later ones every 100 ms.
+    nonisolated static let closeFollowUpDelays: [TimeInterval] = [0.03, 0.07, 0.1]
+    /// Each destroy keeps the watch alive this long, within a cap per watch.
+    nonisolated static let closeWatchExtension: CFAbsoluteTime = 0.5
+    nonisolated static let closeWatchLimit: CFAbsoluteTime = 2.0
+    /// Bar windows that were on screen at the last poll.
+    private var onScreenBarWindowIds: Set<UInt32> = []
+    private var closeWatchStartedAt: CFAbsoluteTime = 0
+    private var closeWatchUntil: CFAbsoluteTime = 0
+    /// A close arrived after the running watch hit its cap. Watch again when it ends.
+    private var closeWatchRestartPending = false
+
+    private func startCloseWatch() {
+        let now = CFAbsoluteTimeGetCurrent()
+        if closeFollowUp.isPending {
+            // Extend a running watch for this close, without postponing its next check.
+            closeWatchUntil = Self.extendedCloseWatch(until: closeWatchUntil, startedAt: closeWatchStartedAt, now: now)
+            if now + Self.closeWatchExtension > closeWatchUntil { closeWatchRestartPending = true }
+            return
+        }
+        closeWatchRestartPending = false
+        closeWatchStartedAt = now
+        closeWatchUntil = now + Self.closeWatchExtension
+        scheduleCloseWatch(step: 0)
+    }
+
+    nonisolated static func extendedCloseWatch(until: CFAbsoluteTime, startedAt: CFAbsoluteTime,
+                                               now: CFAbsoluteTime) -> CFAbsoluteTime {
+        min(max(until, now + closeWatchExtension), startedAt + closeWatchLimit)
+    }
+
+    private func scheduleCloseWatch(step: Int) {
+        guard !isPollingPausedWhileInactive, !onScreenBarWindowIds.isEmpty else { return }
+        guard CFAbsoluteTimeGetCurrent() < closeWatchUntil else {
+            if closeWatchRestartPending {
+                closeWatchRestartPending = false
+                startCloseWatch()
+            }
+            return
+        }
+        let delay = Self.closeFollowUpDelays[min(step, Self.closeFollowUpDelays.count - 1)]
+        closeFollowUp.schedule(after: delay) { [weak self] in
+            guard let self else { return }
+            // A Space switch replaces the whole on-screen list, and WindowServer reads can
+            // stall during it. The Space change refreshes the bar itself.
+            if CFAbsoluteTimeGetCurrent() - self.lastSpaceChangeAt < 0.6 {
+                self.closeWatchRestartPending = false
+                return
+            }
+            let onScreen = Self.onScreenWindowIds()
+            if Self.barWindowVanished(baseline: self.onScreenBarWindowIds, onScreen: onScreen) {
+                // Refreshing updates the baseline. Keep watching for a second close.
+                // Fresh caches let a window minimized through a menu show as minimized.
+                self.markWindowRefreshNeeded(invalidateCaches: true)
+                self.pollAndUpdate(forceRender: false)
+            }
+            self.scheduleCloseWatch(step: step + 1)
+        }
+    }
+
+    /// True when a window that was on screen at the last poll no longer is. Nil means
+    /// the list could not be read, which never triggers a refresh.
+    nonisolated static func barWindowVanished(baseline: Set<UInt32>, onScreen: Set<UInt32>?) -> Bool {
+        guard let onScreen, !onScreen.isEmpty else { return false }
+        return !baseline.isSubset(of: onScreen)
+    }
+
+    nonisolated static func onScreenWindowIds() -> Set<UInt32>? {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+            as? [[CFString: Any]] else { return nil }
+        return Set(list.compactMap { ($0[kCGWindowNumber as CFString] as? NSNumber)?.uint32Value })
+    }
+
+    /// Processes that just reported window destruction over AX, or quit.
+    private var recentWindowDestroyPids: [pid_t: CFAbsoluteTime] = [:]
+    nonisolated static let windowDestroySignalTTL: CFAbsoluteTime = 1.5
+
+    nonisolated static func isLiveWindowOwner(_ pid: pid_t, destroying: [pid_t: CFAbsoluteTime]) -> Bool {
+        guard pid > 0, destroying[pid] == nil else { return false }
+        return NSRunningApplication(processIdentifier: pid).map { !$0.isTerminated } ?? false
+    }
+
+    private func noteWindowDestroySources(_ pids: some Sequence<pid_t>) {
+        let now = CFAbsoluteTimeGetCurrent()
+        for pid in pids where pid > 0 { recentWindowDestroyPids[pid] = now }
+    }
+
+    private func renderClosingWindows(_ candidates: Set<UInt32>, verifySince: CFAbsoluteTime? = nil) {
+        guard !candidates.isEmpty, NativeBarView.itemMotionEnabled else { renderUI(); return }
+        let bars = panelManager.allPanels.map(\.barView).filter {
+            $0.window?.isVisible == true && $0.closingWindow(in: candidates) != nil
+        }
+        guard !bars.isEmpty else { renderUI(); return }
+        var closing = candidates
+        var listedIds = Set<UInt32>()
+        if let verifySince {
+            guard let existing = windowManager.existingWindowOwners(in: candidates, since: verifySince) else {
+                renderUI()
+                return
+            }
+            // A missing window that WindowServer still lists may only have moved to
+            // another Space. While an app quits, its windows linger in that list for
+            // a moment, so trust a fresh AX destroy event or a finished process.
+            let now = CFAbsoluteTimeGetCurrent()
+            recentWindowDestroyPids = recentWindowDestroyPids.filter { now - $0.value < Self.windowDestroySignalTTL }
+            let stillOpen = existing.filter { _, pid in
+                Self.isLiveWindowOwner(pid, destroying: recentWindowDestroyPids)
+            }
+            closing.subtract(stillOpen.keys)
+            listedIds = Set(existing.keys)
+            let sinceDestroy = recentWindowDestroyPids.values.max().map { Int((now - $0) * 1000) } ?? -1
+            for (id, pid) in stillOpen {
+                let app = NSRunningApplication(processIdentifier: pid)
+                Log.ui.notice("Close motion still listed window=\(id) bundle=\(app?.bundleIdentifier ?? "?", privacy: .public) hidden=\(app?.isHidden == true) active=\(app?.isActive == true)")
+            }
+            Log.ui.notice("Close motion candidates=\(candidates.count) listed=\(existing.count) still_open=\(stillOpen.count) bars=\(bars.count) since_destroy_ms=\(sinceDestroy)")
+        }
+        // WindowServer can list a closing surface again for a moment. Keep a verified
+        // close off the bar through that settle window so it cannot flicker back.
+        if verifySince != nil {
+            let now = CACurrentMediaTime()
+            // Hold only windows WindowServer no longer lists at all. A listed one may
+            // just have left the current Space and must come back as soon as it returns.
+            for id in closing where !listedIds.contains(id) && bars.contains(where: { $0.closingWindow(in: [id]) != nil }) {
+                pendingWindowCloses.begin(windowId: id, timeout: 0.6, now: now)
+            }
+        }
+        let transitions = bars.compactMap { $0.prepareClose(in: closing) }
+        renderUI()
+        for transition in transitions { transition(config.animationProfile) }
+    }
+
     private func closeWindowOptimistically(windowId: UInt32) {
         let startedAt = CACurrentMediaTime()
         pendingWindowCloses.begin(windowId: windowId, timeout: 2.0, now: startedAt)
@@ -2156,7 +2743,7 @@ final class EventLoop {
             "middle_close_optimistic_render",
             thresholdMs: 16
         ) {
-            renderUI()
+            renderClosingWindows([windowId])
         }
         let optimisticRenderMs = (CACurrentMediaTime() - startedAt) * 1000
 
@@ -2228,7 +2815,8 @@ final class EventLoop {
         }
         if !plan.windowOrder.isEmpty {
             _ = windowStateStore.applyPreferredWindowOrder(plan.windowOrder)
-            userState.updateWindowOrder(windowStateStore.getWindows().map(\.id.raw))
+            windowOrderBook.applyVisibleOrder(windowStateStore.getWindows().map(\.id.raw))
+            userState.updateWindowOrder(windowOrderBook.order)
         }
         if !plan.appOrder.isEmpty {
             userState.updateOrder(plan.appOrder)
@@ -2538,6 +3126,7 @@ final class EventLoop {
         case .close:
             if case .window(let id, _, _, _, _, _, _) = item {
                 guard ensureAccessibilityTrusted() else { return }
+                // The regular removal path animates after the window is gone.
                 AccessibilityService.closeWindow(windowId: id.raw)
             }
         case .pin:
@@ -3057,6 +3646,42 @@ final class EventLoop {
         }
     }
 
+    // MARK: - Window Commands
+
+    /// QuickHUD (and any local caller) runs window commands by name with a
+    /// distributed notification: object = WindowCommand raw value, e.g. "left_third".
+    /// Same-user, no permission prompt, delivered immediately even while inactive.
+    private var externalWindowCommands: ExternalWindowCommandReceiver?
+
+    private func listenForExternalWindowCommands() {
+        guard externalWindowCommands == nil else { return }
+        externalWindowCommands = ExternalWindowCommandReceiver { [weak self] command in
+            guard let self, self.config.windowCommandsEnabled else { return }
+            _ = self.windowCommandService?.perform(command)
+        }
+    }
+
+    private func configureWindowCommands() {
+        listenForExternalWindowCommands()
+        if windowCommandService == nil {
+            guard config.windowCommandsEnabled else { return }
+            windowCommandService = WindowCommandService(
+                placementBoundsProvider: { [weak self] in
+                    guard let self else { return [:] }
+                    return AccessibilityService.windowPlacementBoundsByDisplayId(
+                        panels: self.taskbarPanelInfosForWindowPlacement()
+                    )
+                },
+                configProvider: { [weak self] in self?.config ?? Config() }
+            )
+        }
+        windowCommandService?.zones.onChange = { [weak self] in self?.renderUI() }
+        windowCommandService?.configure(with: config)
+        if config.windowCommandsEnabled, !AXIsProcessTrusted() {
+            Log.ui.error("Window commands need Accessibility permission")
+        }
+    }
+
     // MARK: - Native Switcher
 
     private func configureSwitcherHotkey() {
@@ -3101,10 +3726,9 @@ final class EventLoop {
 
     private func shouldHandleSwitcherHotkeyPressFastPath() -> Bool {
         guard config.switcherEnabled else { return false }
-        if switcherPanel?.isVisible == true {
-            return !switcherEntries.isEmpty
-        }
-        return !windowStateStore.getWindows().isEmpty
+        // A fading panel remains visible after its session has ended. A
+        // second quick press should open a new session instead of escaping.
+        return !switcherEntries.isEmpty || !windowStateStore.windows.isEmpty
     }
 
     private func handleSwitcherHotkeyPressed(direction: Int = 1) -> Bool {
@@ -3172,7 +3796,10 @@ final class EventLoop {
     }
 
     private func currentSwitcherCandidateWindows() -> [WindowInfo] {
-        Self.switcherCandidateWindows(
+        if config.switcherWindowScope == .allDisplays || cachedFocusDisplayId == nil {
+            return windowStateStore.logicalWindows()
+        }
+        return Self.switcherCandidateWindows(
             windows: windowStateStore.getWindows(),
             scope: config.switcherWindowScope,
             focusDisplayId: cachedFocusDisplayId
@@ -3191,8 +3818,8 @@ final class EventLoop {
                 aspectRatio: aspectRatio
             )
             let icon = iconCache.getIcon(bundleId: info.bundleId.raw)
-            let thumbnail = config.switcherThumbnailsEnabled ? thumbnailService.cachedThumbnail(
-                windowId: CGWindowID(info.id.raw), targetSizePoints: targetSize, includeLastGood: true
+            let thumbnail = config.switcherThumbnailsEnabled ? thumbnailService.firstFrame(
+                windowId: CGWindowID(info.id.raw), targetSizePoints: targetSize
             ) : icon
             return WindowSwitcherPanel.Entry(
                 windowId: info.id.raw,
@@ -3219,12 +3846,28 @@ final class EventLoop {
         return "\(layoutStyle.rawValue)|\(glassStyle.rawValue)|\(ids)"
     }
 
+    private var prewarmInputs: PrewarmInputs {
+        PrewarmInputs(
+            revision: windowStateStore.revision, mru: switcherMRUWindowIds,
+            focused: cachedFocusInfo.windowId ?? windowManager.lastFrontmostWindowId,
+            display: config.switcherWindowScope == .focusedDisplay ? cachedFocusDisplayId : nil,
+            layout: config.switcherLayoutStyle, glass: config.glassStyle
+        )
+    }
+
     private func scheduleSwitcherPrewarm() {
-        guard config.switcherEnabled, config.switcherThumbnailsEnabled,
+        guard !isPollingPausedWhileInactive, config.switcherEnabled, config.switcherThumbnailsEnabled,
               !isSwitcherThumbnailPrewarmDisabledByEnv,
               switcherPanel?.isVisible != true else { return }
-        switcherPrewarmWorkItem?.cancel()
+        // Pending work reads the latest state. Repeated AX notifications
+        // must not keep pushing the first capture further into the future.
+        guard switcherPrewarmWorkItem == nil,
+              lastVisitedSwitcherWindow != nil || completedPrewarmInputs != prewarmInputs else { return }
         let now = CFAbsoluteTimeGetCurrent()
+        if lastVisitedSwitcherWindow == nil, deferredPrewarmInputs == prewarmInputs,
+           now >= lastSwitcherPrewarmAt, now - lastSwitcherPrewarmAt < Self.switcherPrewarmActivityInterval {
+            return
+        }
         let delay = Self.switcherPrewarmDelay(
             now: now,
             lastSwitcherEndedAt: lastSwitcherEndedAt,
@@ -3247,13 +3890,21 @@ final class EventLoop {
             scheduleSwitcherPrewarm()
             return
         }
+        let inputs = prewarmInputs
+        deferredPrewarmInputs = nil
         let windows = Self.orderedSwitcherWindows(
             windows: currentSwitcherCandidateWindows(),
             mruWindowIds: switcherMRUWindowIds
         )
-        guard !windows.isEmpty else { return }
+        let visited = lastVisitedSwitcherWindow
+        lastVisitedSwitcherWindow = nil
+        guard !windows.isEmpty else {
+            switcherPrewarmSignature = ""
+            completedPrewarmInputs = inputs
+            return
+        }
 
-        let focusedId = cachedFocusInfo.windowId ?? windowManager.lastFrontmostWindowId
+        let focusedId = inputs.focused
         let selected = Self.initialSwitcherSelectedIndex(
             entries: windows,
             focusedWindowId: focusedId,
@@ -3269,24 +3920,56 @@ final class EventLoop {
             selectedIndex: selected
         )
         let now = CFAbsoluteTimeGetCurrent()
+        // A held session is cache-only. A card beyond the first eight may
+        // never have been captured. Repair one actual miss after closing.
+        if let visited, let info = windows.first(where: { $0.id.raw == visited }) {
+            let size = WindowSwitcherPanel.thumbnailTargetSize(
+                layoutStyle: config.switcherLayoutStyle, selected: true,
+                aspectRatio: WindowSwitcherPanel.aspectRatio(for: info.bounds)
+            )
+            if thumbnailService.cachedThumbnail(windowId: visited, targetSizePoints: size) == nil {
+                let scale = NSScreen.screens.first { $0.displayId == info.monitorId.raw }?.backingScaleFactor ?? 2
+                thumbnailService.prefetchWindowThumbnail(
+                    windowId: visited, targetSizePoints: size, screenScale: scale,
+                    reuseImagesYoungerThan: thumbnailService.prewarmReuseAge
+                )
+            }
+        }
+        let activityChanged = activitySignature != switcherPrewarmActivitySignature
         guard Self.shouldRunSwitcherPrewarm(
             windowSetChanged: signature != switcherPrewarmSignature,
-            activityChanged: activitySignature != switcherPrewarmActivitySignature,
+            activityChanged: activityChanged,
             now: now,
             lastPrewarmAt: lastSwitcherPrewarmAt
-        ) else { return }
+        ) else {
+            // Rate-limited changes still need a pass once the interval elapses.
+            if activityChanged { deferredPrewarmInputs = inputs }
+            else { completedPrewarmInputs = inputs }
+            return
+        }
 
-        let panel = ensureSwitcherPanel()
-        panel.setAnimationProfile(config.animationProfile)
         let targetScreen = targetScreenForSwitcherSelection(entries: windows, selectedIndex: selected)
-        panel.prewarm(
-            entries: makeSwitcherPanelEntries(windows: windows, selectedIndex: selected),
-            selectedIndex: selected,
-            on: targetScreen
-        )
+        // Only build views for a changed inventory. Selection and MRU changes
+        // need fresh captures, but show() will position the cards on demand.
+        if signature != switcherPrewarmSignature || switcherPanel == nil {
+            let panel = ensureSwitcherPanel()
+            panel.setAnimationProfile(config.animationProfile)
+            panel.prewarm(
+                entries: windows.map { info in
+                    WindowSwitcherPanel.Entry(
+                        windowId: info.id.raw, title: info.title.isEmpty ? info.appName : info.title,
+                        appName: info.appName, icon: nil, thumbnail: nil,
+                        aspectRatio: WindowSwitcherPanel.aspectRatio(for: info.bounds),
+                        isDimmed: info.isHidden || info.isMinimized
+                    )
+                },
+                selectedIndex: selected, on: targetScreen
+            )
+        }
         prefetchSwitcherThumbnails(windows: windows, selectedIndex: selected, targetScreen: targetScreen)
         switcherPrewarmSignature = signature
         switcherPrewarmActivitySignature = activitySignature
+        completedPrewarmInputs = inputs
         lastSwitcherPrewarmAt = now
     }
 
@@ -3331,7 +4014,7 @@ final class EventLoop {
         let windows = currentSwitcherCandidateWindows()
         if windows.isEmpty { return false }
 
-        let focusedId = AccessibilityService.focusedWindowId() ?? AccessibilityService.frontmostWindowIdForFrontmostApp()
+        let focusedId = AccessibilityService.focusedWindowId()
         switcherMRUWindowIds = Self.updatedSwitcherMRUOrder(
             previous: switcherMRUWindowIds,
             focusedWindowId: focusedId,
@@ -3348,6 +4031,13 @@ final class EventLoop {
         )
 
         let sessionToken = switcherSession.beginSession()
+        if config.switcherThumbnailsEnabled {
+            thumbnailService.onPrewarmImage = { [weak self] id, image in
+                guard let self, self.switcherSession.isCurrentToken(sessionToken),
+                      self.switcherPanel?.isVisible == true else { return }
+                self.switcherPanel?.updateThumbnail(windowId: id, image: image)
+            }
+        }
         refreshSwitcherPanel(sessionToken: sessionToken)
         if scheduleCommit {
             scheduleSwitcherCommit(primary: switcherSession.shouldSchedulePrimaryCommit)
@@ -3607,6 +4297,7 @@ final class EventLoop {
     }
 
     private func hideSwitcher(commitSelection: Bool) {
+        thumbnailService.onPrewarmImage = nil
         switcherCommitWorkItem?.cancel()
         switcherCommitWorkItem = nil
         switcherThumbnailWorkItem?.cancel()
@@ -3616,6 +4307,9 @@ final class EventLoop {
         invalidateThumbnailRequests(for: ThumbnailCaptureContext.switcher.producer)
         lastSwitcherEndedAt = CFAbsoluteTimeGetCurrent()
 
+        if config.switcherThumbnailsEnabled, switcherEntries.indices.contains(switcherSelectedIndex) {
+            lastVisitedSwitcherWindow = switcherEntries[switcherSelectedIndex].id.raw
+        }
         if commitSelection,
            switcherSelectedIndex >= 0,
            switcherSelectedIndex < switcherEntries.count {
@@ -3656,7 +4350,7 @@ final class EventLoop {
     }
 
     private func handleSwitcherLocalEvent(_ event: NSEvent) -> Bool {
-        guard switcherPanel?.isVisible == true else { return false }
+        guard !switcherEntries.isEmpty, switcherPanel?.isVisible == true else { return false }
 
         switch event.type {
         case .keyDown:
@@ -3710,6 +4404,22 @@ final class EventLoop {
             return window.convertToScreen(rect).origin
         }
         return NSEvent.mouseLocation
+    }
+
+    // MARK: - Process Inspector
+
+    private func openInspector(_ metric: SystemIndicatorMetric) {
+        let companion = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/LiquidScope.app")
+        guard FileManager.default.isExecutableFile(atPath: companion.appendingPathComponent("Contents/MacOS/LiquidScope").path),
+              let route = URL(string: "liquidscope://" + (metric == .ram ? "memory" : metric.rawValue)) else {
+            AccessibilityService.launchApp(bundleId: "com.apple.ActivityMonitor")
+            return
+        }
+        NSWorkspace.shared.open([route], withApplicationAt: companion, configuration: .init()) { _, error in
+            if error != nil {
+                Task { @MainActor in AccessibilityService.launchApp(bundleId: "com.apple.ActivityMonitor") }
+            }
+        }
     }
 
     // MARK: - Plugin Tile Cards
@@ -4116,15 +4826,10 @@ final class EventLoop {
             guard self.previewHoveredWindowIdByDisplay[displayId] == windowId else { return }
             guard let screen else { return }
 
-            let title: String
-            if let info = self.windowStateStore.getWindows().first(where: { $0.id.raw == windowId }) {
-                title = info.title.isEmpty ? info.appName : info.title
-            } else {
-                title = "\(windowId)"
-            }
+            guard let info = self.windowStateStore.windows[WindowId(windowId)] else { return }
+            let title = info.title.isEmpty ? info.appName : info.title
 
             let aspectFromBounds: CGFloat? = {
-                guard let info = self.windowStateStore.getWindows().first(where: { $0.id.raw == windowId }) else { return nil }
                 guard info.bounds.width > 20, info.bounds.height > 20 else { return nil }
                 let a = info.bounds.width / info.bounds.height
                 if !a.isFinite || a <= 0 { return nil }
@@ -4142,10 +4847,9 @@ final class EventLoop {
                 return CGSize(width: w, height: imageH)
             }()
             let scale = screen.backingScaleFactor
-            let cachedImage = self.thumbnailService.cachedThumbnail(
+            let cachedImage = self.thumbnailService.firstFrame(
                 windowId: CGWindowID(windowId),
-                targetSizePoints: targetSizePoints,
-                includeLastGood: true
+                targetSizePoints: targetSizePoints
             )
 
             // First paint should use the best retained image we have; SCK refreshes can
@@ -4170,19 +4874,18 @@ final class EventLoop {
             ) { [weak self] image in
                 guard let self else { return }
                 guard self.previewHoveredWindowIdByDisplay[displayId] == windowId else { return }
-                // When we have a captured image, prefer its actual aspect ratio to
-                // avoid slight mismatch/letterboxing for windows whose bounds are
-                // reported inaccurately. If capture failed, keep the bounds aspect.
-                let aspect: CGFloat? = (image == nil) ? aspectFromBounds : nil
+                guard let image, image !== cachedImage else { return }
+                // A new image supplies its own aspect ratio. On failure the
+                // initial paint already has the retained image or bounds.
                 self.showPreview(
                     displayId: displayId,
                     theme: theme,
                     anchorRect: anchorRect,
                     screen: screen,
                     position: panelPosition,
-                    image: image ?? cachedImage,
+                    image: image,
                     title: title,
-                    aspectRatio: aspect
+                    aspectRatio: nil
                 )
             }
         }
@@ -4447,10 +5150,9 @@ final class EventLoop {
             let title = w.title.isEmpty ? w.appName : w.title
             let isDimmed = w.isHidden || w.isMinimized
             guard let targetSizePoints = panel.thumbnailTargetSize(windowId: windowId) else { continue }
-            let cachedImage = thumbnailService.cachedThumbnail(
+            let cachedImage = thumbnailService.firstFrame(
                 windowId: CGWindowID(windowId),
-                targetSizePoints: targetSizePoints,
-                includeLastGood: true
+                targetSizePoints: targetSizePoints
             )
             if let cachedImage {
                 panel.updateThumbnail(windowId: windowId, image: cachedImage, title: title, isDimmed: isDimmed)
@@ -4464,9 +5166,10 @@ final class EventLoop {
             ) { [weak self] image in
                 guard let self else { return }
                 guard self.groupPreviewActiveKeyByDisplay[displayId] == key else { return }
+                guard let image, image !== cachedImage else { return }
                 self.groupPreviewPanelByDisplay[displayId]?.updateThumbnail(
                     windowId: windowId,
-                    image: image ?? cachedImage,
+                    image: image,
                     title: title,
                     isDimmed: isDimmed
                 )
@@ -4514,10 +5217,9 @@ final class EventLoop {
                   let targetSizePoints = panel.thumbnailTargetSize(windowId: windowId) else { continue }
             let title = window.title.isEmpty ? window.appName : window.title
             let isDimmed = window.isHidden || window.isMinimized
-            let cachedImage = thumbnailService.cachedThumbnail(
+            let cachedImage = thumbnailService.firstFrame(
                 windowId: CGWindowID(windowId),
-                targetSizePoints: targetSizePoints,
-                includeLastGood: true
+                targetSizePoints: targetSizePoints
             )
             if let cachedImage {
                 panel.updateThumbnail(
@@ -4537,6 +5239,7 @@ final class EventLoop {
             ) { [weak self] image in
                 guard let self else { return }
                 guard self.groupPreviewActiveKeyByDisplay[displayId] == key else { return }
+                if cachedImage != nil && (image == nil || image === cachedImage) { return }
                 self.groupPreviewPanelByDisplay[displayId]?.updateThumbnail(
                     windowId: windowId,
                     image: image ?? cachedImage,
@@ -4593,7 +5296,8 @@ final class EventLoop {
         } else if key.hasPrefix("app:") {
             userState.updateGroupPreviewOrder(key: key, orderedWindowIds: orderedWindowIds)
             if windowStateStore.reorderSubset(orderedWindowIds: orderedWindowIds) {
-                userState.updateWindowOrder(windowStateStore.getWindows().map(\.id.raw))
+                windowOrderBook.applyVisibleOrder(windowStateStore.getWindows().map(\.id.raw))
+                userState.updateWindowOrder(windowOrderBook.order)
                 renderUI()
             }
         }
@@ -4707,7 +5411,7 @@ final class EventLoop {
     }
 
     private func syncThumbnailLifecycleToLiveWindowIds(_ liveWindowIds: Set<UInt32>) {
-        thumbnailService.pruneToLiveWindowIds(Set(liveWindowIds.map { CGWindowID($0) }))
+        thumbnailService.pruneToLiveWindowIds(liveWindowIds)
     }
 
     private func invalidateThumbnailRequests(for producer: WindowThumbnailService.ThumbnailProducer) {
@@ -5153,7 +5857,11 @@ final class EventLoop {
         config = Config.load(fallback: previousConfig)
         if config.switcherThumbnailsEnabled != previousConfig.switcherThumbnailsEnabled {
             switcherPrewarmWorkItem?.cancel()
+            switcherPrewarmWorkItem = nil
             switcherPrewarmSignature = ""
+            completedPrewarmInputs = nil
+            deferredPrewarmInputs = nil
+            lastVisitedSwitcherWindow = nil
             invalidateThumbnailRequests(for: .prewarm)
             switcherPanel?.close()
             switcherPanel = nil
@@ -5169,6 +5877,7 @@ final class EventLoop {
         fullscreenRevealedDisplayIds.removeAll()
         fullscreenPriorSidebarPresentationByDisplay.removeAll()
         configureSwitcherHotkey()
+        configureWindowCommands()
         configureDisplayReconfigurationObserver()
         scheduleAXObserverRefresh(delay: 0.25)
         markWindowRefreshNeeded(invalidateCaches: true)
@@ -5234,6 +5943,7 @@ final class EventLoop {
     }
 
     private func refreshAXObserverState() {
+        guard !isPollingPausedWhileInactive else { return }
         let axEnabled = AXIsProcessTrusted() && !isAXQueriesDisabledByEnv
         if axEnabled {
             if isAXObserverActive {
@@ -5260,6 +5970,11 @@ final class EventLoop {
     }
 
     private func handleAXEventBatch(_ batch: AXObserverService.EventBatch) {
+        if batch.reasons.contains(.windowDestroyed) {
+            noteWindowDestroySources(batch.sourcePids)
+            closeReportedWindows(pids: batch.destroySourcePids)
+            startCloseWatch()
+        }
         if Self.shouldCancelWindowLayoutMemoryRestoreForUserDrag(
             isRestoreActive: isWindowLayoutMemoryRestoreActive,
             observedGeometryChangeWhilePrimaryButtonDown:
@@ -5267,21 +5982,39 @@ final class EventLoop {
         ) {
             cancelWindowLayoutMemoryRestoreForUserDrag()
         }
-        markWindowRefreshNeeded(invalidateCaches: batch.invalidatesEnumerationCaches)
+        if let sources = batch.creationSources {
+            windowManager.invalidateCreationSources(sources)
+        } else if batch.invalidatesEnumerationCaches {
+            windowManager.invalidateEnumerationCaches()
+        }
         if batch.triggersWindowAdjustmentCheck {
             pendingAXWindowAdjustmentCheck = true
         }
-        scheduleWorkspaceRefresh()
+        if batch.requiresImmediateRefresh {
+            panelManager.videoProbes.invalidate(sources: batch.sourcePids)
+        }
+        retryFinderCreationIfNeeded(batch)
+        scheduleWorkspaceRefresh(immediate: batch.requiresImmediateRefresh)
     }
 
     // MARK: - Space Key Cache
 
-    private func refreshSpaceKeyCache(displayIds: [CGDirectDisplayID], completion: (() -> Void)? = nil) {
+    private func refreshSpaceKeyCache(displayIds: [CGDirectDisplayID], previewFullscreen: Bool = false,
+                                      completion: (() -> Void)? = nil) {
         guard !displayIds.isEmpty else {
             completion?()
             return
         }
 
+        let oldDesktops = windowCommandService?.zones.desktops
+        let desktopSnapshot = DesktopLayout.read()
+        if panelManager.updateNativeFullscreen(
+            desktopSnapshot, preview: previewFullscreen && !config.showBarInFullscreen
+        ) {
+            markWindowRefreshNeeded(invalidateCaches: false)
+        }
+        windowCommandService?.zones.refreshDesktops(desktopSnapshot)
+        let desktopsChanged = oldDesktops != windowCommandService?.zones.desktops
         let previousSuppressedDisplays = Set(
             cachedCurrentSpaceInfoByDisplay.compactMap { displayId, info in
                 PanelManager.shouldSuppressTaskbar(
@@ -5321,7 +6054,7 @@ final class EventLoop {
 
             // Per-space pins depend on Space key state; fullscreen suppression depends on
             // current space type. Either change needs an immediate UI pass.
-            if self.config.pinnedAppsScope == .perSpace || currentSuppressedDisplays != previousSuppressedDisplays {
+            if desktopsChanged || self.config.pinnedAppsScope == .perSpace || currentSuppressedDisplays != previousSuppressedDisplays {
                 self.renderUI()
             }
             completion?()
@@ -5379,6 +6112,8 @@ final class EventLoop {
     /// Forces an immediate re-poll to get the correct window set for the current
     /// space, and resumes all display links in case they paused during transition.
     private func handleSpaceChange() {
+        panelManager.videoProbes.reset()
+        panelManager.fullscreenProbes.reset()
         // Expanded tab group overlays should not persist across Space transitions.
         hideAllTabGroupOverlays()
         hideAllPreviews()
@@ -5392,14 +6127,13 @@ final class EventLoop {
         spaceChangeToken &+= 1
         let token = spaceChangeToken
 
-        // Space transitions can leave retained layer presentation stale; refresh + force sync.
-        for panel in panelManager.allPanels {
+        // The full inventory is deliberately deferred during a swipe. Reuse the
+        // first Space read now so a native fullscreen transition needn't wait.
+        refreshSpaceKeyCache(displayIds: panelManager.allDisplayIds, previewFullscreen: true)
+        for panel in panelManager.allPanels where !panel.isSpaceSuppressed {
             panel.refreshRetainedLayers()
             renderer.forceRedraw(displayId: panel.displayId)
         }
-
-        // Immediate poll.
-        pollAndUpdate(forceRender: true)
         panelManager.resumeAllDisplayLinks()
 
         // Burst re-polling: CGWindowList can transiently return 0 windows during
@@ -5415,7 +6149,7 @@ final class EventLoop {
 
         // Refresh per-display Space keys after the transition settles. This keeps
         // per-space pinned apps accurate without doing extra work during swipe.
-        let keyRefreshDelays: [TimeInterval] = [0.0, 0.25, 0.75]
+        let keyRefreshDelays: [TimeInterval] = [0.25, 0.75]
         for delay in keyRefreshDelays {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                 guard let self else { return }
@@ -5430,6 +6164,9 @@ final class EventLoop {
     // MARK: - Screen Change
 
     func handleScreenParametersChanged() {
+        resumeIfStillPausedWithoutCause()
+        panelManager.videoProbes.reset()
+        panelManager.fullscreenProbes.reset()
         hideAllTabGroupOverlays()
         hideAllPreviews()
         hidePluginCard()
@@ -5462,6 +6199,7 @@ final class EventLoop {
         }
 
         scheduleWindowLayoutMemoryRestorePasses(token: token)
+        scheduleStrandedWindowRescue(token: token)
 
         PerformanceMonitor.shared.recordDiagnosticSnapshot(
             "screen_change",
@@ -5470,6 +6208,47 @@ final class EventLoop {
             "token=\(token) displays_before=\(displayCountBeforeReconcile) suppress_adjust_ms=\(Self.fmt2(Self.screenChangeAdjustmentSuppression * 1000.0))"
         }
         Log.event.info("Screen parameters changed — scheduled panel recovery and suppressed window adjustment")
+    }
+
+    /// After a display change has settled and layout memory has had its turn (its last
+    /// pass is at 36 s), move windows left with their centre on no display back onto one.
+    nonisolated static let strandedWindowRescueDelay: TimeInterval = 40
+
+    /// Display areas seen before the latest changes. Only areas a display left are rescued.
+    private var knownDisplayBounds = AccessibilityService.currentDisplayBoundsById()
+    private var vacatedDisplayAreas: [CGRect] = []
+
+    private func scheduleStrandedWindowRescue(token: UInt64) {
+        let current = AccessibilityService.currentDisplayBoundsById()
+        // Several changes can arrive in one burst. Keep every area vacated since the last rescue.
+        vacatedDisplayAreas += AccessibilityService.vacatedDisplayAreas(before: knownDisplayBounds, after: current)
+        knownDisplayBounds = current
+        guard config.adjustWindowsForTaskbar || config.experimentalWindowLayoutMemoryEnabled else {
+            vacatedDisplayAreas = []
+            return
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.strandedWindowRescueDelay) { [weak self] in
+            guard let self, self.screenChangeToken == token else { return }
+            // This rescue consumes the areas whether or not it runs. A later change
+            // records its own.
+            let vacated = self.vacatedDisplayAreas
+            self.vacatedDisplayAreas = []
+            guard self.config.adjustWindowsForTaskbar || self.config.experimentalWindowLayoutMemoryEnabled,
+                  !self.isPollingPausedWhileInactive else { return }
+            let moved = PerformanceMonitor.shared.measureSegment("stranded_window_rescue", thresholdMs: 50.0) {
+                AccessibilityService.rescueStrandedWindows(
+                    placementBoundsByDisplayId: AccessibilityService.windowPlacementBoundsByDisplayId(
+                        panels: self.taskbarPanelInfosForWindowPlacement()
+                    ),
+                    vacated: vacated
+                )
+            }
+            Log.event.info("Stranded window rescue after display change moved=\(moved)")
+            if moved > 0 {
+                self.markWindowRefreshNeeded(invalidateCaches: true)
+                self.pollAndUpdate(forceRender: true)
+            }
+        }
     }
 
     private func scheduleWindowLayoutMemoryRestorePasses(token: UInt64) {
@@ -5485,7 +6264,12 @@ final class EventLoop {
                 guard self.config.experimentalWindowLayoutMemoryEnabled else { return }
 
                 let summary = self.windowLayoutMemoryService.restoreAfterDisplayChangeIfPossible(
-                    minStableDuration: Self.windowLayoutMemoryTopologyStableDuration
+                    minStableDuration: Self.windowLayoutMemoryTopologyStableDuration,
+                    placementBoundsByDisplayId: self.config.adjustWindowsForTaskbar
+                        ? AccessibilityService.windowPlacementBoundsByDisplayId(
+                            panels: self.taskbarPanelInfosForWindowPlacement()
+                        )
+                        : [:]
                 )
                 PerformanceMonitor.shared.recordDiagnosticSnapshot(
                     "window_layout_memory_restore_pass",
@@ -5503,6 +6287,8 @@ final class EventLoop {
                         self.windowLayoutMemoryService.clear()
                     } else if summary.reason == "partial" || summary.reason == "attempted" {
                         self.windowLayoutMemoryService.finishRestoreSequence()
+                    } else if self.windowLayoutMemoryService.discardSnapshotIfUnreachable(reason: summary.reason) {
+                        Log.event.info("Window layout memory discarded unreachable snapshot id=\(summary.snapshotID ?? 0) reason=\(summary.reason)")
                     }
                     self.isWindowLayoutMemoryRestoreActive = false
                     self.windowLayoutMemoryRestoreWorkItems.removeAll()
@@ -5534,15 +6320,15 @@ final class EventLoop {
 
     private func cancelWindowLayoutMemoryRestoreForUserDrag() {
         cancelWindowLayoutMemoryRestoreWorkItems()
-        windowLayoutMemoryService.clear()
+        let cleared = windowLayoutMemoryService.clearAfterUserDrag()
         lastWindowLayoutMemoryStableCaptureAt = CFAbsoluteTimeGetCurrent()
         PerformanceMonitor.shared.recordDiagnosticSnapshot(
             "window_layout_memory_restore_sequence",
             minIntervalSeconds: 0
         ) {
-            "result=cancelled reason=user_drag"
+            "result=cancelled reason=user_drag snapshot_retained=\(!cleared)"
         }
-        Log.event.info("Window layout memory recovery cancelled because the user moved a window")
+        Log.event.info("Window layout memory recovery cancelled because the user moved a window snapshot_retained=\(!cleared)")
     }
 
     private func maybeRefreshWindowLayoutMemoryStableSnapshot(
@@ -6137,9 +6923,17 @@ final class EventLoop {
     // MARK: - Window Adjustment
 
     private func adjustWindows(onScreenWindowList: [[CFString: Any]]? = nil) {
-        let fullscreenDisplayIds = panelManager.appFullscreenDisplayIds
-            .union(panelManager.mediaFullscreenDisplayIds)
-        let panelInfos = panelManager.allPanels.compactMap { panel -> AccessibilityService.PanelInfo? in
+        AccessibilityService.adjustWindowsForTaskbar(
+            panels: taskbarPanelInfosForWindowPlacement(),
+            windowList: onScreenWindowList
+        )
+    }
+
+    /// Panels that reserve screen space, skipping displays where an app is fullscreen.
+    private func taskbarPanelInfosForWindowPlacement() -> [AccessibilityService.PanelInfo] {
+        let fullscreenDisplayIds = panelManager.coveredFullscreenDisplayIds
+            .union(panelManager.fullscreenProbes.pending)
+        return panelManager.allPanels.compactMap { panel -> AccessibilityService.PanelInfo? in
             guard !fullscreenDisplayIds.contains(panel.displayId) else { return nil }
             return AccessibilityService.PanelInfo(
                 displayId: panel.displayId,
@@ -6147,7 +6941,6 @@ final class EventLoop {
                 position: panel.position
             )
         }
-        AccessibilityService.adjustWindowsForTaskbar(panels: panelInfos, windowList: onScreenWindowList)
     }
 
     // MARK: - Helpers
@@ -6156,29 +6949,7 @@ final class EventLoop {
         if let rendered = renderedItemsByDisplay[displayId] {
             return rendered
         }
-        switch config.windowDisplayMode {
-        case .perDisplay:
-            return currentItems.filter { item in
-                if let sid = item.screenId { return sid == displayId }
-                return true
-            }
-        case .allWindows:
-            return currentItems.filter { item in
-                if case .pinnedApp(_, let sid) = item {
-                    return sid == displayId
-                }
-                if case .pluginTile(_, _, _, _, _, let sid) = item {
-                    return sid == displayId
-                }
-                if case .launcher(let sid) = item {
-                    return sid == displayId
-                }
-                if case .tabGroup(_, _, _, _, _, _, _, let sid) = item {
-                    return sid == displayId
-                }
-                return true
-            }
-        }
+        return PanelManager.items(currentItems, for: displayId, mode: config.windowDisplayMode)
     }
 
     private func checkForMovedWindows(_ windows: [WindowInfo]) -> Bool {
@@ -6197,5 +6968,27 @@ final class EventLoop {
         for w in windows {
             lastWindowPositions[w.id.raw] = (w.bounds.x, w.bounds.y, w.bounds.width, w.bounds.height)
         }
+    }
+}
+
+
+/// Selector-based so delivery can be `.deliverImmediately`: AppKit otherwise holds
+/// distributed notifications while the app is inactive, which LiquidBar always is.
+@MainActor
+final class ExternalWindowCommandReceiver: NSObject {
+    static let name = Notification.Name("com.gradigit.LiquidBar.windowCommand")
+    private let handler: @MainActor (WindowCommand) -> Void
+
+    init(handler: @escaping @MainActor (WindowCommand) -> Void) {
+        self.handler = handler
+        super.init()
+        DistributedNotificationCenter.default().addObserver(
+            self, selector: #selector(receive(_:)), name: Self.name, object: nil,
+            suspensionBehavior: .deliverImmediately)
+    }
+
+    @objc private func receive(_ note: Notification) {
+        guard let raw = note.object as? String, let command = WindowCommand(rawValue: raw) else { return }
+        handler(command)
     }
 }

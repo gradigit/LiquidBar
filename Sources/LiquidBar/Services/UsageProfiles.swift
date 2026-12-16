@@ -24,8 +24,16 @@ enum ClaudeUsageProfile {
         let accountUuid: UUID
     }
 
-    /// Recent Claude versions put an ownership record on the first line. Older sessions
-    /// can supply an explicit profile label. Only the ownership fields are decoded.
+    static func aliases(in folder: URL) -> [String: String] {
+        guard let data = try? Data(contentsOf: folder.appendingPathComponent("names.json")),
+              let names = try? JSONDecoder().decode([String: String].self, from: data) else { return [:] }
+        return names.filter { key, name in
+            key.count == 24 && key.allSatisfy(\.isHexDigit) && !name.isEmpty && name.count <= 32 && !name.contains("\n")
+        }
+    }
+
+    // Claude can prepend several metadata records. Only inspect complete lines
+    // in a bounded prefix, and require the owner to match this transcript.
     static func owner(of input: Data, settings: URL) -> UUID? {
         guard let session = try? JSONDecoder().decode(Session.self, from: input),
               let id = session.session_id, let path = session.transcript_path else { return nil }
@@ -38,10 +46,14 @@ enum ClaudeUsageProfile {
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         var info = stat()
         guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
-              let data = try? handle.read(upToCount: 1024), let end = data.firstIndex(of: 10),
-              let header = try? JSONDecoder().decode(Owner.self, from: data.prefix(upTo: end)),
-              header.type == "session-owner", header.sessionId == id else { return nil }
-        return header.accountUuid
+              let data = try? handle.read(upToCount: 8192), let end = data.lastIndex(of: 10) else { return nil }
+        let marker = Data("\"session-owner\"".utf8)
+        let decoder = JSONDecoder()
+        for line in data[..<end].split(separator: 10).prefix(16) where line.range(of: marker) != nil {
+            if let header = try? decoder.decode(Owner.self, from: line),
+               header.type == "session-owner", header.sessionId == id { return header.accountUuid }
+        }
+        return nil
     }
 
     struct Profile {
@@ -65,7 +77,8 @@ enum ClaudeUsageProfile {
         let name = String((explicit.isEmpty ? fallback : explicit).prefix(32))
         let directory = base.appendingPathComponent("usage-profiles/claude", isDirectory: true)
             .appendingPathComponent(digest, isDirectory: true)
-        return Profile(directory: directory, label: name + " · " + digest.suffix(6))
+        let alias = aliases(in: directory.deletingLastPathComponent())[digest]
+        return Profile(directory: directory, label: alias ?? (name + " · " + digest.suffix(6)))
     }
 }
 
@@ -115,20 +128,40 @@ actor UsageProfiles {
         }
     }
 
-    nonisolated static func claudeDetails(in folder: URL) -> String {
+    struct Account: Equatable, Sendable {
+        let name: String
+        let reading: AIUsageSnapshot?
+        let named: Bool
+    }
+
+    nonisolated static func accounts(in folder: URL) -> [Account] {
+        let aliases = ClaudeUsageProfile.aliases(in: folder)
+        let legacy = ClaudeUsageProfile.key(ClaudeUsageProfile.settingsDirectory.standardizedFileURL.path + "|")
         let children = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isDirectoryKey])) ?? []
-        let rows = children.compactMap { directory -> String? in
-            guard directory.hasDirectoryPath,
-                  let snapshot = AIUsageIndicatorProvider.readCachedSnapshot(for: .claude, directory: directory) else { return nil }
-            let label = snapshot.profileLabel ?? "Claude · " + directory.lastPathComponent.suffix(6)
-            return summary(label: label, snapshot: snapshot)
+        var rows = aliases.map { digest, label in
+            var reading = AIUsageIndicatorProvider.readCachedSnapshot(for: .claude, directory: folder.appendingPathComponent(digest))
+            reading?.profileLabel = label
+            return Account(name: label, reading: reading, named: true)
         }
-        return rows.sorted().joined(separator: "\n")
+        rows += children.compactMap { directory -> Account? in
+            guard directory.hasDirectoryPath, aliases[directory.lastPathComponent] == nil,
+                  aliases.isEmpty || directory.lastPathComponent != legacy,
+                  let reading = AIUsageIndicatorProvider.readCachedSnapshot(for: .claude, directory: directory) else { return nil }
+            let label = reading.profileLabel ?? "Claude · " + directory.lastPathComponent.suffix(6)
+            return Account(name: label, reading: reading, named: false)
+        }
+        return rows.sorted { $0.name < $1.name }
+    }
+
+    nonisolated static func claudeDetails(in folder: URL) -> String {
+        accounts(in: folder).map { summary(label: $0.name, snapshot: $0.reading) }.joined(separator: "\n")
     }
 
     static func summary(label: String, snapshot: AIUsageSnapshot?) -> String {
-        guard let snapshot, snapshot.isUsable(at: Date()) else { return label + "  —" }
         let now = Date()
+        guard let snapshot = snapshot.flatMap({ $0.isUsable(at: now) ? $0.current(at: now) : nil }) else {
+            return label + "  —"
+        }
         let values = [snapshot.fiveHour, snapshot.weekly, snapshot.other].compactMap { $0 }.filter { $0.resetsAt.map { $0 > now } ?? true }
         let amounts = values.map { window in
             let minutes = window.durationMinutes
@@ -138,6 +171,8 @@ actor UsageProfiles {
             else { duration = "\(minutes)m" }
             return "\(duration) \(Int(window.remainingPercent.rounded()))%"
         }
-        return label + "  " + amounts.joined(separator: " · ")
+        let age = now.timeIntervalSince(snapshot.fetchedAt)
+        let suffix = age < 3600 ? "" : "  ·  " + snapshot.fetchedAt.formatted(.dateTime.month(.abbreviated).day().hour().minute())
+        return label + "  " + amounts.joined(separator: " · ") + suffix
     }
 }

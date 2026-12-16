@@ -18,15 +18,14 @@ struct SettingsWindowControllerTests {
 
         let contentView = try #require(window.contentView)
         let checkbox = try findButton(title: L10n.tr("Show menu bar icon"), in: contentView)
-        let fullscreenCheckbox = try findButton(
-            title: L10n.tr("Reveal bar in app full screen"),
-            in: contentView
-        )
-
+        let fullscreen = try findPopup(withItems: localized([
+            "Always hide the bar", "Reveal at edge except in browsers and players", "Reveal at edge in all apps",
+            "Hide only for full-screen media"
+        ]), in: contentView)
         #expect(checkbox.state == .off)
-        #expect(fullscreenCheckbox.state == .on)
-        #expect(fullscreenCheckbox.toolTip == L10n.tr(
-            "Reveal the bar from the screen edge in app full screen. Full-screen video stays unobstructed."
+        #expect(fullscreen.indexOfSelectedItem == 3)
+        #expect(fullscreen.toolTip == L10n.tr(
+            "Applies only to the full-screen display. Maximized windows keep the bar."
         ))
 
         let labels = recursiveSubviews(of: contentView).compactMap { ($0 as? NSTextField)?.stringValue }
@@ -75,7 +74,7 @@ struct SettingsWindowControllerTests {
         #expect(labels.contains(L10n.tr("Visual Depth:")))
 
         let chipPresetPopup = try findPopup(withItems: localized(["Compact", "Dense", "Micro"]), in: contentView)
-        #expect(chipPresetPopup.indexOfSelectedItem == 0)
+        #expect(chipPresetPopup.indexOfSelectedItem == 1)
 
         let appearanceDocumentView = try documentView(forTabAt: 1, in: tabController)
         let appearanceContentFrame = try #require(visibleContentFrame(in: appearanceDocumentView))
@@ -368,7 +367,7 @@ struct SettingsWindowControllerTests {
 
         let window = try #require(controller.window)
         let tabController = try #require(window.contentViewController as? NSTabViewController)
-        tabController.selectedTabViewItemIndex = 4
+        tabController.selectedTabViewItemIndex = 5 // About (after Windows)
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.1))
 
         let contentView = try #require(window.contentView)
@@ -384,7 +383,7 @@ struct SettingsWindowControllerTests {
         }
         #expect(brandImageView != nil)
 
-        let aboutDocumentView = try documentView(forTabAt: 4, in: tabController)
+        let aboutDocumentView = try documentView(forTabAt: 5, in: tabController)
         let documentBrandImageView = try #require(recursiveSubviews(of: aboutDocumentView).compactMap { $0 as? NSImageView }.first {
             $0.frame.width > $0.frame.height * 3.0
                 && $0.image?.accessibilityDescription == "LiquidBar"
@@ -422,7 +421,7 @@ struct SettingsWindowControllerTests {
         let permissionsLabel = try findLabel(L10n.tr("Permissions"), in: advancedDocumentView)
         #expect(advancedDocumentView.bounds.maxY - permissionsLabel.frame.maxY <= 32)
 
-        let aboutDocumentView = try documentView(forTabAt: 4, in: tabController)
+        let aboutDocumentView = try documentView(forTabAt: 5, in: tabController)
         let brandImageView = try #require(recursiveSubviews(of: aboutDocumentView).compactMap { $0 as? NSImageView }.first {
             $0.frame.width > $0.frame.height * 3.0
                 && $0.image?.accessibilityDescription == "LiquidBar"

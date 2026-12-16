@@ -125,7 +125,7 @@ struct AIUsageIndicatorProviderTests {
         #expect(CLI.claudeStatusLineText(snapshot).contains("7d 59% left"))
     }
 
-    @Test func staleOrResetCacheIsNotPresented() throws {
+    @Test func staleCacheIsNotPresentedAndResetCacheShowsFullQuota() throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("liquidbar-ai-stale-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -140,7 +140,12 @@ struct AIUsageIndicatorProviderTests {
 
         #expect(AIUsageCache.read(service: .codex, directory: directory, maxAge: 500, now: Date(timeIntervalSince1970: 1_400)) != nil)
         #expect(AIUsageCache.read(service: .codex, directory: directory, maxAge: 500, now: Date(timeIntervalSince1970: 1_600)) == nil)
-        #expect(AIUsageCache.read(service: .codex, directory: directory, now: Date(timeIntervalSince1970: 2_001)) == nil)
+        // After its reset the window is known to be back at full quota.
+        let reset = try #require(AIUsageCache.read(service: .codex, directory: directory, now: Date(timeIntervalSince1970: 2_001)))
+        #expect(reset.weekly?.remainingPercent == 100)
+        #expect(reset.weekly?.resetsAt == Date(timeIntervalSince1970: 2_000 + 604_800))
+        #expect(AIUsageCache.read(service: .codex, directory: directory,
+                                  now: fetchedAt.addingTimeInterval(AIUsageSnapshot.maximumAge + 1)) == nil)
     }
 
     @Test func codexCacheCanBeClearedAfterLogout() throws {
@@ -308,6 +313,22 @@ struct AIUsageIndicatorProviderTests {
         #expect(dense.items.map { $0.displayTitle(iconsOnly: false) } == ["25%", "60%"])
         #expect(dense.visuals["system.codex"]?.valueText == "25%")
         #expect(dense.visuals["system.claude"]?.valueText == "60%")
+    }
+
+    @MainActor @Test func servicesWithoutAnyUsageDataShowNoTile() {
+        let snapshots: [AIUsageService: AIUsageSnapshot] = [
+            .codex: AIUsageSnapshot(service: .codex, fiveHour: nil,
+                                    weekly: AIUsageWindow(usedPercent: 10, durationMinutes: 10_080, resetsAt: Date().addingTimeInterval(3600)),
+                                    fetchedAt: Date()),
+        ]
+        let payload = AIUsageIndicatorProvider.makePayload(
+            config: Config(systemIndicatorCodexEnabled: true, systemIndicatorClaudeEnabled: true),
+            snapshots: snapshots, screenId: 1)
+        #expect(payload.items.map(\.bundleId) == ["custom:text:system.codex"])
+        let none = AIUsageIndicatorProvider.makePayload(
+            config: Config(systemIndicatorCodexEnabled: true, systemIndicatorClaudeEnabled: true),
+            snapshots: [:], screenId: 1)
+        #expect(none.items.isEmpty)
     }
 
     @Test func liveCodexProbeWhenExplicitlyEnabled() async throws {

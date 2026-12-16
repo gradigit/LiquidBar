@@ -44,18 +44,30 @@ enum L10n {
         let effectiveLocaleIdentifier = localeIdentifier ?? languageOverride.withLock { $0 }
         let bundle = effectiveLocaleIdentifier.flatMap(localizedBundle(localeIdentifier:)) ?? resourceBundle
         let format = bundle.localizedString(forKey: key, value: nil, table: tableName)
-        let value = format == key ? englishFallback(forKey: key) : format
+        let value = format == key && bundle !== englishBundle ? englishFallback(forKey: key) : format
         guard !arguments.isEmpty else { return value }
         let locale = effectiveLocaleIdentifier.map(Locale.init(identifier:)) ?? Locale.current
         return String(format: value, locale: locale, arguments: arguments)
     }
 
+    // Packaged localizations are immutable. Keep the cache bounded to the
+    // supported overrides, and still read the selected language on each call.
+    private static let englishBundle = resolveBundle(localeIdentifier: "en")
+    private static let koreanBundle = resolveBundle(localeIdentifier: "ko")
+
     private static func englishFallback(forKey key: String) -> String {
-        localizedBundle(localeIdentifier: "en")?
-            .localizedString(forKey: key, value: key, table: tableName) ?? key
+        englishBundle?.localizedString(forKey: key, value: key, table: tableName) ?? key
     }
 
     private static func localizedBundle(localeIdentifier: String) -> Bundle? {
+        switch localeIdentifier {
+        case "en": return englishBundle
+        case "ko": return koreanBundle
+        default: return resolveBundle(localeIdentifier: localeIdentifier)
+        }
+    }
+
+    private static func resolveBundle(localeIdentifier: String) -> Bundle? {
         for identifier in localeCandidates(for: localeIdentifier) {
             if let path = resourceBundle.path(forResource: identifier, ofType: "lproj"),
                let bundle = Bundle(path: path) {

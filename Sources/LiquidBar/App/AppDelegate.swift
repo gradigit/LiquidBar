@@ -34,6 +34,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private static let tagHideDock = 202
     private static let tagLoginItem = 203
     private static let tagAdjustWindows = 204
+    private static let tagEditZones = 210
+    private static let tagWorkspaces = 211
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // LiquidBar is an always-running accessory app. Keep AppKit from
@@ -177,6 +179,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func showSettings() {
         SettingsWindowController.showSettings()
+        SettingsWindowController.shared?.onWorkspaces = { [weak self] in
+            self?.eventLoop?.windowCommandService?.showWorkspaces()
+        }
+        SettingsWindowController.shared?.windowCommandHotkeyFailuresProvider = { [weak self] in
+            MainActor.assumeIsolated {
+                self?.eventLoop?.windowCommandService?.hotkeyFailures ?? [:]
+            }
+        }
         SettingsWindowController.shared?.onConfigChanged = { [weak self] in
             guard let self else { return }
             // When Live Apply is enabled, config writes are reloaded via the file watcher.
@@ -225,7 +235,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         environment: [String: String] = ProcessInfo.processInfo.environment,
         preflightGranted: Bool = AXIsProcessTrusted()
     ) -> Bool {
-        (config.adjustWindowsForTaskbar || config.experimentalWindowLayoutMemoryEnabled) &&
+        (config.adjustWindowsForTaskbar || config.experimentalWindowLayoutMemoryEnabled || config.windowCommandsEnabled) &&
             environment["LIQUIDBAR_DISABLE_AX_PROMPT"] != "1" &&
             !preflightGranted
     }
@@ -427,6 +437,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(.separator())
 
+        // Zones: edit without going through Preferences.
+        let editZonesItem = NSMenuItem(title: L10n.tr("Edit Zones on This Display…"), action: #selector(editZones), keyEquivalent: "")
+        editZonesItem.target = self
+        editZonesItem.tag = Self.tagEditZones
+        menu.addItem(editZonesItem)
+        let workspacesItem = NSMenuItem(title: L10n.tr("Workspaces & Zones…"), action: #selector(openWorkspaces), keyEquivalent: "")
+        workspacesItem.target = self
+        workspacesItem.tag = Self.tagWorkspaces
+        menu.addItem(workspacesItem)
+
+        menu.addItem(.separator())
+
         // Reload config.json (useful when live hot-reload is disabled)
         let reloadItem = NSMenuItem(title: L10n.tr("Reload config.json"), action: #selector(reloadConfigFromDisk), keyEquivalent: "")
         reloadItem.target = self
@@ -488,10 +510,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             m.item(withTag: Self.tagAdjustWindows)?.state = config.adjustWindowsForTaskbar ? .on : .off
             m.item(withTag: Self.tagHideDock)?.state = config.hideDock ? .on : .off
             m.item(withTag: Self.tagLoginItem)?.state = LoginItem.isEnabled() ? .on : .off
+            let hint = self.zonesAvailable ? nil : L10n.tr("Turn on window command hotkeys in Preferences → Windows.")
+            for tag in [Self.tagEditZones, Self.tagWorkspaces] {
+                m.item(withTag: tag)?.toolTip = hint
+            }
         }
     }
 
     // MARK: - Menu Actions
+
+    /// Zones run only while window commands are on (they need Accessibility).
+    private var zonesAvailable: Bool {
+        Config.load().windowCommandsEnabled && eventLoop?.windowCommandService != nil
+    }
+
+    // The status menu auto-enables items, so availability is decided here.
+    @objc func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        guard item.tag == Self.tagEditZones || item.tag == Self.tagWorkspaces else { return true }
+        return zonesAvailable
+    }
+
+    @objc private func editZones() {
+        eventLoop?.windowCommandService?.zones.editCurrentDisplay()
+    }
+
+    @objc private func openWorkspaces() {
+        eventLoop?.windowCommandService?.showWorkspaces()
+    }
 
     @objc private func setPositionTop() {
         var config = Config.load()

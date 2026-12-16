@@ -131,6 +131,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private var switcherHotkeyField: NSTextField!
     private var switcherScopePopup: NSPopUpButton!
     private var iconsOnlyCheckbox: NSButton!
+    private var displayScaleCheckbox: NSButton!
     private var groupByAppCheckbox: NSButton!
     private var tabbedTaskbarCheckbox: NSButton!
     private var showHiddenCheckbox: NSButton!
@@ -151,7 +152,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private var centerItemsCheckbox: NSButton!
     private var multiMonitorPopup: NSPopUpButton!
     private var windowDisplayPopup: NSPopUpButton!
-    private var showBarInFullscreenCheckbox: NSButton!
+    private var fullscreenPolicyPopup: NSPopUpButton!
     private var scrollWheelPopup: NSPopUpButton!
     private var launcherEnabledCheckbox: NSButton!
     private var launcherActionPopup: NSPopUpButton!
@@ -226,6 +227,25 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private var windowTabGroupsCheckbox: NSButton!
     private var tabGroupHoverDelayField: NSTextField!
     private var tabGroupCollapseCheckbox: NSButton!
+
+    // Windows tab controls
+    private var windowCommandsCheckbox: NSButton!
+    private var windowHotkeysLabel: NSTextField!
+    private var displayRowsContainer: NSView!
+    private var displayNumberingStatusLabel: NSTextField!
+    private struct DisplayRowControls {
+        let display: DisplayDescriptor
+        let numberPopup: NSPopUpButton
+        let leftPopup: NSPopUpButton
+        let rightPopup: NSPopUpButton
+    }
+    private var displayRowControls: [DisplayRowControls] = []
+    /// Set only when the user changes a number or send popup, so applying any other
+    /// setting never saves numbers for whatever displays happen to be connected.
+    private var displayNumberingEdited = false
+    /// Bindings that failed to register, by command name; set by the app delegate.
+    var onWorkspaces: (() -> Void)?
+    var windowCommandHotkeyFailuresProvider: (() -> [String: OSStatus])?
 
     // About tab controls
     private var updateStatusLabel: NSTextField!
@@ -318,6 +338,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         let advancedItem = NSTabViewItem(viewController: advancedVC)
         advancedItem.image = NSImage(systemSymbolName: "slider.horizontal.3", accessibilityDescription: L10n.tr("Advanced"))
         tabViewController.addTabViewItem(advancedItem)
+
+        // Windows tab
+        let windowsVC = NSViewController()
+        windowsVC.view = wrapWithApplyButton(buildWindowsTab())
+        windowsVC.preferredContentSize = windowsVC.view.frame.size
+        windowsVC.title = L10n.tr("Windows")
+        let windowsItem = NSTabViewItem(viewController: windowsVC)
+        windowsItem.image = NSImage(systemSymbolName: "macwindow.on.rectangle", accessibilityDescription: L10n.tr("Windows"))
+        tabViewController.addTabViewItem(windowsItem)
 
         // About tab
         let aboutVC = NSViewController()
@@ -484,7 +513,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     // MARK: - Tab Builders
 
     private func buildGeneralTab() -> NSView {
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: 540, height: 1264))
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 540, height: 1294))
         var y: CGFloat = view.bounds.height - 30
         let labelW: CGFloat = 160
         let controlX: CGFloat = 180
@@ -503,6 +532,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
         heightLabel = makeLabel("", at: NSPoint(x: 355, y: y), width: 60)
         view.addSubview(heightLabel)
+
+        y -= 30
+
+        displayScaleCheckbox = makeCheckbox(L10n.tr("Enlarge bar on dense external displays (e.g. 4K)"),
+                                            at: NSPoint(x: controlX - 2, y: y))
+        displayScaleCheckbox.frame.size.width = 340
+        displayScaleCheckbox.target = self
+        displayScaleCheckbox.action = #selector(controlChanged(_:))
+        view.addSubview(displayScaleCheckbox)
 
         y -= 36
 
@@ -588,16 +626,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
         y -= 32
 
-        showBarInFullscreenCheckbox = makeCheckbox(
-            L10n.tr("Reveal bar in app full screen"),
-            at: NSPoint(x: 15, y: y)
-        )
-        showBarInFullscreenCheckbox.toolTip = L10n.tr(
-            "Reveal the bar from the screen edge in app full screen. Full-screen video stays unobstructed."
-        )
-        showBarInFullscreenCheckbox.target = self
-        showBarInFullscreenCheckbox.action = #selector(controlChanged(_:))
-        view.addSubview(showBarInFullscreenCheckbox)
+        addLabel(L10n.tr("Full Screen"), at: NSPoint(x: 15, y: y + 2), width: labelW, to: view)
+        fullscreenPolicyPopup = NSPopUpButton(frame: NSRect(x: controlX, y: y - 2, width: 340, height: 26), pullsDown: false)
+        fullscreenPolicyPopup.addItems(withTitles: localizedItems([
+            "Always hide the bar", "Reveal at edge except in browsers and players", "Reveal at edge in all apps",
+            "Hide only for full-screen media"
+        ]))
+        fullscreenPolicyPopup.toolTip = L10n.tr("Applies only to the full-screen display. Maximized windows keep the bar.")
+        fullscreenPolicyPopup.target = self
+        fullscreenPolicyPopup.action = #selector(controlChanged(_:))
+        view.addSubview(fullscreenPolicyPopup)
 
         y -= 36
 
@@ -1495,6 +1533,277 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         return view
     }
 
+    private func buildWindowsTab() -> NSView {
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: SettingsWindowLayout.contentWidth, height: 620))
+        var y: CGFloat = view.bounds.height - 30
+        let controlX: CGFloat = 30
+        let contentWidth: CGFloat = SettingsWindowLayout.contentWidth - 30
+
+        addSectionHeader(L10n.tr("Window Commands"), at: NSPoint(x: 15, y: y), width: contentWidth, to: view)
+        y -= 34
+
+        windowCommandsCheckbox = makeCheckbox(L10n.tr("Enable window command hotkeys"), at: NSPoint(x: controlX, y: y))
+        windowCommandsCheckbox.target = self
+        windowCommandsCheckbox.action = #selector(controlChanged(_:))
+        view.addSubview(windowCommandsCheckbox)
+        view.addSubview(makeActionButton(
+            title: L10n.tr("Workspaces & Zones…"), symbolName: "rectangle.split.3x1",
+            frame: NSRect(x: view.bounds.width - 236, y: y, width: 215, height: 28),
+            action: #selector(editWorkspaces)
+        ))
+
+        y -= 150
+        windowHotkeysLabel = NSTextField(wrappingLabelWithString: "")
+        windowHotkeysLabel.frame = NSRect(x: controlX + 20, y: y, width: contentWidth - 40, height: 150)
+        windowHotkeysLabel.font = NSFont.systemFont(ofSize: 12)
+        windowHotkeysLabel.textColor = .secondaryLabelColor
+        view.addSubview(windowHotkeysLabel)
+
+        y -= 40
+        addSectionHeader(L10n.tr("Displays"), at: NSPoint(x: 15, y: y), width: contentWidth, to: view)
+        y -= 40
+
+        let identifyButton = makeActionButton(
+            title: L10n.tr("Identify Displays"),
+            symbolName: "number.square",
+            frame: NSRect(x: controlX, y: y, width: 170, height: 28),
+            action: #selector(identifyDisplaysClicked(_:))
+        )
+        view.addSubview(identifyButton)
+
+        displayNumberingStatusLabel = makeLabel("", at: NSPoint(x: controlX + 180, y: y + 4), width: contentWidth - 200)
+        displayNumberingStatusLabel.textColor = .secondaryLabelColor
+        view.addSubview(displayNumberingStatusLabel)
+
+        y -= 34
+        let headers: [(String, CGFloat, CGFloat)] = [
+            (L10n.tr("Display"), controlX, 230),
+            (L10n.tr("Number"), controlX + 240, 80),
+            (L10n.tr("Send left"), controlX + 330, 130),
+            (L10n.tr("Send right"), controlX + 470, 130),
+        ]
+        for (title, x, width) in headers {
+            let label = makeLabel(title, at: NSPoint(x: x, y: y), width: width)
+            label.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+            label.textColor = .secondaryLabelColor
+            view.addSubview(label)
+        }
+
+        let rowsHeight: CGFloat = 6 * 32
+        y -= rowsHeight + 6
+        displayRowsContainer = NSView(frame: NSRect(x: 0, y: y, width: SettingsWindowLayout.contentWidth, height: rowsHeight))
+        view.addSubview(displayRowsContainer)
+
+        y -= 50
+        let hint = NSTextField(wrappingLabelWithString: L10n.tr("Numbers follow each display by model and position, so two identical monitors keep their numbers when macOS renames them. Automatic sends to the next display by position. Set numbers while all displays are connected."))
+        hint.frame = NSRect(x: controlX, y: y, width: contentWidth - 30, height: 44)
+        hint.font = NSFont.systemFont(ofSize: 11)
+        hint.textColor = .secondaryLabelColor
+        view.addSubview(hint)
+
+        return view
+    }
+
+    @objc private func editWorkspaces() {
+        guard windowCommandsCheckbox.state == .on, let onWorkspaces else {
+            let alert = NSAlert()
+            alert.messageText = L10n.tr("Enable window command hotkeys first.")
+            alert.runModal()
+            return
+        }
+        onWorkspaces()
+    }
+
+    private func refreshWindowCommandControls(_ config: Config) {
+        windowCommandsCheckbox.state = config.windowCommandsEnabled ? .on : .off
+        refreshWindowHotkeysLabel(config)
+        refreshDisplayRows(config)
+    }
+
+    private func refreshWindowHotkeysLabel(_ config: Config) {
+        guard windowHotkeysLabel != nil else { return }
+        let failures = windowCommandHotkeyFailuresProvider?() ?? [:]
+        let lines = config.windowCommandHotkeys.map { hotkey -> String in
+            let name = L10n.tr(Self.windowCommandTitleKey(hotkey.command))
+            let failed = failures[hotkey.command.rawValue].map { L10n.tr("  (not registered, status %d)", Int($0)) } ?? ""
+            return "\(name): \(Self.displayShortcut(hotkey.shortcut))\(failed)"
+        }
+        windowHotkeysLabel.stringValue = lines.joined(separator: "\n")
+            + "\n" + L10n.tr("Change keys in config.json under window_command_hotkeys.")
+    }
+
+    nonisolated static func windowCommandTitleKey(_ command: WindowCommand) -> String {
+        switch command {
+        case .leftHalf: "Left Half"
+        case .rightHalf: "Right Half"
+        case .topHalf: "Top Half"
+        case .bottomHalf: "Bottom Half"
+        case .undo: "Undo window movement"
+        case .maximize: "Maximize / Restore"
+        case .reasonableSize: "Reasonable Size / Center / Restore"
+        case .sendLeft: "Send to Left Display"
+        case .sendRight: "Send to Right Display"
+        case .leftThird: "Left Third"
+        case .centerThird: "Center Third"
+        case .rightThird: "Right Third"
+        case .leftTwoThirds: "Left Two Thirds"
+        case .rightTwoThirds: "Right Two Thirds"
+        case .topLeftQuarter: "Top Left Quarter"
+        case .topRightQuarter: "Top Right Quarter"
+        case .bottomLeftQuarter: "Bottom Left Quarter"
+        case .bottomRightQuarter: "Bottom Right Quarter"
+        case .firstFourth: "First Fourth"
+        case .secondFourth: "Second Fourth"
+        case .thirdFourth: "Third Fourth"
+        case .lastFourth: "Last Fourth"
+        case .center: "Center"
+        }
+    }
+
+    /// "ctrl+alt+shift+left" → "⌃⌥⇧←".
+    nonisolated static func displayShortcut(_ raw: String) -> String {
+        let symbols: [String: String] = [
+            "ctrl": "⌃", "control": "⌃", "alt": "⌥", "option": "⌥", "shift": "⇧",
+            "cmd": "⌘", "command": "⌘", "left": "←", "right": "→", "up": "↑", "down": "↓",
+            "tab": "⇥", "space": "Space", "return": "↩", "enter": "↩", "escape": "⎋", "esc": "⎋",
+        ]
+        return raw.lowercased().split(separator: "+").map { token in
+            let key = token.trimmingCharacters(in: .whitespaces)
+            return symbols[key] ?? key.uppercased()
+        }.joined()
+    }
+
+    private func refreshDisplayRows(_ config: Config) {
+        displayRowsContainer.subviews.forEach { $0.removeFromSuperview() }
+        displayRowControls.removeAll()
+        displayNumberingEdited = false
+
+        let displays = DisplayNumbering.currentDisplays()
+        let numbers = DisplayNumbering.resolveNumbers(
+            displays: displays,
+            assignments: config.displayNumberAssignments
+        )
+        let ordered = displays.sorted { (numbers[$0.displayId] ?? 0) < (numbers[$1.displayId] ?? 0) }
+        let maxNumber = max(displays.count, numbers.values.max() ?? 0)
+        let controlX: CGFloat = 30
+        var y = displayRowsContainer.bounds.height - 28
+
+        for display in ordered.prefix(6) {
+            let size = "\(Int(display.frame.width))×\(Int(display.frame.height))"
+            let label = makeLabel("\(display.name) (\(size))", at: NSPoint(x: controlX, y: y + 3), width: 230)
+            label.lineBreakMode = .byTruncatingTail
+            displayRowsContainer.addSubview(label)
+
+            let numberPopup = NSPopUpButton(frame: NSRect(x: controlX + 240, y: y, width: 80, height: 26), pullsDown: false)
+            for number in 1...maxNumber {
+                numberPopup.addItem(withTitle: "\(number)")
+                numberPopup.lastItem?.tag = number
+            }
+            numberPopup.selectItem(withTag: numbers[display.displayId] ?? 0)
+            numberPopup.target = self
+            numberPopup.action = #selector(displayNumberingChanged(_:))
+            displayRowsContainer.addSubview(numberPopup)
+
+            let rule = config.displaySendRules.first { $0.number == numbers[display.displayId] }
+            let leftPopup = makeSendTargetPopup(
+                frame: NSRect(x: controlX + 330, y: y, width: 130, height: 26),
+                maxNumber: maxNumber,
+                selected: rule?.left
+            )
+            let rightPopup = makeSendTargetPopup(
+                frame: NSRect(x: controlX + 470, y: y, width: 130, height: 26),
+                maxNumber: maxNumber,
+                selected: rule?.right
+            )
+            displayRowsContainer.addSubview(leftPopup)
+            displayRowsContainer.addSubview(rightPopup)
+
+            displayRowControls.append(DisplayRowControls(
+                display: display,
+                numberPopup: numberPopup,
+                leftPopup: leftPopup,
+                rightPopup: rightPopup
+            ))
+            y -= 32
+        }
+        displayNumberingStatusLabel.stringValue = ""
+    }
+
+    private func makeSendTargetPopup(frame: NSRect, maxNumber: Int, selected: Int?) -> NSPopUpButton {
+        let popup = NSPopUpButton(frame: frame, pullsDown: false)
+        popup.addItem(withTitle: L10n.tr("Automatic"))
+        popup.lastItem?.tag = 0
+        for number in 1...max(1, maxNumber) {
+            popup.addItem(withTitle: L10n.tr("Display %d", number))
+            popup.lastItem?.tag = number
+        }
+        popup.selectItem(withTag: selected ?? 0)
+        popup.target = self
+        popup.action = #selector(displayNumberingChanged(_:))
+        return popup
+    }
+
+    @objc private func displayNumberingChanged(_ sender: Any) {
+        displayNumberingEdited = true
+        controlChanged(sender)
+    }
+
+    nonisolated static func shouldSaveDisplayNumbering(edited: Bool, numbers: [Int]) -> Bool {
+        edited && !numbers.isEmpty && Set(numbers).count == numbers.count
+    }
+
+    /// Reads the Windows tab into `config`. Display numbering is saved only when every
+    /// connected display has its own number.
+    private func applyWindowCommandControls(to config: inout Config) {
+        config.windowCommandsEnabled = windowCommandsCheckbox.state == .on
+        guard displayNumberingEdited, !displayRowControls.isEmpty else { return }
+
+        var numbers: [CGDirectDisplayID: Int] = [:]
+        for row in displayRowControls {
+            numbers[row.display.displayId] = row.numberPopup.selectedTag()
+        }
+        guard Self.shouldSaveDisplayNumbering(edited: displayNumberingEdited, numbers: Array(numbers.values)) else {
+            displayNumberingStatusLabel.stringValue = L10n.tr("Each display needs its own number.")
+            return
+        }
+        displayNumberingStatusLabel.stringValue = ""
+
+        let displays = displayRowControls.map(\.display)
+        let connected = DisplayNumbering.assignments(displays: displays, numbers: numbers)
+        let usedNumbers = Set(numbers.values)
+        let connectedUUIDs = Set(displays.map(\.uuid))
+        // Keep numbers for displays that are not connected right now.
+        let kept = config.displayNumberAssignments.filter {
+            !usedNumbers.contains($0.number) && !connectedUUIDs.contains($0.uuid)
+        }
+        config.displayNumberAssignments = (connected + kept).sorted { $0.number < $1.number }
+
+        let rules = displayRowControls.compactMap { row -> DisplaySendRule? in
+            guard let number = numbers[row.display.displayId] else { return nil }
+            let left = row.leftPopup.selectedTag()
+            let right = row.rightPopup.selectedTag()
+            return DisplaySendRule(number: number, left: left == 0 ? nil : left, right: right == 0 ? nil : right)
+        }
+        let keptRules = config.displaySendRules.filter { !usedNumbers.contains($0.number) }
+        config.displaySendRules = (rules + keptRules).sorted { $0.number < $1.number }
+    }
+
+    @objc private func identifyDisplaysClicked(_ sender: Any) {
+        var numbers: [CGDirectDisplayID: Int] = [:]
+        var names: [CGDirectDisplayID: String] = [:]
+        if displayRowControls.isEmpty {
+            let displays = DisplayNumbering.currentDisplays()
+            numbers = DisplayNumbering.resolveNumbers(displays: displays, assignments: Config.load().displayNumberAssignments)
+            for display in displays { names[display.displayId] = display.name }
+        } else {
+            for row in displayRowControls {
+                numbers[row.display.displayId] = row.numberPopup.selectedTag()
+                names[row.display.displayId] = row.display.name
+            }
+        }
+        DisplayIdentifyOverlay.shared.show(numbers: numbers, names: names)
+    }
+
     private func buildAboutTab() -> NSView {
         let view = NSView(frame: NSRect(x: 0, y: 0, width: SettingsWindowLayout.contentWidth, height: 500))
         var y: CGFloat = 408
@@ -1615,7 +1924,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         case .perDisplay: windowDisplayPopup.selectItem(at: 0)
         case .allWindows: windowDisplayPopup.selectItem(at: 1)
         }
-        showBarInFullscreenCheckbox.state = config.showBarInFullscreen ? .on : .off
+        fullscreenPolicyPopup.selectItem(at: config.mediaOnlyFullscreen ? 3 :
+            (config.showBarInFullscreen ? (config.revealBarOverFullscreenMedia ? 2 : 1) : 0))
 
         sidebarModeCheckbox.state = config.sidebarModeEnabled ? .on : .off
         switch config.sidebarStateDefault {
@@ -1655,6 +1965,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         launcherCustomUrlField.stringValue = config.launcherCustomUrl ?? ""
 
         iconsOnlyCheckbox.state = config.iconsOnly ? .on : .off
+        displayScaleCheckbox.state = config.autoScaleBarForDisplay ? .on : .off
         groupByAppCheckbox.state = config.groupByApp ? .on : .off
         tabbedTaskbarCheckbox.state = config.tabbedTaskbarEnabled ? .on : .off
         showHiddenCheckbox.state = config.showHiddenApps ? .on : .off
@@ -1803,6 +2114,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         perfLogIntervalField.stringValue = "\(config.performanceLogIntervalMs)"
         pluginsEnabledCheckbox.state = config.pluginsEnabled ? .on : .off
         windowLayoutMemoryCheckbox.state = config.experimentalWindowLayoutMemoryEnabled ? .on : .off
+        refreshWindowCommandControls(config)
         windowTabGroupsCheckbox.state = config.windowTabGroupsEnabled ? .on : .off
         tabGroupHoverDelayField.stringValue = "\(config.tabGroupHoverExpandDelayMs)"
         tabGroupCollapseCheckbox.state = config.tabGroupCollapseOnOutsideClick ? .on : .off
@@ -1922,6 +2234,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         case 0:
             config.taskbarHeight = defaults.taskbarHeight
             config.taskbarPosition = defaults.taskbarPosition
+            config.autoScaleBarForDisplay = defaults.autoScaleBarForDisplay
             config.itemSizing = defaults.itemSizing
             config.maxItemWidth = defaults.maxItemWidth
             config.maxTitleWidth = defaults.maxTitleWidth
@@ -1929,6 +2242,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             config.multiMonitorMode = defaults.multiMonitorMode
             config.windowDisplayMode = defaults.windowDisplayMode
             config.showBarInFullscreen = defaults.showBarInFullscreen
+            config.hideOnlyFullscreenMedia = defaults.hideOnlyFullscreenMedia
+            config.revealBarOverFullscreenMedia = defaults.revealBarOverFullscreenMedia
             config.sidebarModeEnabled = defaults.sidebarModeEnabled
             config.sidebarStateDefault = defaults.sidebarStateDefault
             config.sidebarExpandTrigger = defaults.sidebarExpandTrigger
@@ -2263,6 +2578,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         previewConfig.maxItemWidth = maxItemWidthSlider.integerValue
         previewConfig.maxTitleWidth = maxTitleWidthSlider.integerValue
         previewConfig.iconsOnly = iconsOnlyCheckbox.state == .on
+        previewConfig.autoScaleBarForDisplay = displayScaleCheckbox.state == .on
         previewConfig.groupByApp = groupByAppCheckbox.state == .on
         previewConfig.centerItems = centerItemsCheckbox.state == .on
         switch barStylePopup.indexOfSelectedItem {
@@ -2383,6 +2699,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         let customLauncherUrl = launcherCustomUrlField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         config.launcherCustomUrl = customLauncherUrl.isEmpty ? nil : customLauncherUrl
         config.iconsOnly = iconsOnlyCheckbox.state == .on
+        config.autoScaleBarForDisplay = displayScaleCheckbox.state == .on
         config.groupByApp = groupByAppCheckbox.state == .on
         config.tabbedTaskbarEnabled = tabbedTaskbarCheckbox.state == .on
         config.showHiddenApps = showHiddenCheckbox.state == .on
@@ -2414,7 +2731,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
         config.hideDock = hideDockCheckbox.state == .on
         config.showMenuBarIcon = showMenuBarIconCheckbox.state == .on
-        config.showBarInFullscreen = showBarInFullscreenCheckbox.state == .on
+        config.showBarInFullscreen = fullscreenPolicyPopup.indexOfSelectedItem > 0
+        config.hideOnlyFullscreenMedia = fullscreenPolicyPopup.indexOfSelectedItem == 3
+        config.revealBarOverFullscreenMedia = fullscreenPolicyPopup.indexOfSelectedItem == 2
         switch appLanguagePopup.indexOfSelectedItem {
         case 0: config.appLanguage = .system
         case 1: config.appLanguage = .english
@@ -2549,6 +2868,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             config.performanceLogIntervalMs = interval
         }
         config.experimentalWindowLayoutMemoryEnabled = windowLayoutMemoryCheckbox.state == .on
+        let previousWindowCommands = config.windowCommandsEnabled
+        applyWindowCommandControls(to: &config)
+        if config.windowCommandsEnabled && !previousWindowCommands {
+            AccessibilityService.requestPermission()
+        }
 
         config.blacklistedApps = blacklist
         if let pendingPinnedApps {
@@ -2596,6 +2920,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         }
 
         onConfigChanged?()
+        // The event loop re-registers hotkeys after the config reload; show the result.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            self?.refreshWindowHotkeysLabel(Config.load())
+        }
 
         // Login item (toggle outside config save since it's system state)
         let loginEnabled = loginCheckbox.state == .on

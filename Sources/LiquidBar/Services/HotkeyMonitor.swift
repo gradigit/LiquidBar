@@ -247,15 +247,10 @@ final class HotkeyMonitor {
         Self._onPressCallback = onPress
         Self._onReleaseCallback = onRelease
 
-        let tap = CGEvent.tapCreate(
-            tap: .cgSessionEventTap,
-            place: .headInsertEventTap,
-            options: .defaultTap,
-            eventsOfInterest: CGEventMask(
-                (1 << CGEventType.keyDown.rawValue) |
-                (1 << CGEventType.flagsChanged.rawValue)
-            ),
-            callback: { proxy, type, event, refcon in
+        // Prefer the HID-level tap: it sees Cmd+Tab before apps that read the
+        // keyboard themselves (Screen Sharing forwards it to the remote Mac).
+        // Fall back to the session tap if the HID tap cannot be created.
+        let callback: CGEventTapCallBack = { proxy, type, event, refcon in
                 if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
                     if let port = HotkeyMonitor._activeTapPort {
                         CGEvent.tapEnable(tap: port, enable: true)
@@ -302,9 +297,26 @@ final class HotkeyMonitor {
                     }
                     return Unmanaged.passUnretained(event)
                 }
-            },
-            userInfo: nil
+            }
+        let mask = CGEventMask(
+            (1 << CGEventType.keyDown.rawValue) |
+            (1 << CGEventType.flagsChanged.rawValue)
         )
+        var tap: CFMachPort?
+        for location in [CGEventTapLocation.cghidEventTap, .cgSessionEventTap] {
+            tap = CGEvent.tapCreate(
+                tap: location,
+                place: .headInsertEventTap,
+                options: .defaultTap,
+                eventsOfInterest: mask,
+                callback: callback,
+                userInfo: nil
+            )
+            if tap != nil {
+                Log.ui.info("Cmd+Tab event tap installed at \(location == .cghidEventTap ? "HID" : "session", privacy: .public) level")
+                break
+            }
+        }
         guard let tap else { return }
 
         Self._activeTapPort = tap
@@ -322,10 +334,10 @@ final class HotkeyMonitor {
         let status = InstallEventHandler(
             GetEventDispatcherTarget(),
             { _, event, userData in
-                guard let userData, let event else { return noErr }
+                guard let userData, let event else { return OSStatus(eventNotHandledErr) }
                 let monitor = Unmanaged<HotkeyMonitor>.fromOpaque(userData).takeUnretainedValue()
-                monitor.handleHotKeyEvent(event)
-                return noErr
+                // Pass on hotkeys registered by others (such as window commands).
+                return monitor.handleHotKeyEvent(event) ? noErr : OSStatus(eventNotHandledErr)
             },
             1,
             &eventSpec,
@@ -344,7 +356,7 @@ final class HotkeyMonitor {
         }
     }
 
-    private func handleHotKeyEvent(_ event: EventRef) {
+    private func handleHotKeyEvent(_ event: EventRef) -> Bool {
         var hk = EventHotKeyID()
         let status = GetEventParameter(
             event,
@@ -355,10 +367,11 @@ final class HotkeyMonitor {
             nil,
             &hk
         )
-        guard status == noErr else { return }
-        guard hk.signature == Self.signature, hk.id == Self.hotkeyId else { return }
+        guard status == noErr else { return false }
+        guard hk.signature == Self.signature, hk.id == Self.hotkeyId else { return false }
 
         _ = onPress(.forward)
+        return true
     }
 
     private nonisolated(unsafe) static var _currentShortcutForTap: HotkeyShortcut?

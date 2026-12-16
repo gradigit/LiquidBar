@@ -21,32 +21,79 @@ tests and documentation describing why the permission is needed.
 
 LiquidBar asks for powerful macOS permissions only for features that need them:
 
-- Accessibility: focusing, hiding, minimizing, closing, and resizing windows.
+- Accessibility: focusing, hiding, minimizing, closing, and resizing windows,
+  including window commands, zone snapping, the zone editor's live snapping
+  and workspace restore. While zones are enabled, a global monitor observes
+  left mouse button and modifier-key changes to detect a Shift-drag. It reads
+  no other keys, and it identifies the dragged window from the WindowServer
+  window list.
 - Screen Recording: capturing static window thumbnails for previews and the
-  keyboard switcher.
+  keyboard switcher. With previews enabled and existing permission, moving
+  toward a visible window item can prepare one missing thumbnail in memory.
+  The opt-in headless capture benchmark targets the installed bar itself.
+  It writes numeric diagnostics only, never the captured images.
 - Input Monitoring: intercepting Cmd-Tab style shortcuts before macOS handles
   them.
 - Automation: optional provider or media-control actions that need to control
-  another app.
+  another app. The bundled LiquidScope helper carries the Apple Events
+  entitlement only to select an agent session's tab in Ghostty, Terminal or
+  iTerm2 when asked. The device path is passed as a script argument.
 
 Update checks are network calls to the canonical GitHub release namespace.
 
 CPU and RAM hover details sample process names, PIDs, parent links, terminal
-devices, CPU and resident memory while the tooltip is open. Session labels
+devices, CPU and resident memory on approach and while the tooltip is open. Session labels
 come from local Claude session metadata and Codex managed-process records.
 Attribution checks process birth times. These details are displayed locally.
+
+LiquidScope is a separately signed companion. Its only URL inputs select
+the CPU, GPU or memory view. No URL can initiate a process action. While open,
+it reads user process counters, GPU client times from the I/O Registry and
+parent links. For likely agent workers
+and browsers it inspects a transient argument and environment buffer for
+the two session UUID variables, then wipes the buffer. It reads bounded
+launch records and can look up those thread titles and recorded working directories in local Codex SQLite
+stores read-only. Titles may contain private content. The inspector does
+not log or upload these details. Session labels indicate possible origin,
+never authority to terminate a process.
+
+Storage reads local volume capacity. Check Folders runs the system du tool
+directly on fixed developer and agent directories, one at a time. It skips
+linked roots, avoids following nested symlinks and stays on each filesystem.
+Only summary sizes are displayed. The companion can reveal a result in Finder
+and has no file deletion action.
+
+Stop requests require local confirmation. Stop and Stop Tree send SIGTERM to
+a fixed preview of processes. Force Quit and Force Quit Tree send SIGKILL and
+are separate, explicitly labeled actions. The
+companion checks process identity, ownership and parent before signaling
+without elevated privileges. PID-based signaling still carries a narrow
+race if the process exits and its PID is recycled between checks and delivery.
+
 Terminal tab selection uses the existing Accessibility grant to list native
 tab buttons and press the selected button in the requested window.
 
 The Claude bridge caches quota windows and a display label per profile. When a
 status line identifies a transcript under its own settings directory, the
 bridge checks a bounded prefix for a matching session-owner header and hashes
-the account identifier for the cache directory. An alias can supply a label
+the account identifier for the cache directory. The search is limited to
+the first 16 complete lines within 8 KiB. The optional local file
+`usage-profiles/claude/names.json` maps hashed account directory names to
+display names. Named accounts use their own readings and ignore the old
+unattributed shared reading. An alias can supply a label
 with `LIQUIDBAR_USAGE_PROFILE`. For a separate `CLAUDE_CONFIG_DIR`, connect
 the bridge with that environment so it preserves that profile's status line.
 Codex hover queries use the local CLI's account and rate-limit methods with
 each named profile's `CODEX_HOME`. Discovery checks for auth-file existence.
 Credentials are handled by the CLI.
+The Codex tile also watches `~/.codex/sessions` with FSEvents. On a change it
+reads at most the last 256 KiB of the newest session file and decodes only
+lines containing a `rate_limits` record. Prompts, replies and paths in those
+files are skipped, and nothing from them is stored except the usage
+percentages and reset times.
+Desktop layouts read the macOS Spaces preferences to tell desktops apart.
+Saved workspaces store bundle identifiers, window IDs and frames, never window
+titles or document paths.
 Launch at Login and Dock auto-hide are user-visible system settings, not TCC
 privacy permissions.
 

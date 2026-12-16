@@ -59,6 +59,20 @@ fi
 
 mkdir -p "$INSTALL_DIR"
 
+# Validate a clean copy before quitting. Overlaying a signed bundle with
+# ditto leaves obsolete resources behind when SwiftPM changes its layout.
+target_dir="$(dirname "$INSTALLED_APP_PATH")"
+staging="$(mktemp -d "$target_dir/.liquidbar-update.XXXXXX")"
+staged="$staging/$APP_NAME"
+ditto --norsrc --noextattr --noqtn "$BUILT_APP_PATH" "$staged"
+codesign --verify --deep --strict "$staged"
+if [[ -e "$INSTALLED_APP_PATH" ]]; then
+  if [[ -L "$INSTALLED_APP_PATH" ]] || [[ "$(plutil -extract CFBundleIdentifier raw "$INSTALLED_APP_PATH/Contents/Info.plist")" != "$BUNDLE_ID" ]]; then
+    echo "error: refusing to replace an unrelated app or symlink" >&2
+    exit 1
+  fi
+fi
+
 osascript -e "tell application id \"${BUNDLE_ID}\" to quit" >/dev/null 2>&1 || true
 sleep 1
 
@@ -68,8 +82,19 @@ if pgrep -f "$installed_executable" >/dev/null 2>&1; then
   sleep 1
 fi
 
-ditto --norsrc --noextattr --noqtn "$BUILT_APP_PATH" "$INSTALLED_APP_PATH"
-codesign --verify --strict --verbose=2 "$INSTALLED_APP_PATH" >/dev/null
+previous="$staging/previous.bundle"
+if [[ -e "$INSTALLED_APP_PATH" ]]; then
+  mv "$INSTALLED_APP_PATH" "$previous"
+  echo "Rollback copy: $previous"
+fi
+if ! mv "$staged" "$INSTALLED_APP_PATH"; then
+  if [[ -d "$previous" && ! -e "$INSTALLED_APP_PATH" ]]; then
+    mv "$previous" "$INSTALLED_APP_PATH"
+    /usr/bin/open "$INSTALLED_APP_PATH"
+  fi
+  exit 1
+fi
+codesign --verify --deep --strict --verbose=2 "$INSTALLED_APP_PATH" >/dev/null
 
 /usr/bin/open -n "$INSTALLED_APP_PATH"
 sleep 1
