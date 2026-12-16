@@ -88,6 +88,7 @@ enum ScopeChecks {
         checkAttribution()
         try checkLaunchRecords()
         checkForest()
+        checkTerminal()
         try checkCounters()
 
         let collector = Collector()
@@ -163,6 +164,25 @@ enum ScopeChecks {
 
     static func meta(_ parent: Int32, _ name: String = "worker") -> Metadata {
         Metadata(parent: parent, name: name, started: 0, uid: getuid(), zombie: false)
+    }
+
+    /// Controlling TTY and the ancestor chain, which continues past
+    /// processes of other users such as the root-owned `login`.
+    static func checkTerminal() {
+        precondition(TerminalLookup.path(-1) == nil)
+        // An agent's own pseudo terminal resolves to the tab the app opened.
+        let nested = TerminalLocation(chain: [.init(pid: 40, tty: "/dev/ttys017"), .init(pid: 30, tty: nil),
+                                              .init(pid: 20, tty: "/dev/ttys022"), .init(pid: 10, tty: nil)])
+        precondition(nested.tty(below: 10) == "/dev/ttys022" && nested.tty(below: 40) == nil && nested.tty(below: 99) == nil)
+        guard let own = Reading.read(getpid()), let location = TerminalLookup.locate(own.id) else {
+            preconditionFailure("Own process location unavailable")
+        }
+        precondition(location.ancestors.first == getppid() && !location.ancestors.contains(1))
+        if let name = ttyname(STDIN_FILENO) ?? ttyname(STDOUT_FILENO) {
+            precondition(location.tty == String(cString: name))
+        }
+        precondition(TerminalLookup.locate(Identity(pid: own.id.pid, birth: own.id.birth + 1)) == nil)
+        print("Terminal lookup tty \(location.tty ?? "none"), ancestors \(location.ancestors.count)")
     }
 
     /// Synthetic agent trees: inheritance, nesting, orphans, exact totals, session end.

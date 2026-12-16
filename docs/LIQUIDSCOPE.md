@@ -73,6 +73,14 @@ Codex conversation ID on Codex command lines. Some processes cannot be
 attributed: the Codex desktop app's shared server and the Codex CLI's main
 process carry no conversation ID.
 
+To jump to the terminal tab that runs a session, click the terminal icon on
+its sidebar row, double-click the row, or press **⌘J** while the session or
+one of its processes is selected. LiquidScope follows the session's parent
+processes to the terminal app and selects the tab with the matching TTY in
+Ghostty, Terminal or iTerm2. Other terminal apps are brought to the front.
+The first use asks for Automation permission to control the terminal app.
+Sessions inside tmux or without a terminal app have no button.
+
 ## Resource details
 
 Toggle **Resource details** in the toolbar for load per logical CPU, network

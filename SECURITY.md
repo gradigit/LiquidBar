@@ -35,7 +35,9 @@ LiquidBar asks for powerful macOS permissions only for features that need them:
 - Input Monitoring: intercepting Cmd-Tab style shortcuts before macOS handles
   them.
 - Automation: optional provider or media-control actions that need to control
-  another app.
+  another app. The bundled LiquidScope helper carries the Apple Events
+  entitlement only to select an agent session's tab in Ghostty, Terminal or
+  iTerm2 when asked. The device path is passed as a script argument.
 
 Update checks are network calls to the canonical GitHub release namespace.
 

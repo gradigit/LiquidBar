@@ -81,6 +81,13 @@ struct Inspector: View {
                 }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
                 .help(model.paused ? "Resume live samples" : "Pause live samples")
+                if let session = model.focusedSession, let target = model.terminal(for: session) {
+                    Button(target.title, systemImage: "apple.terminal") {
+                        model.revealTerminal(for: session)
+                    }
+                    .keyboardShortcut("j", modifiers: .command)
+                    .help(target.help)
+                }
                 Button("Activity Monitor", systemImage: "waveform.path.ecg") {
                     if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.ActivityMonitor") {
                         NSWorkspace.shared.openApplication(at: url, configuration: .init())
@@ -219,8 +226,22 @@ struct Inspector: View {
             Section("Agent Sessions") {
                 if model.sessions.isEmpty { Text("No sessions identified").foregroundStyle(.secondary) }
                 ForEach(model.sessions) { session in
+                    let terminal = model.terminal(for: session.id)
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(session.name == session.label ? "\(session.count) processes" : session.name).lineLimit(1)
+                        HStack(spacing: 4) {
+                            Text(session.name == session.label ? "\(session.count) processes" : session.name).lineLimit(1)
+                            Spacer(minLength: 0)
+                            if let terminal {
+                                Button {
+                                    model.revealTerminal(for: session.id)
+                                } label: {
+                                    Image(systemName: "apple.terminal").foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.borderless)
+                                .help(terminal.help)
+                                .accessibilityLabel(terminal.title)
+                            }
+                        }
                         HStack {
                             Text(session.label).lineLimit(1)
                             Spacer()
@@ -229,11 +250,24 @@ struct Inspector: View {
                         }.font(.caption).foregroundStyle(.secondary)
                     }
                     .padding(.vertical, 3)
-                    .help("\(session.hint)\n\(session.count) processes")
+                    .help("\(session.hint)\n\(session.count) processes"
+                          + (terminal.map { "\nDouble-click to show its \($0.name) tab" } ?? ""))
                     .tag(Filter.session(session.id))
                 }
             }
-        }.listStyle(.sidebar)
+        }
+        .listStyle(.sidebar)
+        .contextMenu(forSelectionType: Filter.self) { items in
+            if items.count == 1, case .session(let id) = items.first, let target = model.terminal(for: id) {
+                Button(target.title) { model.revealTerminal(for: id) }
+                Button("Copy session ID") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(id.uuidString.lowercased(), forType: .string)
+                }
+            }
+        } primaryAction: { items in
+            if items.count == 1, case .session(let id) = items.first { model.revealTerminal(for: id) }
+        }
     }
 
     private func details(_ row: Sample) -> some View {
@@ -296,6 +330,11 @@ struct Inspector: View {
                     }
                     Spacer()
                     Text(origin.evidence).foregroundStyle(.secondary)
+                    if let target = model.terminal(for: origin.session) {
+                        Button(target.title, systemImage: "apple.terminal") {
+                            model.revealTerminal(for: origin.session)
+                        }.help(target.help)
+                    }
                 }
                 if let directory = origin.directory {
                     HStack {

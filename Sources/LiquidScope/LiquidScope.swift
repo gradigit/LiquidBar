@@ -178,6 +178,10 @@ final class InspectorModel: ObservableObject {
     private(set) var appIcons: [Identity: NSImage] = [:]
     var detached: Set<Identity> { tree.detached }
     private(set) var cpuHistory: [Double] = []
+    /// Terminal app per session, keyed to the session's oldest root process.
+    var terminalCache: [UUID: (root: Identity, target: TerminalTarget?)] = [:]
+    /// Each session's outermost processes, oldest first, from the last sample.
+    private(set) var sessionRoots: [UUID: [Identity]] = [:]
     private let collector = Collector()
 
     init() {
@@ -213,8 +217,10 @@ final class InspectorModel: ObservableObject {
         // sums over distinct processes. A process without a CPU reading yet
         // (first sample) adds nothing rather than blanking the whole session.
         var totals: [UUID: (origin: Origin, count: Int, memory: UInt64, cpu: Double, known: Bool)] = [:]
+        var roots: [UUID: [Sample]] = [:]
         for row in next.rows {
             guard let origin = row.origin else { continue }
+            if tree.parent(of: row)?.origin?.session != origin.session { roots[origin.session, default: []].append(row) }
             if var total = totals[origin.session] {
                 total.count += 1
                 total.memory &+= row.memory
@@ -230,6 +236,8 @@ final class InspectorModel: ObservableObject {
         }
         // Keep navigation targets stationary as live CPU rankings change.
         sessions.sort { $0.name == $1.name ? $0.id.uuidString < $1.id.uuidString : $0.name < $1.name }
+        sessionRoots = roots.mapValues { $0.sorted { $0.started < $1.started }.map(\.id) }
+        if !terminalCache.isEmpty { terminalCache = terminalCache.filter { totals[$0.key] != nil } }
         if !expanded.isEmpty { expanded = expanded.filter { tree.sample($0) != nil } }
         if next.total > 0, case .session(let id) = filter, totals[id] == nil { filter = .all; return }
         project()
