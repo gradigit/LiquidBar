@@ -14,10 +14,14 @@ struct WindowStateStoreTests {
 
     @Test func groupedIdentityMatchesOrderedScanAcrossChromeWrappersAndDisplays() {
         let bundles = ["com.google.Chrome", "com.google.Chrome.app.a", "com.google.Chrome.app.b", "other"]
-        let windows = (0..<80).map { i in
-            makeTestWindow(id: UInt32(i + 1), bundle: bundles[i % 4], title: "Doc \(i % 5)",
-                           isHidden: i < 20, monitorId: UInt32(i % 3),
-                           bounds: WindowBounds(x: 0, y: 0, width: 600, height: 400))
+        // Explicit types: CI's compiler times out inferring this closure.
+        let bounds = WindowBounds(x: 0, y: 0, width: 600, height: 400)
+        let windows: [WindowInfo] = (0..<80).map { (i: Int) -> WindowInfo in
+            let id = UInt32(i + 1)
+            let monitor = UInt32(i % 3)
+            let title: String = "Doc \(i % 5)"
+            return makeTestWindow(id: id, bundle: bundles[i % 4], title: title,
+                                  isHidden: i < 20, monitorId: monitor, bounds: bounds)
         }
         var expected: [WindowInfo] = []
         for window in windows {
