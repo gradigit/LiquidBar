@@ -31,6 +31,16 @@ to the Ghostty, Terminal or iTerm2 tab it runs in. [Read more](docs/LIQUIDSCOPE.
 
 <img src="Assets/Screenshots/liquidscope-stop-tree.gif" alt="LiquidScope: searching for a running swift build, selecting its process tree and stopping it" width="760">
 
+### Hover the bar: CPU, memory and your agents' quota
+
+<img src="Assets/Screenshots/hover-drawers.png" alt="The bar's hover drawers: CPU with an agent session's build at the top, memory, and Codex and Claude usage left per profile with reset times" width="640">
+
+Hover CPU or RAM for a live chart and the five largest consumers, with an agent
+session's processes grouped under it. Hover Codex or Claude for the usage left
+on each profile, weekly and over five hours, with reset times. Codex updates
+as soon as a turn finishes, and quotas roll over on time without a refresh.
+Click a reading to open LiquidScope or the agent's app.
+
 ### Zones: FancyZones for the Mac
 
 <img src="Assets/Screenshots/zones-snap-span.gif" alt="Shift-dragging Terminal into a zone, then Finder across two zones with Shift and Control" width="760">
@@ -55,10 +65,6 @@ which display is which. [Read more](docs/WINDOW_MANAGEMENT.md)
   whether you middle-click it, press Cmd-W or quit the app with Cmd-Q.
 - **A bar sized for 4K.** On dense external displays the bar grows to the same
   physical size as on a 27" QHD, or set a scale per display.
-- **Live agent usage.** Codex usage updates as soon as its session files
-  change, and resets roll over on time without a refresh.
-- **Hover insights.** Hover CPU or RAM for a live chart and the five largest
-  consumers, grouped by agent session where one is known.
 - **Terminal tabs.** Option-click a Ghostty or Terminal window to pick a tab.
 - **Full-screen control.** Hide the bar only for full-screen media, or reveal
   it at the edge, per your choice.
