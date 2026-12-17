@@ -55,4 +55,13 @@ private extension JSONEncoder {
         object.removeValue(forKey: "show_desktop_badge")
         return try JSONSerialization.data(withJSONObject: object)
     }
+
+    @Test @MainActor func settingsTooltipsAppearAtOnceAndRestoreTheUsualDelay() throws {
+        let normal = try #require(SettingsHelp.currentToolTipDelay)
+        SettingsHelp.useQuickToolTips(true)
+        #expect(SettingsHelp.currentToolTipDelay == SettingsHelp.quickToolTipDelay)
+        SettingsHelp.useQuickToolTips(true)
+        SettingsHelp.useQuickToolTips(false)
+        #expect(SettingsHelp.currentToolTipDelay == normal)
+    }
 }

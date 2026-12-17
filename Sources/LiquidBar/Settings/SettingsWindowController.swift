@@ -3144,14 +3144,22 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
     nonisolated func windowWillClose(_ notification: Notification) {
         MainActor.assumeIsolated {
+            SettingsHelp.useQuickToolTips(false)
             Self.shared = nil
         }
+    }
+
+    nonisolated func windowDidBecomeKey(_ notification: Notification) {
+        MainActor.assumeIsolated { SettingsHelp.useQuickToolTips(true) }
+    }
+
+    nonisolated func windowDidResignKey(_ notification: Notification) {
+        MainActor.assumeIsolated { SettingsHelp.useQuickToolTips(false) }
     }
 
     // MARK: - Show
 
     static func showSettings() {
-        SettingsHelp.registerQuickToolTips()
         if shared == nil {
             shared = SettingsWindowController()
         }
