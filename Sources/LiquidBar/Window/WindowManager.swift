@@ -740,6 +740,11 @@ final class WindowManager {
         if info.bundleId.raw.isEmpty && info.title.isEmpty && info.appName.isEmpty {
             return false
         }
+        // QuickHUD keeps a pre-started Claude Code window parked off-screen under this title
+        // until it is claimed; it is not a window the user is using yet.
+        if info.title.contains("QuickHUD spare") {
+            return false
+        }
         if !WindowSurfaceClassifier.hasUsableGeometry(info.bounds) {
             return false
         }

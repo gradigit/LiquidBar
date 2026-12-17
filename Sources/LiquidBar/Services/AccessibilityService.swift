@@ -538,6 +538,8 @@ final class AccessibilityService {
         for candidate in candidates {
             guard !DisplayReconfigurationGate.shared.isSuppressed() else { return }
             guard isMutableWindowSurfaceCandidate(candidate, among: candidates) else { continue }
+            // QuickHUD parks a pre-started agent window under the taskbar on purpose.
+            if candidate.title.contains("QuickHUD spare") { continue }
 
             let pid = candidate.pid
             let windowId = candidate.windowId
