@@ -188,15 +188,8 @@ struct SessionOverview: View {
 
     // MARK: Summary
 
-    private func status(_ session: Session) -> (String, Color, Date?) {
-        if let busy = session.info?.busy {
-            return busy ? ("Working", .green, session.info?.statusSince) : ("Waiting for you", .orange, session.info?.statusSince)
-        }
-        return session.working ? ("Active", .green, nil) : ("Quiet", .secondary, session.lastBusy)
-    }
-
     private func summary(_ session: Session) -> some View {
-        let (state, tint, since) = status(session)
+        let (state, tint, since) = sessionStatus(session)
         let origin = session.origin
         let service = origin?.service == "Claude" ? "Claude Code" : origin?.service ?? "Agent"
         let subtitle = [service, session.info?.version, session.info?.model,
@@ -253,7 +246,7 @@ struct SessionOverview: View {
             if let size = detail.transcriptSize { return ("Transcript", capacityText(size), "This session's conversation file") }
             return nil
         }()
-        let active = session.lastBusy.map { "Active \(relative(since: $0)) ago" } ?? "No activity observed"
+        let active = session.lastBusy.map { "Active \(elapsed(since: $0)) ago" } ?? "No activity observed"
         return LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 12)], spacing: 12) {
             tile("CPU · whole Mac", percent(macCPU(session.cpu)), "cpu", .blue,
                  note: history.isEmpty ? "Sampling" : "Recent samples, scaled to \(percent(ceiling))") {
@@ -267,21 +260,12 @@ struct SessionOverview: View {
                     .nonEmpty ?? "All attached to the session")
             // The oldest live process, since a resumed Codex thread can be days old.
             if let started = session.started ?? session.info?.started {
-                tile("Running", relative(since: started), "clock", .orange,
+                tile("Running", elapsed(since: started), "clock", .orange,
                      note: "Since \(started.formatted(date: .abbreviated, time: .shortened))\n\(active)")
                     .help("Activity means at least 1% of a core or disk traffic")
             }
             if let extra { tile(extra.0, extra.1, "text.bubble", .indigo, note: extra.2) }
         }
-    }
-
-    private func relative(since date: Date) -> String {
-        let seconds = max(0, Date().timeIntervalSince(date))
-        let formatter = DateComponentsFormatter()
-        formatter.unitsStyle = .abbreviated
-        formatter.maximumUnitCount = 2
-        formatter.allowedUnits = seconds < 60 ? [.second] : seconds < 86400 ? [.hour, .minute] : [.day, .hour]
-        return formatter.string(from: seconds) ?? "—"
     }
 
     private func tile(_ title: String, _ value: String, _ symbol: String, _ tint: Color, note: String,
@@ -352,7 +336,7 @@ struct SessionOverview: View {
                             Text(subject).lineLimit(1).truncationMode(.tail)
                             Spacer()
                             if let date = git.committed {
-                                Text(relative(since: date) + " ago").foregroundStyle(.secondary).monospacedDigit()
+                                Text(elapsed(since: date) + " ago").foregroundStyle(.secondary).monospacedDigit()
                             }
                         }.font(.callout).help("Last commit")
                     }

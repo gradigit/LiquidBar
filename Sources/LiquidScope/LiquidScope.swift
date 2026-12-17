@@ -118,6 +118,57 @@ struct Session: Identifiable {
     var working: Bool { info?.busy ?? ((cpu ?? 0) >= 5) }
 }
 
+/// The session's state for people: Claude Code's own status when known, else
+/// recent CPU activity. The date is when that state began, when known.
+func sessionStatus(_ session: Session) -> (String, Color, Date?) {
+    if let busy = session.info?.busy {
+        return busy ? ("Working", .green, session.info?.statusSince) : ("Waiting for you", .orange, session.info?.statusSince)
+    }
+    return session.working ? ("Active", .green, nil) : ("Quiet", .secondary, session.lastBusy)
+}
+
+/// A short elapsed time, such as "45s", "2h 10m" or "3d 4h".
+func elapsed(since date: Date, now: Date = Date()) -> String {
+    let seconds = max(0, now.timeIntervalSince(date))
+    let formatter = DateComponentsFormatter()
+    formatter.unitsStyle = .abbreviated
+    formatter.maximumUnitCount = 2
+    formatter.allowedUnits = seconds < 60 ? [.second] : seconds < 86400 ? [.hour, .minute] : [.day, .hour]
+    return formatter.string(from: seconds) ?? "—"
+}
+
+/// The sidebar tip for an agent session: what the Overview's summary says, from
+/// data already in memory, so hovering never reads files or runs Git.
+func sessionTip(_ session: Session, terminal: TerminalTarget?, now: Date = Date()) -> String {
+    let origin = session.origin
+    let title = origin?.title.isEmpty == false ? origin!.title : session.name
+    let (state, _, since) = sessionStatus(session)
+    var lines = [title]
+    lines.append(state + (since.map { " · since \($0.formatted(date: .omitted, time: .shortened))" } ?? ""))
+    let service = origin?.service == "Claude" ? "Claude Code" : origin?.service ?? "Agent"
+    lines.append([service, session.info?.version, session.info?.model,
+                  session.info?.effort.map { "\($0) effort" }, session.info?.background == true ? "Background" : nil,
+                  "Session \(session.id.uuidString.prefix(8).lowercased())"]
+        .compactMap { $0 }.joined(separator: " · "))
+    let place = [session.info?.branch.map { "Branch \($0)" },
+                 origin?.directory.map { ($0 as NSString).abbreviatingWithTildeInPath }].compactMap { $0 }
+    if !place.isEmpty { lines.append(place.joined(separator: " · ")) }
+    var usage = ["CPU \(percent(macCPU(session.cpu)))", "RAM \(bytes(session.memory))",
+                 "\(session.count) \(session.count == 1 ? "process" : "processes")"]
+    if let started = session.started ?? session.info?.started { usage.append("running \(elapsed(since: started, now: now))") }
+    lines.append(usage.joined(separator: " · "))
+    var extra: [String] = []
+    if let tokens = session.info?.tokens { extra.append("\(tokens.formatted(.number.notation(.compactName))) tokens") }
+    if session.browsers > 0 { extra.append("\(session.browsers) \(session.browsers == 1 ? "browser" : "browsers")") }
+    if session.detached > 0 { extra.append("\(session.detached) detached \(session.detached == 1 ? "process" : "processes")") }
+    if !extra.isEmpty { lines.append(extra.joined(separator: " · ")) }
+    if let terminal {
+        lines.append(terminal.canSelectTab ? "Double-click or ⌘J to show its \(terminal.name) tab"
+                                           : "Double-click or ⌘J to bring \(terminal.name) to the front")
+    }
+    return lines.joined(separator: "\n")
+}
+
 func bytes(_ value: UInt64) -> String {
     if value < 1024 { return "\(value) B" }
     if value < 1_048_576 { return String(format: "%.1f KiB", Double(value) / 1024) }

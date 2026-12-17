@@ -251,7 +251,6 @@ struct Inspector: View {
                         HStack(spacing: 4) {
                             Circle().fill(session.working ? Color.green : Color.secondary.opacity(0.35))
                                 .frame(width: 6, height: 6)
-                                .help(session.working ? "Working" : "Idle")
                                 .accessibilityLabel(session.working ? "Working" : "Idle")
                             Text(session.name == session.label ? "\(session.count) processes" : session.name).lineLimit(1)
                             Spacer(minLength: 0)
@@ -262,7 +261,7 @@ struct Inspector: View {
                                     Image(systemName: "apple.terminal").foregroundStyle(.secondary)
                                 }
                                 .buttonStyle(.borderless)
-                                .help(terminal.help)
+                                .instantHelp(terminal.help)
                                 .accessibilityLabel(terminal.title)
                             }
                         }
@@ -273,8 +272,8 @@ struct Inspector: View {
                         }.font(.caption).foregroundStyle(.secondary)
                     }
                     .padding(.vertical, 3)
-                    .help("\(session.hint)\n\(session.count) processes"
-                          + (terminal.map { "\nDouble-click to show its \($0.name) tab" } ?? ""))
+                    .contentShape(Rectangle())
+                    .instantHelp(sessionTip(session, terminal: terminal))
                     .tag(Filter.session(session.id))
                 }
             } header: {

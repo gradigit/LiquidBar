@@ -8,47 +8,6 @@ enum SettingsHelp {
 
     static func text(_ key: String) -> String { L10n.tr(key, table: table) }
 
-    /// The tooltip delay while the settings window is in front, in seconds.
-    static let quickToolTipDelay = 0.05
-    @MainActor private static var normalToolTipDelay: Double?
-
-    /// Makes tooltips appear at once while the settings window is key, so a setting
-    /// explains itself as soon as the pointer rests on it, and restores the usual
-    /// delay afterwards. AppKit reads `NSInitialToolTipDelay` only once, when its
-    /// tooltip manager starts, so the delay is set on the manager itself. If a
-    /// future macOS drops these methods, tooltips keep the system delay.
-    @MainActor static func useQuickToolTips(_ quick: Bool) {
-        guard let managerClass = NSClassFromString("NSToolTipManager") as? NSObject.Type,
-              managerClass.responds(to: NSSelectorFromString("sharedToolTipManager")),
-              let manager = managerClass.perform(NSSelectorFromString("sharedToolTipManager"))?
-                .takeUnretainedValue() as? NSObject else { return }
-        let setter = NSSelectorFromString("setInitialToolTipDelay:")
-        guard manager.responds(to: setter) else { return }
-        if quick {
-            if normalToolTipDelay == nil, class_getInstanceVariable(managerClass, "_toolTipDelay") != nil {
-                normalToolTipDelay = (manager.value(forKey: "toolTipDelay") as? NSNumber)?.doubleValue
-            }
-            setToolTipDelay(quickToolTipDelay, on: manager, selector: setter)
-        } else if let normal = normalToolTipDelay {
-            setToolTipDelay(normal, on: manager, selector: setter)
-            normalToolTipDelay = nil
-        }
-    }
-
-    @MainActor private static func setToolTipDelay(_ seconds: Double, on manager: NSObject, selector: Selector) {
-        typealias Setter = @convention(c) (NSObject, Selector, Double) -> Void
-        unsafeBitCast(manager.method(for: selector), to: Setter.self)(manager, selector, seconds)
-    }
-
-    /// The tooltip delay AppKit is using now, or nil if it cannot be read.
-    @MainActor static var currentToolTipDelay: Double? {
-        guard let managerClass = NSClassFromString("NSToolTipManager") as? NSObject.Type,
-              class_getInstanceVariable(managerClass, "_toolTipDelay") != nil,
-              let manager = managerClass.perform(NSSelectorFromString("sharedToolTipManager"))?
-                .takeUnretainedValue() as? NSObject else { return nil }
-        return (manager.value(forKey: "toolTipDelay") as? NSNumber)?.doubleValue
-    }
-
     /// Gives every setting in a tab its tooltip. A checkbox or button carries its
     /// own; a row's label shares its help with the controls beside it.
     @MainActor static func applyToolTips(to root: NSView) {

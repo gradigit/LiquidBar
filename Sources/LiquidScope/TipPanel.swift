@@ -1,0 +1,1 @@
+../LiquidBar/UI/TipPanel.swift

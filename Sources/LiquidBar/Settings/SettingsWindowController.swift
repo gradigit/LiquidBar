@@ -117,6 +117,7 @@ private final class FocusClearingTabViewController: NSTabViewController {
 
 @MainActor
 final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTextFieldDelegate {
+    private var windowTips: WindowTips?
     static var shared: SettingsWindowController?
 
     var onConfigChanged: (() -> Void)?
@@ -293,6 +294,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         super.init(window: window)
         window.delegate = self
         buildUI()
+        windowTips = WindowTips(window: window)
         if let configOverride {
             applyConfigToControls(configOverride)
         } else {
@@ -2474,7 +2476,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             for: .claude,
             directory: claudeBridgeManager.recordURL.deletingLastPathComponent()
         ) != nil
-        claudeBridgeStatusLabel.toolTip = nil
+        WindowTips.setTip(nil, for: claudeBridgeStatusLabel)
 
         switch claudeBridgeManager.status() {
         case .connected:
@@ -3144,17 +3146,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
     nonisolated func windowWillClose(_ notification: Notification) {
         MainActor.assumeIsolated {
-            SettingsHelp.useQuickToolTips(false)
+            windowTips?.invalidate()
             Self.shared = nil
         }
     }
 
-    nonisolated func windowDidBecomeKey(_ notification: Notification) {
-        MainActor.assumeIsolated { SettingsHelp.useQuickToolTips(true) }
-    }
-
     nonisolated func windowDidResignKey(_ notification: Notification) {
-        MainActor.assumeIsolated { SettingsHelp.useQuickToolTips(false) }
+        MainActor.assumeIsolated { TipPanel.shared.hide() }
     }
 
     // MARK: - Show
