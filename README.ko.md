@@ -314,7 +314,7 @@ LIQUIDBAR_CREATE_DMG=1 LIQUIDBAR_CREATE_ZIP=0 ./scripts/build_release_app.sh
 open build/release/LiquidBar.app
 ```
 
-릴리스 빌더는 `build/release/LiquidBar-2.0.1.dmg`를 만들 수 있습니다. 공개용
+릴리스 빌더는 `build/release/LiquidBar-2.0.2.dmg`를 만들 수 있습니다. 공개용
 unsigned/ad-hoc 산출물은 `LIQUIDBAR_CODESIGN_IDENTITY=-`를 지정해 만들고, 공증
 배포가 준비되면 Developer ID 서명 ID를 지정하세요. 초기 GitHub 바이너리는
 unsigned/ad-hoc 상태임을 명확히 표시한 뒤 배포될 수 있습니다. Developer ID 서명과
@@ -391,9 +391,10 @@ https://github.com/gradigit/LiquidBar/releases
 
 ## 상태
 
-현재 릴리스는 `v2.0.1`입니다. 설정 도움말과 탭별 도움말을 추가하고, 데스크탑 배지를
-선택 설정으로 바꾸고, 한국어 문구를 다듬었습니다.
-[v2.0.1 릴리스 노트](docs/RELEASE_NOTES_v2.0.1.ko.md)를 참고하세요. `v2.0.0`은 LiquidScope, 윈도우 관리(명령, 영역과 영역 편집기,
+현재 릴리스는 `v2.0.2`입니다. 전체 화면 앱 위에 작업 표시줄이 잠깐 나타나던 문제와
+Space를 빠르게 전환할 때 멈추던 문제를 고치고, 도움말이 바로 나타나게 했습니다.
+[v2.0.2 릴리스 노트](docs/RELEASE_NOTES_v2.0.2.ko.md)를 참고하세요. `v2.0.1`은 설정
+도움말과 탭별 도움말을 추가했습니다. `v2.0.0`은 LiquidScope, 윈도우 관리(명령, 영역과 영역 편집기,
 워크스페이스와 데스크탑 레이아웃), 고밀도 디스플레이용 작업 표시줄 배율, 즉시
 재생되는 닫기 애니메이션, 실시간 Codex 사용량을 추가했으며, 윈도우 명령이 켜진,
 윈도우 제목을 표시하는 전체 너비 작업 표시줄을 기본값으로 바꿨습니다.

@@ -312,7 +312,7 @@ LIQUIDBAR_CREATE_DMG=1 LIQUIDBAR_CREATE_ZIP=0 ./scripts/build_release_app.sh
 open build/release/LiquidBar.app
 ```
 
-The release builder can produce `build/release/LiquidBar-2.0.1.dmg`. Set
+The release builder can produce `build/release/LiquidBar-2.0.2.dmg`. Set
 `LIQUIDBAR_CODESIGN_IDENTITY=-` for the unsigned/ad-hoc public artifact, or pass
 a Developer ID identity when notarized distribution is available. Early GitHub
 binaries may be published as unsigned/ad-hoc when clearly labeled; macOS
@@ -388,9 +388,10 @@ and notarized assets when available; unsigned/ad-hoc assets must be labeled.
 
 ## Status
 
-The current release is `v2.0.1`, which adds settings tooltips and per-tab help,
-makes the desktop badge an opt-in setting and polishes the Korean text. See the
-[v2.0.1 release notes](docs/RELEASE_NOTES_v2.0.1.md). `v2.0.0` added
+The current release is `v2.0.2`, which fixes the bar flashing over full-screen
+apps and freezing during quick Space switches, and makes tooltips instant. See
+the [v2.0.2 release notes](docs/RELEASE_NOTES_v2.0.2.md). `v2.0.1` added
+settings tooltips and per-tab help. `v2.0.0` added
 LiquidScope, window management (commands, zones and the zone editor, workspaces
 and desktop layouts), bar scaling for dense displays, instant closing animations
 and live Codex usage, and made the labeled full-width bar with window commands
