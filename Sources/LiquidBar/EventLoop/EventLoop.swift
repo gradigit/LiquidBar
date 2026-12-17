@@ -1247,10 +1247,10 @@ final class EventLoop {
                         "adjust_windows",
                         thresholdMs: 120.0
                     ) {
+                        pendingAXWindowAdjustmentCheck = false
                         adjustWindows(onScreenWindowList: onScreenWindowList)
                     }
                     lastAdjustCheck = now
-                    pendingAXWindowAdjustmentCheck = false
                 }
             }
 
@@ -5525,7 +5525,7 @@ final class EventLoop {
         }
     }
 
-    private func updateFullscreenBarVisibility(now: CFAbsoluteTime) {
+    private func updateFullscreenBarVisibility(now: CFAbsoluteTime, animated: Bool = true) {
         guard !isBarHidden else { return }
 
         let targetDisplayIds = config.showBarInFullscreen
@@ -5550,10 +5550,10 @@ final class EventLoop {
                 }
                 let isHiddenPeek = priorPresentation == .hidden
                 panel.ignoresMouseEvents = isHiddenPeek
-                setPanelAlpha(panel, target: isHiddenPeek ? 0.04 : 1.0, duration: 0.12)
+                setPanelAlpha(panel, target: isHiddenPeek ? 0.04 : 1.0, duration: animated ? 0.12 : 0)
             } else {
                 panel.ignoresMouseEvents = false
-                setPanelAlpha(panel, target: 1.0, duration: 0.12)
+                setPanelAlpha(panel, target: 1.0, duration: animated ? 0.12 : 0)
             }
         }
 
@@ -5617,7 +5617,7 @@ final class EventLoop {
             } else {
                 fullscreenRevealedDisplayIds.remove(displayId)
                 panel.ignoresMouseEvents = true
-                setPanelAlpha(panel, target: 0, duration: 0.10)
+                setPanelAlpha(panel, target: 0, duration: animated ? 0.10 : 0)
             }
 
             PerformanceMonitor.shared.recordDiagnosticSnapshot(
@@ -6010,9 +6010,13 @@ final class EventLoop {
         let oldDesktops = windowCommandService?.zones.desktops
         let desktopSnapshot = DesktopLayout.read()
         if panelManager.updateNativeFullscreen(
-            desktopSnapshot, preview: previewFullscreen && !config.showBarInFullscreen
+            desktopSnapshot, preview: previewFullscreen && !config.showBarInFullscreen,
+            revealAtEdge: config.showBarInFullscreen && !config.mediaOnlyFullscreen
         ) {
             markWindowRefreshNeeded(invalidateCaches: false)
+            // Apply at once, without the fade, so the bar never shows on a
+            // full-screen Space while the switch animates.
+            updateFullscreenBarVisibility(now: CFAbsoluteTimeGetCurrent(), animated: false)
         }
         windowCommandService?.zones.refreshDesktops(desktopSnapshot)
         let desktopsChanged = oldDesktops != windowCommandService?.zones.desktops
@@ -6924,10 +6928,12 @@ final class EventLoop {
     // MARK: - Window Adjustment
 
     private func adjustWindows(onScreenWindowList: [[CFString: Any]]? = nil) {
-        AccessibilityService.adjustWindowsForTaskbar(
+        let finished = AccessibilityService.adjustWindowsForTaskbar(
             panels: taskbarPanelInfosForWindowPlacement(),
             windowList: onScreenWindowList
         )
+        // A pass cut short to keep the bar responsive picks up on the next poll.
+        if !finished { pendingAXWindowAdjustmentCheck = true }
     }
 
     /// Panels that reserve screen space, skipping displays where an app is fullscreen.

@@ -19,6 +19,24 @@ final class AccessibilityService {
     private static var recentAdjustments: [AdjustmentKey: AdjustmentRecord] = [:]
     private static let adjustTolerance: CGFloat = 1.0
     private static let adjustCooldown: CFTimeInterval = 0.40
+    /// The longest one app may take to answer while windows are adjusted. macOS's
+    /// own default is about 6 s, and this runs on the main thread: an app busy
+    /// entering full screen used to freeze the bar for seconds.
+    static let adjustMessagingTimeout: Float = 0.25
+    /// How long one adjustment pass may run before it stops and resumes on the next poll.
+    static let adjustTimeBudget: CFTimeInterval = 0.15
+    /// An app that was slow to answer is left alone this long.
+    static let unresponsiveBackoff: CFTimeInterval = 3.0
+    private static var unresponsiveUntil: [pid_t: CFAbsoluteTime] = [:]
+    /// The cap on any Accessibility request that sets no timeout of its own.
+    static let globalMessagingTimeout: Float = 1.0
+
+    /// Caps every Accessibility request in this process, so one unresponsive app
+    /// cannot stall LiquidBar for macOS's default of about 6 s. Calls that set their
+    /// own, shorter timeout keep it.
+    static func capAccessibilityTimeouts() {
+        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), globalMessagingTimeout)
+    }
     private static let adjustmentMinHeight: CGFloat = 100.0
     private static let adjustmentCacheTTL: CFTimeInterval = 8.0
     private static let matchedFocusMaxAttempts = 4
@@ -497,23 +515,30 @@ final class AccessibilityService {
 
     /// - Parameter windowList: an on-screen WindowServer list captured this poll, if
     ///   available; otherwise a fresh one is fetched.
-    static func adjustWindowsForTaskbar(panels: [PanelInfo], windowList providedWindowList: [[CFString: Any]]? = nil) {
-        guard !MouseTracker.isUserDragActive else { return }
-        guard !DisplayReconfigurationGate.shared.isSuppressed() else { return }
-        guard !panels.isEmpty else { return }
+    /// Moves and resizes windows that sit under a bar. Returns false when the pass
+    /// stopped early to keep the main thread responsive, so the caller retries soon.
+    @discardableResult
+    static func adjustWindowsForTaskbar(panels: [PanelInfo], windowList providedWindowList: [[CFString: Any]]? = nil) -> Bool {
+        guard !MouseTracker.isUserDragActive else { return true }
+        guard !DisplayReconfigurationGate.shared.isSuppressed() else { return true }
+        guard !panels.isEmpty else { return true }
+        let passStart = CFAbsoluteTimeGetCurrent()
 
         guard let windowList = providedWindowList ?? (CGWindowListCopyWindowInfo(
             [.optionOnScreenOnly, .excludeDesktopElements],
             kCGNullWindowID
-        ) as? [[CFString: Any]]) else { return }
+        ) as? [[CFString: Any]]) else { return true }
 
         let now = CFAbsoluteTimeGetCurrent()
         if !recentAdjustments.isEmpty {
             recentAdjustments = recentAdjustments.filter { now - $0.value.appliedAt <= adjustmentCacheTTL }
         }
+        if !unresponsiveUntil.isEmpty {
+            unresponsiveUntil = unresponsiveUntil.filter { $0.value > now }
+        }
 
         let activeDisplayBounds = activeDisplayBoundsById()
-        guard !activeDisplayBounds.isEmpty else { return }
+        guard !activeDisplayBounds.isEmpty else { return true }
         let assignmentScreens: [(displayId: UInt32, bounds: WindowBounds)] = activeDisplayBounds.map { (did, rect) in
             (
                 UInt32(did),
@@ -536,8 +561,11 @@ final class AccessibilityService {
         )
 
         for candidate in candidates {
-            guard !DisplayReconfigurationGate.shared.isSuppressed() else { return }
+            guard !DisplayReconfigurationGate.shared.isSuppressed() else { return true }
+            guard CFAbsoluteTimeGetCurrent() - passStart < adjustTimeBudget else { return false }
             guard isMutableWindowSurfaceCandidate(candidate, among: candidates) else { continue }
+            // QuickHUD parks a pre-started agent window under the taskbar on purpose.
+            if candidate.title.contains("QuickHUD spare") { continue }
 
             let pid = candidate.pid
             let windowId = candidate.windowId
@@ -582,8 +610,17 @@ final class AccessibilityService {
             }
 
             // Apply via AX API
+            if unresponsiveUntil[pid] != nil { continue }
             let appEl = AXUIElementCreateApplication(pid)
-            guard let axWindows = copyAXWindows(appEl) else { continue }
+            AXUIElementSetMessagingTimeout(appEl, adjustMessagingTimeout)
+            let askedAt = CFAbsoluteTimeGetCurrent()
+            let axWindows = copyAXWindows(appEl)
+            if CFAbsoluteTimeGetCurrent() - askedAt >= Double(adjustMessagingTimeout) * 0.8 {
+                unresponsiveUntil[pid] = CFAbsoluteTimeGetCurrent() + unresponsiveBackoff
+                Log.ax.info("Window adjustment skips slow app pid=\(pid) for \(unresponsiveBackoff, format: .fixed(precision: 1))s")
+                continue
+            }
+            guard let axWindows else { continue }
 
             if let axWin = matchAXWindow(
                 in: axWindows,
@@ -591,8 +628,9 @@ final class AccessibilityService {
                 targetBounds: wr,
                 targetTitle: candidate.title
             ) {
-                guard !DisplayReconfigurationGate.shared.isSuppressed() else { return }
+                guard !DisplayReconfigurationGate.shared.isSuppressed() else { return true }
                 // Apply size first, then position to keep the final rect deterministic.
+                AXUIElementSetMessagingTimeout(axWin, adjustMessagingTimeout)
                 if needsResize {
                     setAXSize(axWin, size: CGSize(width: newW, height: newH))
                 }
@@ -608,7 +646,9 @@ final class AccessibilityService {
 
             // Fallback: match by geometry when the target window cannot be matched exactly.
             for j in 0..<CFArrayGetCount(axWindows) {
+                guard CFAbsoluteTimeGetCurrent() - passStart < adjustTimeBudget * 2 else { return false }
                 guard let axWin = axElement(at: j, in: axWindows) else { continue }
+                AXUIElementSetMessagingTimeout(axWin, adjustMessagingTimeout)
                 guard let axPos = getAXPosition(axWin) else { continue }
                 guard let axSize = getAXSize(axWin) else { continue }
                 let axRect = CGRect(origin: axPos, size: axSize)
@@ -616,7 +656,7 @@ final class AccessibilityService {
                 if abs(axPos.x - wr.origin.x) < 5,
                    abs(axPos.y - wr.origin.y) < 5,
                    isPlausibleAXSurfaceMatch(targetBounds: wr, axBounds: axRect) {
-                    guard !DisplayReconfigurationGate.shared.isSuppressed() else { return }
+                    guard !DisplayReconfigurationGate.shared.isSuppressed() else { return true }
                     if needsResize {
                         setAXSize(axWin, size: CGSize(width: newW, height: newH))
                     }
@@ -631,6 +671,7 @@ final class AccessibilityService {
                 }
             }
         }
+        return true
     }
 
     /// Where windows may be placed on each display: the display minus LiquidBar's panel and
