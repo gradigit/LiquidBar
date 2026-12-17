@@ -14,7 +14,7 @@ Read this before changing code.
   target `LiquidBarTests`
 - Console checks that open no windows: `./scripts/check_headless.sh`,
   `./scripts/check_scope.sh`, `./scripts/check_scope_view.sh`
-- Current release line: `v1.1.0`
+- Current release line: `v2.0.0`
 - Runtime baseline: native AppKit panels with retained AppKit/Core Animation
   rendering, not a permanent full-surface GPU render loop
 - Release trust: official update checks and release links are scoped to

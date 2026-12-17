@@ -4,10 +4,10 @@
 
 **An open-source Liquid Glass taskbar and Cmd-Tab window switcher for macOS.**
 
-## What's New Since v1.1.0
+## What's New in v2.0
 
-Everything here is on `main` and ships in the next release. Build from source
-to try it today.
+Everything here ships in LiquidBar v2.0. [Download the release](https://github.com/gradigit/LiquidBar/releases/latest)
+or build from source.
 
 ### LiquidScope: see what is using your Mac, stop it by the tree
 
@@ -143,7 +143,7 @@ multi-monitor behavior, language, previews, permissions, diagnostics, and plugin
   Core Animation rendering rather than a permanent full-surface render loop.
 - **Window control:** focus, hide, minimize, close, cycle, group, and show
   hidden/minimized windows from the bar.
-  *(Next release)* Closing animations play as soon as a window closes,
+  Closing animations play as soon as a window closes,
   whether you middle-click it, press Cmd-W or quit the app with Cmd-Q.
 - **Context menus:** right-click taskbar items for focused window actions,
   pinning, hiding, config reload, preferences, and quit.
@@ -164,20 +164,20 @@ multi-monitor behavior, language, previews, permissions, diagnostics, and plugin
   Where local session records identify an agent, the row includes its session
   and descendant processes. Hover Claude or Codex for per-profile usage. See
   [AI Usage Indicators](docs/AI_USAGE_INDICATORS.md).
-- **LiquidScope** *(next release)*: click CPU, GPU or RAM to open a process
+- **LiquidScope**: click CPU, GPU or RAM to open a process
   inspector with app grouping, a **Tree** view with subtree totals,
   **Stop Tree**, agent sessions and storage checks. Each Codex or Claude Code
   session has an overview with its status, resources, Git state, listening
   ports, leftovers and disk use, and a jump to its terminal tab. See
   [LiquidScope](docs/LIQUIDSCOPE.md).
 - **Multi-monitor support:** choose all displays, main display only, or
-  per-display window behavior. *(Next release)* On dense external displays,
+  per-display window behavior. On dense external displays,
   such as a 32" 4K at native resolution, the bar grows to about the same
   physical size as on a 27" QHD. Turn off **Enlarge bar on dense external
   displays (e.g. 4K)** in **Preferences → General**, or set a scale per display
   name with `display_bar_scales`, for example
   `[{"name": "Studio Display", "scale": 1.25}]`.
-- **Window management** *(next release, on by default)*: hotkeys for halves,
+- **Window management** *(on by default)*: hotkeys for halves,
   maximize and sending windows between displays, Shift-drag snapping into
   zones with Shift+Control to span zones, a full-screen zone editor (open it
   from the menu bar icon with **Edit Zones on This Display…**), saved
@@ -186,7 +186,7 @@ multi-monitor behavior, language, previews, permissions, diagnostics, and plugin
 - **Full Screen** in **Preferences → General** hides the bar on the covered
   display by default. Choose edge reveal for regular apps while protecting
   browsers and players, or enable edge reveal everywhere. Browser protection
-  covers full-screen browsing as well as video. *(Next release)* Choose **Hide only for
+  covers full-screen browsing as well as video. Choose **Hide only for
   full-screen media** to keep the bar visible in ordinary full-screen apps
   and browsers. This recognizes dedicated players, separate browser player
   surfaces and accessible videos filling the browser window. A site that
@@ -215,10 +215,10 @@ multi-monitor behavior, language, previews, permissions, diagnostics, and plugin
 | Choose a tab in Ghostty or Terminal | Option-click the window or app group, or right-click and choose **Choose Terminal Tab…** |
 | Close a taskbar window | Middle-click its taskbar item |
 | Open preferences | Menu bar icon or taskbar context menu |
-| Snap a window into a zone *(next release)* | Hold Shift while dragging its title bar |
-| Span several zones *(next release)* | Hold Shift and Control while dragging |
-| Window commands *(next release)* | `⌃⌥←/→/↑/↓`, `⌃⌥⇧` + arrows, undo `⌃⌥⌘Z`. See [Window Management](docs/WINDOW_MANAGEMENT.md#window-commands) |
-| Jump to an agent session's terminal tab *(next release)* | In LiquidScope, `⌘J` or double-click the session |
+| Snap a window into a zone | Hold Shift while dragging its title bar |
+| Span several zones | Hold Shift and Control while dragging |
+| Window commands | `⌃⌥←/→/↑/↓`, `⌃⌥⇧` + arrows, undo `⌃⌥⌘Z`. See [Window Management](docs/WINDOW_MANAGEMENT.md#window-commands) |
+| Jump to an agent session's terminal tab | In LiquidScope, `⌘J` or double-click the session |
 
 The switcher hotkey is configurable. If you do not want LiquidBar to intercept
 Cmd-Tab, change `switcher_hotkey` or disable `switcher_enabled` in config.
@@ -304,7 +304,7 @@ LIQUIDBAR_CREATE_DMG=1 LIQUIDBAR_CREATE_ZIP=0 ./scripts/build_release_app.sh
 open build/release/LiquidBar.app
 ```
 
-The release builder can produce `build/release/LiquidBar-1.1.0.dmg`. Set
+The release builder can produce `build/release/LiquidBar-2.0.0.dmg`. Set
 `LIQUIDBAR_CODESIGN_IDENTITY=-` for the unsigned/ad-hoc public artifact, or pass
 a Developer ID identity when notarized distribution is available. Early GitHub
 binaries may be published as unsigned/ad-hoc when clearly labeled; macOS
@@ -380,19 +380,15 @@ and notarized assets when available; unsigned/ad-hoc assets must be labeled.
 
 ## Status
 
-LiquidBar v1 is the first public release line. The current feature release is
-`v1.1.0`, adding capacity-aware taskbar overflow, Codex and Claude usage
-indicators, and a reversible Claude Code status-line bridge alongside broader
-fullscreen, display-change, and window-identity hardening. Initial binaries may
-be ad-hoc signed and clearly labeled unsigned/ad-hoc while Developer ID
-notarization remains pending. Sidebar mode, provider plugins, per-Space pinning,
-and window layout memory remain experimental.
+The current release is `v2.0.0`. It adds LiquidScope, window management
+(commands, zones and the zone editor, workspaces and desktop layouts), bar
+scaling for dense displays, instant closing animations and live Codex usage, and
+makes the labeled full-width bar with window commands the default. See the
+[v2.0.0 release notes](docs/RELEASE_NOTES_v2.0.0.md).
 
-`main` is ahead of the latest release. Features marked *next release* in this
-README are on `main` and not yet in the v1.1.0 download: LiquidScope, window
-management (commands, zones and the zone editor, workspaces and desktop
-layouts), bar scaling for dense displays, and Codex usage updates from session
-files.
+Binaries are ad-hoc signed and clearly labeled unsigned/ad-hoc while Developer
+ID notarization remains pending. Sidebar mode, provider plugins, per-Space
+pinning, and window layout memory remain experimental.
 
 ## License
 

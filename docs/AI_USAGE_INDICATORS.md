@@ -6,8 +6,8 @@ LiquidBar can show Codex and Claude Code usage as two independent system
 indicators. Each indicator uses the provider app icon and the remaining
 percentage, participates in the existing drag order, shows quota windows and
 reset times on hover, and opens the provider app when clicked. Both are on by
-default under **Preferences > Appearance > System Indicators** *(next release;
-off in v1.1.0)*, and a tile appears only once its service has reported usage, so
+default under **Preferences > Appearance > System Indicators** (from v2.0.0;
+off in v1.1.0), and a tile appears only once its service has reported usage, so
 nothing shows for a tool you do not use.
 
 ## Codex
@@ -17,7 +17,7 @@ and signed in. LiquidBar queries the official local Codex app-server interface
 at startup and every ten minutes. The query runs at utility priority and exits
 after the response; LiquidBar does not read or store Codex credentials.
 
-*(Next release)* Codex also records the account's current rate limits in each
+Codex also records the account's current rate limits in each
 session file under `~/.codex/sessions` at the end of every turn. LiquidBar
 watches that folder with FSEvents and reads only the newest `rate_limits`
 record from the end of the most recent session file, so the tile updates as
@@ -28,7 +28,7 @@ remains the fallback and covers usage from other machines.
 
 ### Reset times
 
-*(Next release)* When a quota window passes its reset time, the tile shows full
+When a quota window passes its reset time, the tile shows full
 quota at that moment instead of a blank, even if no new reading has arrived.
 Weekly windows roll forward by a week. Shorter windows start again with your
 next request, so their next reset appears once the service reports it.
