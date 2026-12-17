@@ -8,13 +8,6 @@ enum SettingsHelp {
 
     static func text(_ key: String) -> String { L10n.tr(key, table: table) }
 
-    /// Tooltips appear almost at once in this app, so a setting explains itself
-    /// as soon as the pointer rests on it. The bar's own hover panels are custom
-    /// views and are not affected.
-    static func registerQuickToolTips() {
-        UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 80])
-    }
-
     /// Gives every setting in a tab its tooltip. A checkbox or button carries its
     /// own; a row's label shares its help with the controls beside it.
     @MainActor static func applyToolTips(to root: NSView) {

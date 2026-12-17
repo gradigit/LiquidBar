@@ -296,6 +296,32 @@ struct ScopeViewChecks {
         precondition(git.changed == 2 && git.conflicts == 1 && git.untracked == 2)
         precondition(GitState.parse(status: "# branch.head (detached)\n").branch == "Detached HEAD")
         print("PASS session order by name, smoothed CPU and memory, session history and Git status parsing")
+
+        let now = Date()
+        var origin = Origin(service: "Claude", session: ids[0], title: "polish tooltips", evidence: "")
+        origin.directory = NSHomeDirectory() + "/Projects/demo"
+        var info = SessionInfo()
+        info.busy = false
+        info.statusSince = now.addingTimeInterval(-300)
+        info.model = "Opus"
+        info.effort = "high"
+        info.branch = "main"
+        let session = Session(id: ids[0], name: "demo · polish tooltips", label: origin.label, hint: origin.hint,
+                              count: 3, memory: 3 << 30, cpu: 50, origin: origin, info: info,
+                              started: now.addingTimeInterval(-7_800), browsers: 1)
+        let tip = sessionTip(session, terminal: TerminalTarget(pid: 1, bundle: "com.mitchellh.ghostty", name: "Ghostty", tty: "ttys001"),
+                             now: now).components(separatedBy: "\n")
+        precondition(tip[0] == "polish tooltips", tip.joined(separator: " | "))
+        precondition(tip[1].hasPrefix("Waiting for you · since "), tip[1])
+        precondition(tip[2] == "Claude Code · Opus · high effort · Session \(ids[0].uuidString.prefix(8).lowercased())", tip[2])
+        precondition(tip[3] == "Branch main · ~/Projects/demo", tip[3])
+        precondition(tip[4].hasPrefix("CPU ") && tip[4].contains("RAM ") && tip[4].contains("3 processes")
+                     && tip[4].hasSuffix("running 2h 10m"), tip[4])
+        precondition(tip[5] == "1 browser", tip[5])
+        precondition(tip[6] == "Double-click or ⌘J to show its Ghostty tab", tip[6])
+        let bare = Session(id: ids[1], name: "agent", label: "Agent", hint: "", count: 1, memory: 1 << 20, cpu: nil)
+        precondition(sessionTip(bare, terminal: nil, now: now).components(separatedBy: "\n").count == 4)
+        print("PASS session hover tip")
     }
 
     /// Tree mode on the real table: reveal, totals, sibling order, expansion and
