@@ -4,10 +4,10 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_NAME="${LIQUIDBAR_APP_NAME:-LiquidBar.app}"
 APP_PATH="${LIQUIDBAR_RELEASE_APP_PATH:-${ROOT_DIR}/build/release/${APP_NAME}}"
-ZIP_PATH="${LIQUIDBAR_RELEASE_ZIP_PATH:-${ROOT_DIR}/build/release/LiquidBar-${LIQUIDBAR_RELEASE_VERSION:-1.1.0}.zip}"
-DMG_PATH="${LIQUIDBAR_RELEASE_DMG_PATH:-${ROOT_DIR}/build/release/LiquidBar-${LIQUIDBAR_RELEASE_VERSION:-1.1.0}.dmg}"
+ZIP_PATH="${LIQUIDBAR_RELEASE_ZIP_PATH:-${ROOT_DIR}/build/release/LiquidBar-${LIQUIDBAR_RELEASE_VERSION:-2.0.0}.zip}"
+DMG_PATH="${LIQUIDBAR_RELEASE_DMG_PATH:-${ROOT_DIR}/build/release/LiquidBar-${LIQUIDBAR_RELEASE_VERSION:-2.0.0}.dmg}"
 BUNDLE_ID="${LIQUIDBAR_BUNDLE_ID:-com.gradigit.LiquidBar}"
-VERSION="${LIQUIDBAR_RELEASE_VERSION:-1.1.0}"
+VERSION="${LIQUIDBAR_RELEASE_VERSION:-2.0.0}"
 BUILD="${LIQUIDBAR_RELEASE_BUILD:-$(git -C "$ROOT_DIR" rev-list --count HEAD 2>/dev/null || date +%Y%m%d%H%M)}"
 SIGN_IDENTITY="${LIQUIDBAR_CODESIGN_IDENTITY:-}"
 VOLUME_NAME="${LIQUIDBAR_DMG_VOLUME_NAME:-LiquidBar}"
@@ -45,53 +45,29 @@ fi
 
 mkdir -p "${APP_PATH}/Contents/MacOS" "${APP_PATH}/Contents/Resources"
 
-cat > "${APP_PATH}/Contents/Info.plist" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleDevelopmentRegion</key>
-  <string>en</string>
-  <key>CFBundleExecutable</key>
-  <string>LiquidBar</string>
-  <key>CFBundleIdentifier</key>
-  <string>${BUNDLE_ID}</string>
-  <key>CFBundleIconFile</key>
-  <string>LiquidBar</string>
-  <key>CFBundleInfoDictionaryVersion</key>
-  <string>6.0</string>
-  <key>CFBundleLocalizations</key>
-  <array>
-    <string>en</string>
-    <string>ko</string>
-  </array>
-  <key>CFBundleName</key>
-  <string>LiquidBar</string>
-  <key>CFBundlePackageType</key>
-  <string>APPL</string>
-  <key>CFBundleShortVersionString</key>
-  <string>${VERSION}</string>
-  <key>CFBundleVersion</key>
-  <string>${BUILD}</string>
-  <key>LSApplicationCategoryType</key>
-  <string>public.app-category.utilities</string>
-  <key>LSMinimumSystemVersion</key>
-  <string>26.0</string>
-  <key>LSUIElement</key>
-  <true/>
-  <key>NSScreenCaptureUsageDescription</key>
-  <string>LiquidBar uses Screen Recording permission to capture static window thumbnails for taskbar previews and the window switcher.</string>
-  <key>NSInputMonitoringUsageDescription</key>
-  <string>LiquidBar uses Input Monitoring only for global keyboard shortcuts such as Cmd-Tab before macOS handles them.</string>
-  <key>NSSupportsAutomaticTermination</key>
-  <false/>
-  <key>NSSupportsSuddenTermination</key>
-  <false/>
-</dict>
-</plist>
-PLIST
+# Built key by key with plutil, which escapes every value.
+plist="${APP_PATH}/Contents/Info.plist"
+plutil -create xml1 "$plist"
+plist_set() { plutil -insert "$1" "$2" "$3" "$plist"; }
+plist_set CFBundleDevelopmentRegion -string en
+plist_set CFBundleExecutable -string LiquidBar
+plist_set CFBundleIdentifier -string "$BUNDLE_ID"
+plist_set CFBundleIconFile -string LiquidBar
+plist_set CFBundleInfoDictionaryVersion -string 6.0
+plist_set CFBundleLocalizations -json '["en","ko"]'
+plist_set CFBundleName -string LiquidBar
+plist_set CFBundlePackageType -string APPL
+plist_set CFBundleShortVersionString -string "$VERSION"
+plist_set CFBundleVersion -string "$BUILD"
+plist_set LSApplicationCategoryType -string public.app-category.utilities
+plist_set LSMinimumSystemVersion -string 26.0
+plist_set LSUIElement -bool YES
+plist_set NSScreenCaptureUsageDescription -string "LiquidBar uses Screen Recording permission to capture static window thumbnails for taskbar previews and the window switcher."
+plist_set NSInputMonitoringUsageDescription -string "LiquidBar uses Input Monitoring only for global keyboard shortcuts such as Cmd-Tab before macOS handles them."
+plist_set NSSupportsAutomaticTermination -bool NO
+plist_set NSSupportsSuddenTermination -bool NO
 
-plutil -lint "${APP_PATH}/Contents/Info.plist" >/dev/null
+plutil -lint "$plist" >/dev/null
 
 cp -f "$BIN_PATH" "${APP_PATH}/Contents/MacOS/LiquidBar"
 cp -f "${ROOT_DIR}/Assets/AppIcon/LiquidBar.icns" "${APP_PATH}/Contents/Resources/LiquidBar.icns"
@@ -124,15 +100,9 @@ if [[ "${LIQUIDBAR_CREATE_ZIP:-1}" == "1" ]]; then
 fi
 
 if [[ "${LIQUIDBAR_CREATE_DMG:-0}" == "1" ]]; then
-  DMG_STAGING="${ROOT_DIR}/build/release/dmg-staging"
-  if [[ "$DMG_STAGING" != "$ROOT_DIR"/build/release/* ]]; then
-    echo "error: refusing to clean staging path outside build/release: $DMG_STAGING" >&2
-    exit 1
-  fi
-  if [[ -e "$DMG_STAGING" ]]; then
-    rm -R "$DMG_STAGING"
-  fi
-  mkdir -p "$DMG_STAGING"
+  # A fresh staging folder per build, so nothing is ever deleted here. macOS
+  # clears the temporary folder on its own.
+  DMG_STAGING="$(mktemp -d "${TMPDIR:-/tmp}/liquidbar-dmg.XXXXXX")"
   ditto --norsrc --noextattr --noqtn "$APP_PATH" "${DMG_STAGING}/${APP_NAME}"
   ln -s /Applications "${DMG_STAGING}/Applications"
   hdiutil create \
@@ -142,6 +112,22 @@ if [[ "${LIQUIDBAR_CREATE_DMG:-0}" == "1" ]]; then
     -format UDZO \
     "$DMG_PATH" >/dev/null
   hdiutil verify "$DMG_PATH" >/dev/null
+  if [[ "$SIGN_IDENTITY" != "-" ]]; then
+    codesign --force --sign "$SIGN_IDENTITY" --timestamp "$DMG_PATH"
+    codesign --verify --strict "$DMG_PATH"
+  fi
+  # Notarize only with a Developer ID identity and a stored notarytool profile:
+  #   xcrun notarytool store-credentials <profile> --apple-id <id> --team-id <team>
+  if [[ -n "${LIQUIDBAR_NOTARY_PROFILE:-}" ]]; then
+    if [[ "$SIGN_IDENTITY" != "Developer ID Application:"* ]]; then
+      echo "error: notarization needs a Developer ID Application identity, not: $SIGN_IDENTITY" >&2
+      exit 1
+    fi
+    xcrun notarytool submit "$DMG_PATH" --keychain-profile "$LIQUIDBAR_NOTARY_PROFILE" --wait
+    xcrun stapler staple "$DMG_PATH"
+    xcrun stapler validate "$DMG_PATH"
+    spctl -a -vv --type open --context context:primary-signature "$DMG_PATH"
+  fi
 fi
 
 echo "Built: $APP_PATH"

@@ -57,6 +57,19 @@ stores read-only. Titles may contain private content. The inspector does
 not log or upload these details. Session labels indicate possible origin,
 never authority to terminate a process.
 
+A session's overview reads more from the same local records: Claude Code's
+status, version and start time, and from Codex's store the model, reasoning
+effort, token count, Git branch and transcript path. It reads a transcript's
+size with one `lstat`, never its contents. While the overview is open it lists
+the session processes' listening TCP ports from kernel socket metadata only, no
+traffic. It runs `git status` and `git log -1` in the session's recorded folder
+with optional locks off, the repository's file-system monitor hook disabled,
+`GIT_*` variables removed and an 8 second limit. A repository's other
+configured filters can still run, as in any `git status`. **Check Disk Usage**
+runs `du` on that folder and fixed subfolders only when asked, and only inside
+the home folder. Stop actions on a session's detached processes use the same
+confirmation and preflight as any stop.
+
 Storage reads local volume capacity. Check Folders runs the system du tool
 directly on fixed developer and agent directories, one at a time. It skips
 linked roots, avoids following nested symlinks and stays on each filesystem.

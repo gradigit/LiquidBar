@@ -2,10 +2,10 @@
 
 [한국어](LIQUIDSCOPE.ko.md)
 
-> **Next release.** LiquidScope ships inside the packaged app on `main` and is
-> not yet in the v1.1.0 download. Build it with `./scripts/build_release_app.sh`
-> or `./scripts/build_test_app.sh`. `swift run LiquidBar` does not include it,
-> and clicks fall back to Activity Monitor.
+> LiquidScope ships inside the packaged app from v2.0.0. Source builds include
+> it with `./scripts/build_release_app.sh` or `./scripts/build_test_app.sh`.
+> `swift run LiquidBar` does not include it, and clicks fall back to Activity
+> Monitor.
 
 LiquidScope is the process inspector bundled with LiquidBar. Click the CPU, GPU
 or RAM indicator on the bar to open it, sorted by that metric. It runs only

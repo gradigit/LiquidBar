@@ -2,10 +2,10 @@
 
 [English](LIQUIDSCOPE.md)
 
-> **다음 릴리스.** LiquidScope는 `main`의 패키지 앱에 포함되어 있으며 아직
-> v1.1.0 다운로드에는 포함되지 않았습니다. `./scripts/build_release_app.sh` 또는
-> `./scripts/build_test_app.sh`로 빌드하세요. `swift run LiquidBar`에는 포함되지
-> 않으며, 이때 표시기를 클릭하면 대신 활성 상태 보기가 열립니다.
+> LiquidScope는 v2.0.0부터 패키지 앱에 포함됩니다. 소스에서 빌드할 때는
+> `./scripts/build_release_app.sh` 또는 `./scripts/build_test_app.sh`를 사용하세요.
+> `swift run LiquidBar`에는 포함되지 않으며, 이때 표시기를 클릭하면 대신 활성 상태
+> 보기가 열립니다.
 
 LiquidScope는 LiquidBar에 포함된 프로세스 검사기입니다. 작업 표시줄의 CPU, GPU,
 RAM 표시기를 클릭하면 해당 지표 순으로 정렬된 상태로 열립니다. 윈도우가 열려

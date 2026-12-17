@@ -2,10 +2,6 @@
 
 [한국어](WINDOW_MANAGEMENT.ko.md)
 
-> **Next release.** Window commands, zones, Shift-drag snapping and desktop
-> layouts are on `main` and not yet in the v1.1.0 download. Build from source
-> to try them.
-
 LiquidBar can place windows with hotkeys, snap them into zones while you drag,
 and keep a layout per display and desktop. All of it needs **Accessibility**
 permission. It is on by default; turn it off with **Enable window command
