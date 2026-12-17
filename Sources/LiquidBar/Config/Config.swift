@@ -400,6 +400,8 @@ struct Config: Codable, Sendable, Equatable {
     var experimentalWindowLayoutMemoryEnabled: Bool
     /// Global hotkeys that snap, maximize and move the focused window.
     var windowCommandsEnabled: Bool
+    /// Show each desktop's number and zone layout as a badge at the start of the bar.
+    var showDesktopBadge: Bool
     var windowCommandHotkeys: [WindowCommandHotkey]
     /// Numbers the user gave displays in Settings → Windows.
     var displayNumberAssignments: [DisplayNumberAssignment]
@@ -506,6 +508,7 @@ struct Config: Codable, Sendable, Equatable {
         tabGroupCollapseOnOutsideClick: Bool = true,
         experimentalWindowLayoutMemoryEnabled: Bool = false,
         windowCommandsEnabled: Bool = true,
+        showDesktopBadge: Bool = false,
         windowCommandHotkeys: [WindowCommandHotkey] = WindowCommandHotkey.defaults,
         displayNumberAssignments: [DisplayNumberAssignment] = [],
         displaySendRules: [DisplaySendRule] = [],
@@ -606,6 +609,7 @@ struct Config: Codable, Sendable, Equatable {
         self.tabGroupCollapseOnOutsideClick = tabGroupCollapseOnOutsideClick
         self.experimentalWindowLayoutMemoryEnabled = experimentalWindowLayoutMemoryEnabled
         self.windowCommandsEnabled = windowCommandsEnabled
+        self.showDesktopBadge = showDesktopBadge
         self.windowCommandHotkeys = windowCommandHotkeys
         self.displayNumberAssignments = displayNumberAssignments
         self.displaySendRules = displaySendRules
@@ -715,6 +719,7 @@ struct Config: Codable, Sendable, Equatable {
         tabGroupCollapseOnOutsideClick = try c.decodeIfPresent(Bool.self, forKey: .tabGroupCollapseOnOutsideClick) ?? true
         experimentalWindowLayoutMemoryEnabled = try c.decodeIfPresent(Bool.self, forKey: .experimentalWindowLayoutMemoryEnabled) ?? false
         windowCommandsEnabled = try c.decodeIfPresent(Bool.self, forKey: .windowCommandsEnabled) ?? false
+        showDesktopBadge = try c.decodeIfPresent(Bool.self, forKey: .showDesktopBadge) ?? false
         // One unknown or misspelled command must not make the whole config unreadable.
         windowCommandHotkeys = try c.decodeIfPresent([LossyHotkey].self, forKey: .windowCommandHotkeys)?
             .compactMap(\.value) ?? WindowCommandHotkey.defaults

@@ -1909,7 +1909,8 @@ final class EventLoop {
             }
         }
 
-        if config.windowCommandsEnabled, let badges = windowCommandService?.zones.badges, !badges.isEmpty {
+        if config.windowCommandsEnabled, config.showDesktopBadge,
+           let badges = windowCommandService?.zones.badges, !badges.isEmpty {
             windowItemsWithExtras.insert(contentsOf: badges, at: 0)
         }
 

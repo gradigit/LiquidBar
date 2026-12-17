@@ -38,7 +38,8 @@ final class ZoneDragController: NSObject, NSWindowDelegate {
 
     private func updateBadges() {
         badges = []
-        guard let library, library.showBadge != false else { return }
+        // Whether they show is the config's show_desktop_badge, applied by the bar.
+        guard let library else { return }
         for id in desktops.keys.sorted() {
             guard let desktop = desktops[id] else { continue }
             badges.append(.customText(id: "workspace.\(id)", text: library.badge(for: desktop), screenId: id))

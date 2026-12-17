@@ -142,6 +142,7 @@ struct WorkspaceLibrary: Codable {
     var enabled = true
     var assignments: [String: UUID]?
     var names: [String: String]?
+    /// Superseded by the config's show_desktop_badge. Kept so older files still decode.
     var showBadge: Bool?
 
     static var file: URL { Config.configDirectory.appendingPathComponent("workspaces.json") }

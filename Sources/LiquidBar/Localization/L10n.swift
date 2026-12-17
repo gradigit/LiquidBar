@@ -22,6 +22,11 @@ enum L10n {
         localizedString(forKey: key, localeIdentifier: nil, arguments: arguments)
     }
 
+    /// A string from another table, such as `SettingsHelp`.
+    static func tr(_ key: String, table: String) -> String {
+        localizedString(forKey: key, localeIdentifier: nil, arguments: [], table: table)
+    }
+
     static func tr(_ key: String, localeIdentifier: String, _ arguments: CVarArg...) -> String {
         localizedString(forKey: key, localeIdentifier: localeIdentifier, arguments: arguments)
     }
@@ -39,12 +44,13 @@ enum L10n {
     private static func localizedString(
         forKey key: String,
         localeIdentifier: String?,
-        arguments: [CVarArg]
+        arguments: [CVarArg],
+        table: String = tableName
     ) -> String {
         let effectiveLocaleIdentifier = localeIdentifier ?? languageOverride.withLock { $0 }
         let bundle = effectiveLocaleIdentifier.flatMap(localizedBundle(localeIdentifier:)) ?? resourceBundle
-        let format = bundle.localizedString(forKey: key, value: nil, table: tableName)
-        let value = format == key && bundle !== englishBundle ? englishFallback(forKey: key) : format
+        let format = bundle.localizedString(forKey: key, value: nil, table: table)
+        let value = format == key && bundle !== englishBundle ? englishFallback(forKey: key, table: table) : format
         guard !arguments.isEmpty else { return value }
         let locale = effectiveLocaleIdentifier.map(Locale.init(identifier:)) ?? Locale.current
         return String(format: value, locale: locale, arguments: arguments)
@@ -55,8 +61,8 @@ enum L10n {
     private static let englishBundle = resolveBundle(localeIdentifier: "en")
     private static let koreanBundle = resolveBundle(localeIdentifier: "ko")
 
-    private static func englishFallback(forKey key: String) -> String {
-        englishBundle?.localizedString(forKey: key, value: key, table: tableName) ?? key
+    private static func englishFallback(forKey key: String, table: String = tableName) -> String {
+        englishBundle?.localizedString(forKey: key, value: key, table: table) ?? key
     }
 
     private static func localizedBundle(localeIdentifier: String) -> Bundle? {
