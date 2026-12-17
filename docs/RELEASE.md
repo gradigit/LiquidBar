@@ -72,6 +72,34 @@ they are not required for an initial source-first or unsigned/ad-hoc release.
 When they are unavailable, skip notarization and include the unsigned/ad-hoc
 caveat in release notes.
 
+One-time setup for a maintainer with an Apple Developer Program membership:
+
+1. Create a **Developer ID Application** certificate (Xcode → Settings →
+   Accounts → Manage Certificates → + → Developer ID Application). It lands in
+   the login keychain.
+2. Create an app-specific password for the Apple ID at appleid.apple.com, then
+   store notarization credentials in the keychain. The command prompts for the
+   password, so it never appears in shell history:
+
+   ```sh
+   xcrun notarytool store-credentials liquidbar-notary \
+     --apple-id "<apple-id>" --team-id "<TEAMID>"
+   ```
+
+Then one command builds, signs the app, its LiquidScope helper and the DMG,
+notarizes the DMG, staples the ticket and checks it with Gatekeeper:
+
+```sh
+LIQUIDBAR_RELEASE_VERSION=2.0.0 \
+LIQUIDBAR_CODESIGN_IDENTITY="Developer ID Application: Example, Inc. (TEAMID)" \
+LIQUIDBAR_NOTARY_PROFILE=liquidbar-notary \
+LIQUIDBAR_CREATE_DMG=1 LIQUIDBAR_CREATE_ZIP=0 \
+./scripts/build_release_app.sh
+```
+
+The certificate's name (a person's legal name or a company's) is shown to
+anyone who inspects the signature.
+
 Inspect the signed bundle:
 
 ```sh
