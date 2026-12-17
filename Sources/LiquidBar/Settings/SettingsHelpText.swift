@@ -67,8 +67,6 @@ extension SettingsHelp {
         "GPU": "Show GPU usage. Click it to open LiquidScope.",
         "RAM": "Show memory use. Click it to open LiquidScope.",
         "Temperature": "Show the Mac's thermal state or temperature.",
-        "Codex usage left": "Show how much of your Codex quota is left. The tile appears once Codex has reported usage.",
-        "Claude usage left": "Show how much of your Claude Code quota is left. It needs the Claude bridge below.",
         "Claude Bridge:": "Connects LiquidBar to Claude Code's status line so it can read your usage. Your own status line keeps working, and disconnecting restores it exactly.",
         "Graph Samples:": "How many recent readings the graph style keeps.",
         "Blacklisted Apps:": "Apps whose windows never appear on the bar.",

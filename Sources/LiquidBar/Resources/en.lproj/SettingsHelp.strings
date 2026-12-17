@@ -62,8 +62,6 @@
 "Show GPU usage. Click it to open LiquidScope." = "Show GPU usage. Click it to open LiquidScope.";
 "Show memory use. Click it to open LiquidScope." = "Show memory use. Click it to open LiquidScope.";
 "Show the Mac's thermal state or temperature." = "Show the Mac's thermal state or temperature.";
-"Show how much of your Codex quota is left. The tile appears once Codex has reported usage." = "Show how much of your Codex quota is left. The tile appears once Codex has reported usage.";
-"Show how much of your Claude Code quota is left. It needs the Claude bridge below." = "Show how much of your Claude Code quota is left. It needs the Claude bridge below.";
 "Connects LiquidBar to Claude Code's status line so it can read your usage. Your own status line keeps working, and disconnecting restores it exactly." = "Connects LiquidBar to Claude Code's status line so it can read your usage. Your own status line keeps working, and disconnecting restores it exactly.";
 "How many recent readings the graph style keeps." = "How many recent readings the graph style keeps.";
 "Apps whose windows never appear on the bar." = "Apps whose windows never appear on the bar.";
@@ -101,3 +99,8 @@
 "Windows\nPlacing windows with the keyboard and with zones.\n\n• Window commands: hotkeys for halves, maximize, a reasonable size and sending a window to another display, with undo.\n• Zones: hold Shift while dragging a window to snap it into a zone, and add Control to span zones. Edit layouts in Workspaces & Zones.\n• Displays: number your displays so Send left and Send right go where you expect." = "Windows\nPlacing windows with the keyboard and with zones.\n\n• Window commands: hotkeys for halves, maximize, a reasonable size and sending a window to another display, with undo.\n• Zones: hold Shift while dragging a window to snap it into a zone, and add Control to span zones. Edit layouts in Workspaces & Zones.\n• Displays: number your displays so Send left and Send right go where you expect.";
 "About\nLiquidBar's version, updates and project links." = "About\nLiquidBar's version, updates and project links.";
 "Help for this tab" = "Help for this tab";
+"Apply each change as soon as you make it. Turn this off to change several settings and apply them together." = "Apply each change as soon as you make it. Turn this off to change several settings and apply them together.";
+"How this reading looks on the bar: a percentage, a bar meter or a graph." = "How this reading looks on the bar: a percentage, a bar meter or a graph.";
+"The number this display goes by in Send left, Send right and the zone editor." = "The number this display goes by in Send left, Send right and the zone editor.";
+"Where Send left moves a window from this display. Automatic picks the next display by position." = "Where Send left moves a window from this display. Automatic picks the next display by position.";
+"Where Send right moves a window from this display. Automatic picks the next display by position." = "Where Send right moves a window from this display. Automatic picks the next display by position.";

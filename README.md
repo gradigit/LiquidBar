@@ -142,6 +142,8 @@ existing Claude Code status line. See
 Most v1 behavior can be tuned without editing JSON by hand: bar size, icon
 size, glass style, hover intensity, visual depth, animations, indicators,
 multi-monitor behavior, language, previews, permissions, diagnostics, and plugins.
+Rest the pointer on any setting to see what it does, or use the **?** button at
+the bottom of each tab for an overview of that tab.
 
 ## Features
 

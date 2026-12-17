@@ -462,6 +462,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         let liveCb = NSButton(frame: NSRect(x: 48, y: 17, width: 130, height: 18))
         liveCb.setButtonType(.switch)
         liveCb.title = L10n.tr("Auto Apply")
+        liveCb.toolTip = SettingsHelp.text("Apply each change as soon as you make it. Turn this off to change several settings and apply them together.")
         liveCb.font = NSFont.systemFont(ofSize: 12)
         liveCb.target = self
         liveCb.action = #selector(liveApplyToggled(_:))
@@ -946,7 +947,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         // Glass style popup
         addLabel(L10n.tr("Glass Style:"), at: NSPoint(x: 15, y: y), width: labelW, to: view)
         glassStylePopup = NSPopUpButton(frame: NSRect(x: controlX, y: y - 2, width: 220, height: 26), pullsDown: false)
-        glassStylePopup.addItems(withTitles: localizedItems(["Regular", "Clear"]))
+        // "Clear glass" is its own key: "Clear" is also the clear-list button.
+        glassStylePopup.addItems(withTitles: localizedItems(["Regular", "Clear glass"]))
         glassStylePopup.target = self
         glassStylePopup.action = #selector(controlChanged(_:))
         view.addSubview(glassStylePopup)
@@ -1574,7 +1576,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         desktopBadgeCheckbox.action = #selector(controlChanged(_:))
         view.addSubview(desktopBadgeCheckbox)
 
-        y -= 150
+        y -= 162
         windowHotkeysLabel = NSTextField(wrappingLabelWithString: "")
         windowHotkeysLabel.frame = NSRect(x: controlX + 20, y: y, width: contentWidth - 40, height: 150)
         windowHotkeysLabel.font = NSFont.systemFont(ofSize: 12)
@@ -1738,6 +1740,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
                 maxNumber: maxNumber,
                 selected: rule?.right
             )
+            numberPopup.toolTip = SettingsHelp.text("The number this display goes by in Send left, Send right and the zone editor.")
+            leftPopup.toolTip = SettingsHelp.text("Where Send left moves a window from this display. Automatic picks the next display by position.")
+            rightPopup.toolTip = SettingsHelp.text("Where Send right moves a window from this display. Automatic picks the next display by position.")
             displayRowsContainer.addSubview(leftPopup)
             displayRowsContainer.addSubview(rightPopup)
 
@@ -3219,6 +3224,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private func makeSystemIndicatorModePopup(at point: NSPoint) -> NSPopUpButton {
         let popup = NSPopUpButton(frame: NSRect(x: point.x, y: point.y, width: 150, height: 26), pullsDown: false)
         popup.addItems(withTitles: localizedItems(["Percent", "Bar", "Graph"]))
+        popup.toolTip = SettingsHelp.text("How this reading looks on the bar: a percentage, a bar meter or a graph.")
         popup.target = self
         popup.action = #selector(controlChanged(_:))
         return popup

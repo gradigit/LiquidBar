@@ -120,8 +120,8 @@ Each bar can show the current desktop number and layout name. Click it to:
 
 A desktop's choice overrides the display default, which overrides the global
 layout. Switching desktops changes which zones Shift-drag shows. It never moves
-windows. Turn the label off with **Show desktop and layout on the bar** in
-Workspaces & Zones.
+windows. The label is off by default: turn it on with **Show desktop and layout
+on the bar** in **Settings → Windows** (`show_desktop_badge` in config.json).
 
 Desktops are identified from the macOS Spaces preferences. Their format is
 undocumented and can lag behind a transition. When it is unavailable, the

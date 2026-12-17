@@ -24,6 +24,8 @@ enum SettingsHelp {
             var rowLabels: [(NSView, String)] = []
             for sub in view.subviews {
                 if let button = sub as? NSButton, !button.title.isEmpty, let tip = byTitle[button.title] {
+                    // A hand-written tooltip stays; a title repeated as its tooltip is replaced.
+                    if let existing = button.toolTip, !existing.isEmpty, existing != button.title { continue }
                     button.toolTip = text(tip)
                 } else if let label = sub as? NSTextField, !label.isEditable, let tip = byTitle[label.stringValue] {
                     label.toolTip = text(tip)

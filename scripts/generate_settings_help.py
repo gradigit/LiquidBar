@@ -27,7 +27,7 @@ TIPS = [
     ("Bar Displays:", "Show a bar on every display, or only on the main display.",
      "모든 디스플레이에 작업 표시줄을 표시할지, 주 디스플레이에만 표시할지 고릅니다."),
     ("Window Scope:", "Per Display lists only the windows on each bar's own display. All Windows Everywhere lists every window on every bar.",
-     "디스플레이별은 각 작업 표시줄에 그 디스플레이의 윈도우만 보여 줍니다. 모든 곳에 모든 윈도우는 모든 작업 표시줄에 모든 윈도우를 보여 줍니다."),
+     "디스플레이별은 각 작업 표시줄에 그 디스플레이의 윈도우만 보여 줍니다. 모든 디스플레이의 윈도우는 모든 작업 표시줄에 모든 윈도우를 보여 줍니다."),
     ("Full Screen", "What the bar does when an app goes full screen: hide, appear when you move the pointer to the edge, or hide only for full-screen video.",
      "앱이 전체 화면이 될 때 작업 표시줄의 동작입니다. 숨기거나, 포인터를 가장자리로 옮기면 나타나게 하거나, 전체 화면 동영상에서만 숨길 수 있습니다."),
     # General · Sidebar
@@ -36,7 +36,7 @@ TIPS = [
     ("Sidebar Default:", "How the sidebar starts: fully expanded, as a column of icons, or hidden with a thin edge to peek from.",
      "사이드바의 시작 상태입니다. 완전히 펼치거나, 아이콘 열로 줄이거나, 가는 가장자리만 남기고 숨길 수 있습니다."),
     ("Sidebar Trigger:", "What opens a collapsed sidebar: a click, hovering at the edge, or either.",
-     "접힌 사이드바를 여는 방법입니다. 클릭, 가장자리에 호버, 또는 둘 다를 고를 수 있습니다."),
+     "접힌 사이드바를 여는 방법입니다. 클릭, 가장자리에 포인터 올리기, 또는 둘 다를 고를 수 있습니다."),
     ("Enable sidebar tile zone", "Reserve part of the sidebar for plugin tiles. Needs sidebar mode and plugins.",
      "사이드바 일부를 플러그인 타일용으로 비워 둡니다. 사이드바 모드와 플러그인이 필요합니다."),
     ("Tile popups: one at a time", "Opening a tile's popup closes any other open tile popup.",
@@ -66,7 +66,7 @@ TIPS = [
     ("Icons only (hide window titles)", "Show only app icons, without window titles, like the Dock.",
      "Dock처럼 윈도우 제목 없이 앱 아이콘만 표시합니다."),
     ("Group windows by app", "Combine each app's windows into one item. Hover it to see and pick a window.",
-     "앱마다 윈도우를 항목 하나로 묶습니다. 항목에 호버하면 윈도우를 보고 고를 수 있습니다."),
+     "앱마다 윈도우를 항목 하나로 묶습니다. 항목에 포인터를 올리면 윈도우를 보고 고를 수 있습니다."),
     ("Tabbed taskbar (focused item expanded)", "Show the front window with its title and the rest as icons, so the bar stays short.",
      "맨 앞 윈도우는 제목과 함께, 나머지는 아이콘으로만 보여 주어 작업 표시줄을 짧게 유지합니다."),
     ("Show hidden apps (dimmed)", "Keep windows of hidden apps (Cmd-H) on the bar, dimmed, so one click brings them back.",
@@ -92,9 +92,9 @@ TIPS = [
      "로그인할 때 LiquidBar를 자동으로 실행합니다."),
     # Appearance · Surface
     ("Theme:", "Light or dark, or follow the macOS appearance.",
-     "밝은 모드나 어두운 모드를 고르거나 macOS 화면 모드를 따릅니다."),
+     "라이트나 다크를 고르거나 macOS의 화면 모드를 따릅니다."),
     ("Bar Style:", "Flush runs edge to edge with square corners. Floating is a rounded bar that floats above the screen edge.",
-     "전체 폭은 모서리 없이 화면 끝에서 끝까지 이어집니다. 플로팅은 화면 가장자리 위에 떠 있는 둥근 막대입니다."),
+     "가장자리 맞춤은 모서리 없이 화면 끝에서 끝까지 이어집니다. 플로팅은 화면 가장자리 위에 떠 있는 둥근 작업 표시줄입니다."),
     ("Glass Style:", "Regular is frosted. Clear lets more of the desktop show through.",
      "일반은 반투명한 유리입니다. 투명은 데스크탑이 더 많이 비쳐 보입니다."),
     ("Icon Size:", "Size of app icons on the bar, in points.",
@@ -105,7 +105,7 @@ TIPS = [
     ("Hover Highlight:", "How strongly an item lights up under the pointer.",
      "포인터가 올라간 항목이 강조되는 정도입니다."),
     ("Visual Depth:", "How much shadow, light and layering hover, focus, badges and stacks get.",
-     "호버, 포커스, 배지, 스택에 적용되는 그림자와 빛, 겹침의 정도입니다."),
+     "포인터 강조, 포커스, 배지, 스택에 적용되는 그림자와 빛, 겹침의 정도입니다."),
     ("Animation Profile:", "The feel of every animation: a balanced spring, quick and minimal, or rich and expressive.",
      "모든 애니메이션의 느낌입니다. 균형 잡힌 스프링, 빠르고 간결한 동작, 풍부하고 표현적인 동작 중에서 고릅니다."),
     # Appearance · Focus & groups
@@ -123,7 +123,7 @@ TIPS = [
      "윈도우 개수 배지의 모양입니다. 숫자만, 알약 모양, 구분선 중에서 고릅니다."),
     # Appearance · System indicators
     ("Show system indicators", "Show CPU, GPU, memory, temperature and AI usage readings on the bar. Hover one for details; click CPU, GPU or RAM to open LiquidScope.",
-     "CPU, GPU, 메모리, 온도, AI 사용량을 작업 표시줄에 표시합니다. 호버하면 자세한 정보가 나타나고, CPU, GPU, RAM을 클릭하면 LiquidScope가 열립니다."),
+     "CPU, GPU, 메모리, 온도, AI 사용량을 작업 표시줄에 표시합니다. 포인터를 올리면 자세한 정보가 나타나고, CPU, GPU, RAM을 클릭하면 LiquidScope가 열립니다."),
     ("Placement:", "Where the readings sit: among window items (drag to reorder), before or after them, or pinned to the bar's left or right end.",
      "표시기의 위치입니다. 윈도우 항목 사이(드래그로 순서 변경), 항목 앞이나 뒤, 또는 작업 표시줄 왼쪽이나 오른쪽 끝에 고정할 수 있습니다."),
     ("Display:", "Show the readings on every display's bar or on one display only.",
@@ -140,10 +140,6 @@ TIPS = [
     ("GPU", "Show GPU usage. Click it to open LiquidScope.", "GPU 사용량을 표시합니다. 클릭하면 LiquidScope가 열립니다."),
     ("RAM", "Show memory use. Click it to open LiquidScope.", "메모리 사용량을 표시합니다. 클릭하면 LiquidScope가 열립니다."),
     ("Temperature", "Show the Mac's thermal state or temperature.", "Mac의 발열 상태나 온도를 표시합니다."),
-    ("Codex usage left", "Show how much of your Codex quota is left. The tile appears once Codex has reported usage.",
-     "Codex 할당량이 얼마나 남았는지 표시합니다. Codex가 사용량을 보고하면 타일이 나타납니다."),
-    ("Claude usage left", "Show how much of your Claude Code quota is left. It needs the Claude bridge below.",
-     "Claude Code 할당량이 얼마나 남았는지 표시합니다. 아래의 Claude 연동이 필요합니다."),
     ("Claude Bridge:", "Connects LiquidBar to Claude Code's status line so it can read your usage. Your own status line keeps working, and disconnecting restores it exactly.",
      "Claude Code 상태 표시줄에 LiquidBar를 연결해 사용량을 읽습니다. 기존 상태 표시줄은 그대로 작동하며, 연결을 해제하면 원래대로 복원됩니다."),
     ("Graph Samples:", "How many recent readings the graph style keeps.",
@@ -164,9 +160,9 @@ TIPS = [
     ("Refresh", "Check the permissions again.", "권한 상태를 다시 확인합니다."),
     # Advanced · Previews
     ("Show window previews", "Show a thumbnail of a window when you hover its item. Needs Screen Recording.",
-     "항목에 호버하면 윈도우 썸네일을 표시합니다. 화면 기록 권한이 필요합니다."),
+     "항목에 포인터를 올리면 윈도우 썸네일을 표시합니다. 화면 기록 권한이 필요합니다."),
     ("Preview Delay:", "How long to hover over an item before its preview appears, in milliseconds.",
-     "미리보기가 나타나기 전까지 항목 위에 호버해야 하는 시간(밀리초)입니다."),
+     "미리보기가 나타나기 전까지 항목 위에 포인터를 올려 두어야 하는 시간(밀리초)입니다."),
     ("Preview Memory:", "How much memory thumbnails may use. Low keeps fewer, smaller pictures; High Quality keeps sharper ones.",
      "썸네일이 쓸 수 있는 메모리입니다. 낮음은 더 적고 작은 이미지를, 고화질은 더 선명한 이미지를 보관합니다."),
     # Advanced · Providers
@@ -198,7 +194,7 @@ TIPS = [
     ("Enable window tab groups", "Experimental: combine any windows into one bar item with tabs.",
      "실험적 기능: 여러 윈도우를 탭이 있는 작업 표시줄 항목 하나로 묶습니다."),
     ("Group Hover Delay:", "While you drag a window, how long to hover over a tab group before it opens, in milliseconds.",
-     "윈도우를 드래그하는 동안 탭 그룹이 열리기까지 그 위에 호버해야 하는 시간(밀리초)입니다."),
+     "윈도우를 드래그하는 동안 탭 그룹이 열리기까지 그 위에 포인터를 올려 두어야 하는 시간(밀리초)입니다."),
     ("Collapse group on outside click", "Close an open tab group when you click a window item outside it.",
      "그룹 바깥의 윈도우 항목을 클릭하면 열린 탭 그룹을 닫습니다."),
     # Windows
@@ -234,16 +230,16 @@ TABS = [
      "• Focus & Groups: how the front window and grouped apps are marked.\n"
      "• System Indicators: CPU, GPU, memory, temperature, and Codex and Claude usage on the bar. Hover one for details; click CPU, GPU or RAM to open LiquidScope.",
      "모양\n작업 표시줄의 생김새입니다.\n\n"
-     "• 표면: 밝은 모드 또는 어두운 모드, 전체 폭 또는 플로팅, 일반 또는 투명 유리, 아이콘과 제목 크기.\n"
-     "• 움직임과 깊이: 호버 강조, 그림자, 애니메이션의 느낌.\n"
-     "• 포커스와 그룹: 맨 앞 윈도우와 묶인 앱을 표시하는 방식.\n"
-     "• 시스템 표시기: 작업 표시줄의 CPU, GPU, 메모리, 온도, Codex와 Claude 사용량. 호버하면 자세한 정보가 나타나고, CPU, GPU, RAM을 클릭하면 LiquidScope가 열립니다."),
+     "• 표면: 라이트 또는 다크, 가장자리 맞춤 또는 플로팅, 일반 또는 투명 유리, 아이콘과 제목 크기.\n"
+     "• 움직임 및 깊이: 포인터 강조, 그림자, 애니메이션의 느낌.\n"
+     "• 포커스 및 그룹: 맨 앞 윈도우와 묶인 앱을 표시하는 방식.\n"
+     "• 시스템 표시기: 작업 표시줄의 CPU, GPU, 메모리, 온도, Codex와 Claude 사용량. 포인터를 올리면 자세한 정보가 나타나고, CPU, GPU, RAM을 클릭하면 LiquidScope가 열립니다."),
     ("Apps\nWhich apps the bar shows.\n\n"
      "• Blacklisted apps never appear on the bar.\n"
      "• Pinned apps stay on the bar even when they are closed; click one to launch it. Pinning per desktop is experimental.",
      "앱\n작업 표시줄에 표시할 앱입니다.\n\n"
-     "• 차단한 앱은 작업 표시줄에 절대 나타나지 않습니다.\n"
-     "• 고정한 앱은 종료된 상태에서도 작업 표시줄에 남아 있으며, 클릭하면 실행됩니다. 데스크탑별 고정은 실험적 기능입니다."),
+     "• 제외할 앱은 작업 표시줄에 절대 나타나지 않습니다.\n"
+     "• 고정된 앱은 종료된 상태에서도 작업 표시줄에 남아 있으며, 클릭하면 실행됩니다. 데스크탑별 고정은 실험적 기능입니다."),
     ("Advanced\nPermissions, previews and diagnostics.\n\n"
      "• Permissions: what LiquidBar needs from macOS and why. Click Open Settings to grant one.\n"
      "• Previews: hover thumbnails and how much memory they use.\n"
@@ -252,9 +248,9 @@ TABS = [
      "• Diagnostics and Experimental: logs for bug reports, and features still being tested.",
      "고급\n권한, 미리보기, 진단입니다.\n\n"
      "• 권한: LiquidBar가 macOS에 요청하는 권한과 그 이유. 설정 열기를 클릭해 권한을 허용하세요.\n"
-     "• 미리보기: 호버 썸네일과 썸네일이 쓰는 메모리.\n"
+     "• 미리보기: 포인터를 올리면 나타나는 썸네일과 썸네일이 쓰는 메모리.\n"
      "• 제공자: 플러그인 타일 설정. 실험적 기능에서 플러그인을 켰을 때만 의미가 있습니다.\n"
-     "• 구성: 모든 설정은 config.json에 있으며, 여기에 없는 설정도 포함되어 있습니다.\n"
+     "• 설정 파일: 모든 설정은 config.json에 있으며, 여기에 없는 설정도 포함되어 있습니다.\n"
      "• 진단과 실험적 기능: 버그 보고용 로그와 아직 시험 중인 기능."),
     ("Windows\nPlacing windows with the keyboard and with zones.\n\n"
      "• Window commands: hotkeys for halves, maximize, a reasonable size and sending a window to another display, with undo.\n"
@@ -268,7 +264,19 @@ TABS = [
      "정보\nLiquidBar의 버전, 업데이트, 프로젝트 링크입니다."),
 ]
 
-EXTRA = [("Help for this tab", "이 탭에 대한 도움말")]
+EXTRA = [
+    ("Help for this tab", "이 탭에 대한 도움말"),
+    ("Apply each change as soon as you make it. Turn this off to change several settings and apply them together.",
+     "변경 사항을 바로 적용합니다. 끄면 여러 설정을 바꾼 뒤 한꺼번에 적용할 수 있습니다."),
+    ("How this reading looks on the bar: a percentage, a bar meter or a graph.",
+     "작업 표시줄에서 이 표시기를 보여 주는 방식입니다. 퍼센트, 막대, 그래프 중에서 고릅니다."),
+    ("The number this display goes by in Send left, Send right and the zone editor.",
+     "왼쪽으로 보내기, 오른쪽으로 보내기, 영역 편집기에서 이 디스플레이를 가리키는 번호입니다."),
+    ("Where Send left moves a window from this display. Automatic picks the next display by position.",
+     "이 디스플레이에서 왼쪽으로 보내기를 하면 윈도우가 이동할 디스플레이입니다. 자동은 위치상 다음 디스플레이를 고릅니다."),
+    ("Where Send right moves a window from this display. Automatic picks the next display by position.",
+     "이 디스플레이에서 오른쪽으로 보내기를 하면 윈도우가 이동할 디스플레이입니다. 자동은 위치상 다음 디스플레이를 고릅니다."),
+]
 
 def esc(s):
     return s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
