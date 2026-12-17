@@ -85,7 +85,7 @@
 "Edit Label…" = "레이블 편집…";
 "Edit Link…" = "링크 편집…";
 "Edit Spacer…" = "여백 편집…";
-"Enable hover intent guard" = "의도치 않은 포인터 반응 방지";
+"Enable hover intent guard" = "오버레이로 이동하는 동안 열어 두기";
 "Enable keyboard switcher overlay" = "키보드 전환기 오버레이 사용";
 "Enable plugins" = "플러그인 사용";
 "Enable provider runtime" = "제공자 런타임 사용";
@@ -96,7 +96,7 @@
 "Every Display" = "모든 디스플레이";
 "Experimental" = "실험적 기능";
 "Expanded" = "펼침";
-"Fair" = "보통";
+"Fair" = "약간 높음";
 "Fahrenheit" = "화씨";
 "Flat" = "평면";
 "Floating (rounded)" = "플로팅(둥근 모서리)";
@@ -112,7 +112,7 @@
 "GitHub" = "GitHub";
 "Glass Style:" = "글래스 스타일:";
 "Glass" = "글래스";
-"Global" = "전역";
+"Global" = "모든 Space 공통";
 "Graph Samples:" = "그래프 샘플 수:";
 "Graph" = "그래프";
 "Gray" = "회색";
@@ -131,7 +131,7 @@
 "Hot" = "고온";
 "Hover Highlight:" = "포인터 강조:";
 "Hover" = "포인터 올리기";
-"Hybrid" = "혼합";
+"Hybrid" = "둘 다";
 "Icon Size:" = "아이콘 크기:";
 "Icons Only" = "아이콘만";
 "Icons only (hide window titles)" = "아이콘만 표시(윈도우 제목 숨김)";
@@ -178,7 +178,7 @@
 "Open Settings" = "설정 열기";
 "Orange" = "주황색";
 "Outline panes" = "윤곽선 패널";
-"Overlay Hover Delay:" = "오버레이 표시 지연:";
+"Overlay Hover Delay:" = "오버레이 유지 시간:";
 "Per Display" = "디스플레이별";
 "Per Space (Experimental)" = "Space별(실험적)";
 "Percent" = "퍼센트";
@@ -425,7 +425,7 @@
 "%d of %d windows in place" = "윈도우 %2$d개 중 %1$d개 배치됨";
 "Use display default" = "디스플레이 기본값 사용";
 "Rename Desktop…" = "데스크탑 이름 변경…";
-"Use global layout" = "전역 레이아웃 사용";
+"Use global layout" = "공통 레이아웃 사용";
 "Display Default" = "디스플레이 기본값";
 "Update positions" = "위치 업데이트";
 "Halves" = "2분할";

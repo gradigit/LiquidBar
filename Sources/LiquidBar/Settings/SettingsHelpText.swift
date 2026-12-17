@@ -59,7 +59,7 @@ extension SettingsHelp {
         "Show system indicators": "Show CPU, GPU, memory, temperature and AI usage readings on the bar. Hover one for details; click CPU, GPU or RAM to open LiquidScope.",
         "Placement:": "Where the readings sit: among window items (drag to reorder), before or after them, or pinned to the bar's left or right end.",
         "Display:": "Show the readings on every display's bar or on one display only.",
-        "Chip Size:": "How much room each reading takes.",
+        "Chip Size:": "How much room each reading takes. Compact fits a label and value; Dense and Micro squeeze more readings onto a short bar.",
         "Appearance:": "How each reading is drawn: a glass chip, flat, an underline meter, or plain text.",
         "Temperature:": "The unit for the temperature reading.",
         "Refresh:": "How often the readings update. Shorter intervals use slightly more energy.",
