@@ -575,16 +575,25 @@ final class PanelManager {
     }
 
     // On a Space switch we can hide before WindowServer's inventory settles.
-    // Unknown desktops and edge reveal policies wait for normal classification.
+    // Unknown desktops wait for normal classification.
+    //
+    // `revealAtEdge` is for the edge-reveal policies, which hide the bar with its
+    // alpha rather than suppressing it. Without it, a full-screen Space showed the
+    // bar until the next window inventory (deferred during a swipe) and then faded
+    // it out, and a quick switch back to a desktop left it hidden for as long.
     func updateNativeFullscreen(_ snapshot: [CGDirectDisplayID: DesktopLayout],
-                                preview: Bool) -> Bool {
+                                preview: Bool, revealAtEdge: Bool = false) -> Bool {
         let native = Set(snapshot.compactMap { $0.value.isNativeFullscreen ? $0.key : nil })
         guard native != nativeFullscreenDisplays else { return false }
+        let entered = native.subtracting(nativeFullscreenDisplays)
+        let left = nativeFullscreenDisplays.subtracting(native).filter { snapshot[$0]?.current != nil }
         if preview {
-            fullscreenSuppressedDisplayIds.formUnion(native.subtracting(nativeFullscreenDisplays))
-            for id in nativeFullscreenDisplays.subtracting(native) where snapshot[id]?.current != nil {
-                fullscreenSuppressedDisplayIds.remove(id)
-            }
+            fullscreenSuppressedDisplayIds.formUnion(entered)
+            fullscreenSuppressedDisplayIds.subtract(left)
+        }
+        if revealAtEdge {
+            appFullscreenDisplayIds.formUnion(entered)
+            appFullscreenDisplayIds.subtract(left)
         }
         nativeFullscreenDisplays = native
         return true
@@ -1228,9 +1237,13 @@ final class PanelManager {
         observation.mediaDisplayIds.formUnion(videoProbes.update(observation.videoCandidates))
         coveredFullscreenDisplayIds = observation.coveredDisplayIds
         // Only edge-reveal displays need pointer tracking and alpha changes.
+        // A native full-screen Space counts even before its window is listed, so
+        // an inventory taken mid-transition does not bring the bar back.
         appFullscreenDisplayIds = config.mediaOnlyFullscreen ? [] :
             (config.revealBarOverFullscreenMedia && config.showBarInFullscreen
                 ? observation.coveredDisplayIds : observation.appDisplayIds)
+                .union(config.showBarInFullscreen
+                    ? nativeFullscreenDisplays.subtracting(observation.mediaDisplayIds) : [])
         mediaFullscreenDisplayIds = observation.mediaDisplayIds
 
         let targetSuppressedDisplays = Self.fullscreenSuppressedDisplayIds(

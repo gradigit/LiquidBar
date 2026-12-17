@@ -42,6 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // terminating it after the last ordinary window (such as Preferences)
         // closes while its taskbar panels remain active.
         ProcessInfo.processInfo.disableAutomaticTermination("LiquidBar taskbar is running")
+        AccessibilityService.capAccessibilityTimeouts()
 
         // 1. Config
         let config = Config.load()
