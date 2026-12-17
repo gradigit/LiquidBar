@@ -107,9 +107,6 @@ struct WorkspaceEditor: View {
                 Stepper(L10n.tr("Gap %d pt", layout.gap), value: binding.gap, in: 0...32)
                     .monospacedDigit().fixedSize()
             }
-            Toggle(L10n.tr("Show desktop and layout on the bar"), isOn: Binding(
-                get: { library.showBadge != false }, set: { library.showBadge = $0 }
-            ))
             HStack(alignment: .top, spacing: 16) {
                 preview
                 VStack(alignment: .leading, spacing: 8) {

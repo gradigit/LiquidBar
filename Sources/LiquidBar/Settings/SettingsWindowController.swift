@@ -9,6 +9,17 @@ enum SettingsIconSizeRange {
     static let tickCount = 9
 }
 
+/// A legacy (always shown) vertical scroller narrows the visible width. Keep
+/// the document exactly as wide as what is visible, so a tab never scrolls
+/// sideways. `tile()` runs whenever the scrollers or the size change.
+final class WidthFittingScrollView: NSScrollView {
+    override func tile() {
+        super.tile()
+        guard let document = documentView, document.frame.width != contentView.bounds.width else { return }
+        document.frame.size.width = contentView.bounds.width
+    }
+}
+
 private enum SettingsWindowLayout {
     static let contentWidth: CGFloat = 680
     static let scrollViewportHeight: CGFloat = 560
@@ -230,6 +241,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
     // Windows tab controls
     private var windowCommandsCheckbox: NSButton!
+    private var desktopBadgeCheckbox: NSButton!
     private var windowHotkeysLabel: NSTextField!
     private var displayRowsContainer: NSView!
     private var displayNumberingStatusLabel: NSTextField!
@@ -305,7 +317,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
         // General tab
         let generalVC = NSViewController()
-        generalVC.view = wrapWithApplyButton(buildGeneralTab())
+        generalVC.view = wrapWithApplyButton(buildGeneralTab(), tab: 0)
         generalVC.preferredContentSize = generalVC.view.frame.size
         generalVC.title = L10n.tr("General")
         let generalItem = NSTabViewItem(viewController: generalVC)
@@ -314,7 +326,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
         // Appearance tab
         let appearanceVC = NSViewController()
-        appearanceVC.view = wrapWithApplyButton(buildAppearanceTab())
+        appearanceVC.view = wrapWithApplyButton(buildAppearanceTab(), tab: 1)
         appearanceVC.preferredContentSize = appearanceVC.view.frame.size
         appearanceVC.title = L10n.tr("Appearance")
         let appearanceItem = NSTabViewItem(viewController: appearanceVC)
@@ -323,7 +335,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
         // Apps tab
         let appsVC = NSViewController()
-        appsVC.view = wrapWithApplyButton(buildAppsTab())
+        appsVC.view = wrapWithApplyButton(buildAppsTab(), tab: 2)
         appsVC.preferredContentSize = appsVC.view.frame.size
         appsVC.title = L10n.tr("Apps")
         let appsItem = NSTabViewItem(viewController: appsVC)
@@ -332,7 +344,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
         // Advanced tab
         let advancedVC = NSViewController()
-        advancedVC.view = wrapWithApplyButton(buildAdvancedTab())
+        advancedVC.view = wrapWithApplyButton(buildAdvancedTab(), tab: 3)
         advancedVC.preferredContentSize = advancedVC.view.frame.size
         advancedVC.title = L10n.tr("Advanced")
         let advancedItem = NSTabViewItem(viewController: advancedVC)
@@ -341,7 +353,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
         // Windows tab
         let windowsVC = NSViewController()
-        windowsVC.view = wrapWithApplyButton(buildWindowsTab())
+        windowsVC.view = wrapWithApplyButton(buildWindowsTab(), tab: 4)
         windowsVC.preferredContentSize = windowsVC.view.frame.size
         windowsVC.title = L10n.tr("Windows")
         let windowsItem = NSTabViewItem(viewController: windowsVC)
@@ -350,7 +362,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
         // About tab
         let aboutVC = NSViewController()
-        aboutVC.view = wrapWithApplyButton(buildAboutTab())
+        aboutVC.view = wrapWithApplyButton(buildAboutTab(), tab: 5)
         aboutVC.preferredContentSize = aboutVC.view.frame.size
         aboutVC.title = L10n.tr("About")
         let aboutItem = NSTabViewItem(viewController: aboutVC)
@@ -382,14 +394,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     }
 
     /// Wraps tab content in a container with an Apply button at the bottom-right.
-    private func wrapWithApplyButton(_ contentView: NSView) -> NSView {
+    private func wrapWithApplyButton(_ contentView: NSView, tab: Int) -> NSView {
+        SettingsHelp.applyToolTips(to: contentView)
         let footerHeight = SettingsWindowLayout.footerHeight
         let scrollViewportHeight = SettingsWindowLayout.scrollViewportHeight
         let containerW = max(SettingsWindowLayout.contentWidth, contentView.frame.width)
         let containerH = scrollViewportHeight + footerHeight
         let container = NSView(frame: NSRect(x: 0, y: 0, width: containerW, height: containerH))
 
-        let scrollView = NSScrollView(frame: NSRect(x: 0, y: footerHeight, width: containerW, height: scrollViewportHeight))
+        let scrollView = WidthFittingScrollView(frame: NSRect(x: 0, y: footerHeight, width: containerW, height: scrollViewportHeight))
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
         scrollView.hasHorizontalScroller = false
@@ -428,6 +441,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         contentView.frame.size.width = containerW
         contentView.autoresizingMask = [.width]
         scrollView.documentView = contentView
+        scrollView.horizontalScrollElasticity = .none
         scrollDocumentViewToTop(in: scrollView, fallbackViewportHeight: scrollViewportHeight)
         container.addSubview(scrollView)
 
@@ -443,9 +457,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         separator.autoresizingMask = [.width, .minYMargin]
         footer.addSubview(separator)
 
-        let liveCb = NSButton(frame: NSRect(x: 18, y: 17, width: 152, height: 18))
+        footer.addSubview(SettingsHelp.helpButton(tab: tab, target: self, action: #selector(showTabHelp(_:))))
+
+        let liveCb = NSButton(frame: NSRect(x: 48, y: 17, width: 130, height: 18))
         liveCb.setButtonType(.switch)
         liveCb.title = L10n.tr("Auto Apply")
+        liveCb.toolTip = SettingsHelp.text("Apply each change as soon as you make it. Turn this off to change several settings and apply them together.")
         liveCb.font = NSFont.systemFont(ofSize: 12)
         liveCb.target = self
         liveCb.action = #selector(liveApplyToggled(_:))
@@ -930,7 +947,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         // Glass style popup
         addLabel(L10n.tr("Glass Style:"), at: NSPoint(x: 15, y: y), width: labelW, to: view)
         glassStylePopup = NSPopUpButton(frame: NSRect(x: controlX, y: y - 2, width: 220, height: 26), pullsDown: false)
-        glassStylePopup.addItems(withTitles: localizedItems(["Regular", "Clear"]))
+        // "Clear glass" is its own key: "Clear" is also the clear-list button.
+        glassStylePopup.addItems(withTitles: localizedItems(["Regular", "Clear glass"]))
         glassStylePopup.target = self
         glassStylePopup.action = #selector(controlChanged(_:))
         view.addSubview(glassStylePopup)
@@ -1552,7 +1570,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             action: #selector(editWorkspaces)
         ))
 
-        y -= 150
+        y -= 28
+        desktopBadgeCheckbox = makeCheckbox(L10n.tr("Show desktop and layout on the bar"), at: NSPoint(x: controlX, y: y))
+        desktopBadgeCheckbox.target = self
+        desktopBadgeCheckbox.action = #selector(controlChanged(_:))
+        view.addSubview(desktopBadgeCheckbox)
+
+        y -= 162
         windowHotkeysLabel = NSTextField(wrappingLabelWithString: "")
         windowHotkeysLabel.frame = NSRect(x: controlX + 20, y: y, width: contentWidth - 40, height: 150)
         windowHotkeysLabel.font = NSFont.systemFont(ofSize: 12)
@@ -1616,6 +1640,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
     private func refreshWindowCommandControls(_ config: Config) {
         windowCommandsCheckbox.state = config.windowCommandsEnabled ? .on : .off
+        desktopBadgeCheckbox.state = config.showDesktopBadge ? .on : .off
         refreshWindowHotkeysLabel(config)
         refreshDisplayRows(config)
     }
@@ -1715,6 +1740,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
                 maxNumber: maxNumber,
                 selected: rule?.right
             )
+            numberPopup.toolTip = SettingsHelp.text("The number this display goes by in Send left, Send right and the zone editor.")
+            leftPopup.toolTip = SettingsHelp.text("Where Send left moves a window from this display. Automatic picks the next display by position.")
+            rightPopup.toolTip = SettingsHelp.text("Where Send right moves a window from this display. Automatic picks the next display by position.")
             displayRowsContainer.addSubview(leftPopup)
             displayRowsContainer.addSubview(rightPopup)
 
@@ -1756,6 +1784,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     /// connected display has its own number.
     private func applyWindowCommandControls(to config: inout Config) {
         config.windowCommandsEnabled = windowCommandsCheckbox.state == .on
+        config.showDesktopBadge = desktopBadgeCheckbox.state == .on
         guard displayNumberingEdited, !displayRowControls.isEmpty else { return }
 
         var numbers: [CGDirectDisplayID: Int] = [:]
@@ -2127,6 +2156,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         updateLauncherControlsEnabledState()
         updatePreviewControlsEnabledState()
         updateProviderControlsEnabledState()
+        desktopBadgeCheckbox?.isEnabled = windowCommandsCheckbox?.state == .on
         updatePerfControlsEnabledState()
         updateSystemIndicatorControlsEnabledState()
         updateTabGroupControlsEnabledState()
@@ -2180,6 +2210,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         updateLauncherControlsEnabledState()
         updatePreviewControlsEnabledState()
         updateProviderControlsEnabledState()
+        desktopBadgeCheckbox?.isEnabled = windowCommandsCheckbox?.state == .on
         updateSystemIndicatorControlsEnabledState()
         updateTabGroupControlsEnabledState()
         updateAppearancePreview()
@@ -2204,6 +2235,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             claudeBridgeStatusLabel.textColor = .systemRed
             claudeBridgeStatusLabel.toolTip = error.localizedDescription
         }
+    }
+
+    @objc private func showTabHelp(_ sender: NSButton) {
+        SettingsHelp.showPopover(tab: sender.tag, from: sender)
     }
 
     @objc private func liveApplyToggled(_ sender: NSButton) {
@@ -2366,7 +2401,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     }
 
     private func updateProviderControlsEnabledState() {
-        let enabled = providerRuntimeCheckbox.state == .on
+        // Providers serve plugin tiles, so they only matter with plugins on.
+        let plugins = pluginsEnabledCheckbox?.state == .on
+        providerRuntimeCheckbox?.isEnabled = plugins
+        let enabled = plugins && providerRuntimeCheckbox.state == .on
         providerTimeoutField?.isEnabled = enabled
         providerCircuitBreakerField?.isEnabled = enabled
     }
@@ -3113,6 +3151,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     // MARK: - Show
 
     static func showSettings() {
+        SettingsHelp.registerQuickToolTips()
         if shared == nil {
             shared = SettingsWindowController()
         }
@@ -3185,6 +3224,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private func makeSystemIndicatorModePopup(at point: NSPoint) -> NSPopUpButton {
         let popup = NSPopUpButton(frame: NSRect(x: point.x, y: point.y, width: 150, height: 26), pullsDown: false)
         popup.addItems(withTitles: localizedItems(["Percent", "Bar", "Graph"]))
+        popup.toolTip = SettingsHelp.text("How this reading looks on the bar: a percentage, a bar meter or a graph.")
         popup.target = self
         popup.action = #selector(controlChanged(_:))
         return popup
