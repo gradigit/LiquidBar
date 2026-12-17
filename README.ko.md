@@ -30,6 +30,16 @@
 
 <img src="Assets/Screenshots/liquidscope-stop-tree.gif" alt="LiquidScope: 실행 중인 swift 빌드를 검색해 프로세스 트리를 선택하고 종료" width="760">
 
+### 작업 표시줄에 호버하기: CPU, 메모리, 에이전트 할당량
+
+<img src="Assets/Screenshots/hover-drawers.png" alt="작업 표시줄의 호버 서랍: 에이전트 세션의 빌드가 맨 위에 있는 CPU, 메모리, 프로필별 Codex와 Claude 남은 사용량과 초기화 시간" width="640">
+
+CPU나 RAM에 호버하면 실시간 차트와 가장 많이 쓰는 다섯 항목이 나타나며, 에이전트
+세션의 프로세스는 그 세션 아래에 묶입니다. Codex나 Claude에 호버하면 프로필마다
+주간 및 5시간 기준 남은 사용량과 초기화 시간을 보여 줍니다. Codex는 턴이 끝나자마자
+갱신되고, 할당량은 새로 고침 없이 제시간에 넘어갑니다. 수치를 클릭하면
+LiquidScope나 해당 에이전트 앱이 열립니다.
+
 ### 영역: Mac을 위한 FancyZones
 
 <img src="Assets/Screenshots/zones-snap-span.gif" alt="Shift-드래그로 Terminal을 영역에 맞추고, Shift와 Control로 Finder를 두 영역에 걸치기" width="760">
@@ -54,10 +64,6 @@ Shift를 누른 채 윈도우를 드래그하면 영역에 맞춰집니다. Cont
   닫아도 작업 표시줄이 바로 애니메이션을 재생합니다.
 - **4K에 맞춘 작업 표시줄 크기.** 고밀도 외장 디스플레이에서는 27인치 QHD와 같은
   물리적 크기로 커지며, 디스플레이별 배율도 지정할 수 있습니다.
-- **실시간 에이전트 사용량.** Codex 사용량은 세션 파일이 바뀌는 즉시 갱신되고,
-  초기화 시간이 되면 새로 고침 없이 반영됩니다.
-- **호버 인사이트.** CPU나 RAM에 호버하면 실시간 차트와 가장 많이 쓰는 다섯 항목을
-  보여 주며, 알려진 에이전트 세션별로 묶습니다.
 - **터미널 탭.** Ghostty나 Terminal 윈도우를 Option-클릭해 탭을 고릅니다.
 - **전체 화면 제어.** 전체 화면 미디어에서만 작업 표시줄을 숨기거나, 가장자리에서
   나타나게 할 수 있습니다.
