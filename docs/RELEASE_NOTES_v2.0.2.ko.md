@@ -11,6 +11,8 @@ LiquidBar v2.0.2는 전체 화면과 Space 전환 문제를 고치고 도움말�
   작업 표시줄에 맞춰 윈도우를 조정할 때 전체 화면 애니메이션 중인 앱을 최대 약
   6초까지 기다리던 것을, 이제 앱마다 최대 0.25초만 기다리고 느린 앱은 잠시
   건너뜁니다. LiquidBar의 모든 손쉬운 사용 요청은 최대 1초로 제한됩니다.
+- Google Meet 통화처럼 Chrome 탭을 전체 화면으로 띄우면 작업 표시줄에 항목이 여러 개
+  나타나던 문제를 고쳤습니다. Chrome의 도구 막대 조각이 별도 윈도우로 표시되었습니다.
 - QuickHUD가 대기시켜 둔 예비 윈도우가 작업 표시줄과 전환기에 나타나지 않으며,
   작업 표시줄 회피로 옮겨지지도 않습니다.
 
@@ -22,7 +24,7 @@ LiquidBar v2.0.2는 전체 화면과 Space 전환 문제를 고치고 도움말�
 
 ## 검증
 
-- `swift test -c debug`: 테스트 763개 통과
+- `swift test -c debug`: 테스트 765개 통과
 - `scripts/check_headless.sh`, `scripts/check_scope.sh`, `scripts/check_scope_view.sh`:
   모든 검사 통과
 - `LIQUIDBAR_CODESIGN_IDENTITY=-`로 릴리스 앱 번들과 DMG 빌드
