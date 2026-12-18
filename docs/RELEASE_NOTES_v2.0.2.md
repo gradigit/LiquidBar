@@ -13,6 +13,8 @@ tooltips instant.
   busy with its full-screen animation; it now waits at most 0.25 s per app, never
   holds the bar for more than a moment, and leaves a slow app alone briefly. Every
   Accessibility request LiquidBar makes is now capped at 1 second.
+- A Chrome tab in full screen, such as a Google Meet call, no longer shows up as
+  several items on the bar. Chrome's toolbar strips were listed as extra windows.
 - QuickHUD's parked spare window no longer appears in the taskbar or switcher and
   is not moved by taskbar avoidance.
 
@@ -26,7 +28,7 @@ tooltips instant.
 
 ## Verification
 
-- `swift test -c debug`: 763 tests pass.
+- `swift test -c debug`: 765 tests pass.
 - `scripts/check_headless.sh`, `scripts/check_scope.sh` and
   `scripts/check_scope_view.sh`: all checks pass.
 - Release app bundle and DMG built with `LIQUIDBAR_CODESIGN_IDENTITY=-`
