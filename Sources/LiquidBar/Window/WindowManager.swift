@@ -7,7 +7,7 @@ final class WindowManager {
     private(set) var lastFrontmostWindowId: UInt32?
     private var fullscreenWindowListSnapshot: [[CFString: Any]]?
 
-    private struct AXWindowSnapshot {
+    struct AXWindowSnapshot {
         var title: String
         var isMinimized: Bool?
         var position: CGPoint?
@@ -630,6 +630,19 @@ final class WindowManager {
         return size
     }
 
+    /// A compact surface is a window only when an Accessibility window of about its
+    /// own size matches it. A strip lying inside a larger window overlaps it fully,
+    /// so overlap alone accepted Chrome's full-screen toolbar strips as extra copies
+    /// of the full-screen window, each with its title.
+    nonisolated static func axConfirmsCompactSurface(_ info: WindowInfo, snapshots: [AXWindowSnapshot]) -> Bool {
+        guard let match = bestAXSnapshotMatch(info: info, snapshots: snapshots), let size = match.size else {
+            return false
+        }
+        let surfaceArea = max(0.0, info.bounds.width) * max(0.0, info.bounds.height)
+        let windowArea = max(0.0, Double(size.width)) * max(0.0, Double(size.height))
+        return min(surfaceArea, windowArea) / max(1.0, surfaceArea, windowArea) >= 0.5
+    }
+
     private nonisolated static func bestAXSnapshotMatch(
         info: WindowInfo,
         snapshots: [AXWindowSnapshot]
@@ -751,7 +764,7 @@ final class WindowManager {
         if WindowSurfaceClassifier.needsAXSurfaceValidation(info) {
             if let axSnapshotProvider {
                 let snapshots = axSnapshotProvider()
-                if Self.bestAXSnapshotMatch(info: info, snapshots: snapshots) != nil {
+                if Self.axConfirmsCompactSurface(info, snapshots: snapshots) {
                     return true
                 }
                 if snapshots.isEmpty {
