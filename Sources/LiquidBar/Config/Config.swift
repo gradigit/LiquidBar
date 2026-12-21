@@ -632,109 +632,109 @@ struct Config: Codable, Sendable, Equatable {
         taskbarHeight = try c.decode(Int.self, forKey: .taskbarHeight)
         iconSize = try c.decode(Int.self, forKey: .iconSize)
         fontSize = try c.decode(Int.self, forKey: .fontSize)
-        maxItemWidth = try c.decodeIfPresent(Int.self, forKey: .maxItemWidth) ?? 150
-        maxTitleWidth = try c.decodeIfPresent(Int.self, forKey: .maxTitleWidth) ?? 120
+        maxItemWidth = c.decodeIgnoringInvalid(Int.self, forKey: .maxItemWidth) ?? 150
+        maxTitleWidth = c.decodeIgnoringInvalid(Int.self, forKey: .maxTitleWidth) ?? 120
         iconsOnly = try c.decode(Bool.self, forKey: .iconsOnly)
         taskbarPosition = try c.decode(Position.self, forKey: .taskbarPosition)
         theme = try c.decode(Theme.self, forKey: .theme)
-        appLanguage = try c.decodeIfPresent(AppLanguage.self, forKey: .appLanguage) ?? .system
+        appLanguage = c.decodeIgnoringInvalid(AppLanguage.self, forKey: .appLanguage) ?? .system
         itemSizing = try c.decode(ItemSizing.self, forKey: .itemSizing)
-        tabbedTaskbarEnabled = try c.decodeIfPresent(Bool.self, forKey: .tabbedTaskbarEnabled) ?? false
+        tabbedTaskbarEnabled = c.decodeIgnoringInvalid(Bool.self, forKey: .tabbedTaskbarEnabled) ?? false
         groupByApp = try c.decode(Bool.self, forKey: .groupByApp)
-        sidebarModeEnabled = try c.decodeIfPresent(Bool.self, forKey: .sidebarModeEnabled) ?? false
-        sidebarStateDefault = try c.decodeIfPresent(SidebarDefaultState.self, forKey: .sidebarStateDefault) ?? .expanded
-        sidebarExpandTrigger = try c.decodeIfPresent(SidebarExpandTrigger.self, forKey: .sidebarExpandTrigger) ?? .click
-        tileZoneEnabled = try c.decodeIfPresent(Bool.self, forKey: .tileZoneEnabled) ?? false
-        tilePopupSingleton = try c.decodeIfPresent(Bool.self, forKey: .tilePopupSingleton) ?? true
-        hoverDelayMs = try c.decodeIfPresent(Int.self, forKey: .hoverDelayMs) ?? 0
-        hoverIntentGuardEnabled = try c.decodeIfPresent(Bool.self, forKey: .hoverIntentGuardEnabled) ?? true
-        animationProfile = try c.decodeIfPresent(AnimationProfile.self, forKey: .animationProfile) ?? .balancedSpring
+        sidebarModeEnabled = c.decodeIgnoringInvalid(Bool.self, forKey: .sidebarModeEnabled) ?? false
+        sidebarStateDefault = c.decodeIgnoringInvalid(SidebarDefaultState.self, forKey: .sidebarStateDefault) ?? .expanded
+        sidebarExpandTrigger = c.decodeIgnoringInvalid(SidebarExpandTrigger.self, forKey: .sidebarExpandTrigger) ?? .click
+        tileZoneEnabled = c.decodeIgnoringInvalid(Bool.self, forKey: .tileZoneEnabled) ?? false
+        tilePopupSingleton = c.decodeIgnoringInvalid(Bool.self, forKey: .tilePopupSingleton) ?? true
+        hoverDelayMs = c.decodeIgnoringInvalid(Int.self, forKey: .hoverDelayMs) ?? 0
+        hoverIntentGuardEnabled = c.decodeIgnoringInvalid(Bool.self, forKey: .hoverIntentGuardEnabled) ?? true
+        animationProfile = c.decodeIgnoringInvalid(AnimationProfile.self, forKey: .animationProfile) ?? .balancedSpring
         showHiddenApps = try c.decode(Bool.self, forKey: .showHiddenApps)
-        showMinimizedWindows = try c.decodeIfPresent(Bool.self, forKey: .showMinimizedWindows) ?? true
-        adjustWindowsForTaskbar = try c.decodeIfPresent(Bool.self, forKey: .adjustWindowsForTaskbar) ?? false
+        showMinimizedWindows = c.decodeIgnoringInvalid(Bool.self, forKey: .showMinimizedWindows) ?? true
+        adjustWindowsForTaskbar = c.decodeIgnoringInvalid(Bool.self, forKey: .adjustWindowsForTaskbar) ?? false
         multiMonitorMode = try c.decode(MultiMonitorMode.self, forKey: .multiMonitorMode)
         windowDisplayMode = try c.decode(WindowDisplayMode.self, forKey: .windowDisplayMode)
-        hideOnlyFullscreenMedia = try c.decodeIfPresent(Bool.self, forKey: .hideOnlyFullscreenMedia) ?? false
-        revealBarOverFullscreenMedia = try c.decodeIfPresent(Bool.self, forKey: .revealBarOverFullscreenMedia) ?? false
-        autoScaleBarForDisplay = try c.decodeIfPresent(Bool.self, forKey: .autoScaleBarForDisplay) ?? true
-        displayBarScales = try c.decodeIfPresent([DisplayBarScale].self, forKey: .displayBarScales) ?? []
-        showBarInFullscreen = try c.decodeIfPresent(Bool.self, forKey: .showBarInFullscreen) ?? false
+        hideOnlyFullscreenMedia = c.decodeIgnoringInvalid(Bool.self, forKey: .hideOnlyFullscreenMedia) ?? false
+        revealBarOverFullscreenMedia = c.decodeIgnoringInvalid(Bool.self, forKey: .revealBarOverFullscreenMedia) ?? false
+        autoScaleBarForDisplay = c.decodeIgnoringInvalid(Bool.self, forKey: .autoScaleBarForDisplay) ?? true
+        displayBarScales = c.decodeIgnoringInvalid([DisplayBarScale].self, forKey: .displayBarScales) ?? []
+        showBarInFullscreen = c.decodeIgnoringInvalid(Bool.self, forKey: .showBarInFullscreen) ?? false
         blacklistedApps = try c.decode([String].self, forKey: .blacklistedApps)
         pinnedApps = try c.decode([String].self, forKey: .pinnedApps)
-        pinnedAppsScope = try c.decodeIfPresent(PinnedAppsScope.self, forKey: .pinnedAppsScope) ?? .global
-        customItems = try c.decodeIfPresent([CustomItem].self, forKey: .customItems) ?? []
-        systemIndicatorsEnabled = try c.decodeIfPresent(Bool.self, forKey: .systemIndicatorsEnabled) ?? true
-        systemIndicatorRefreshIntervalMs = try c.decodeIfPresent(Int.self, forKey: .systemIndicatorRefreshIntervalMs) ?? 1000
-        systemIndicatorPlacement = try c.decodeIfPresent(SystemIndicatorPlacement.self, forKey: .systemIndicatorPlacement) ?? .rightCorner
-        systemIndicatorDisplayScope = try c.decodeIfPresent(SystemIndicatorDisplayScope.self, forKey: .systemIndicatorDisplayScope) ?? .allDisplays
-        systemIndicatorSelectedDisplayId = try c.decodeIfPresent(UInt32.self, forKey: .systemIndicatorSelectedDisplayId)
-        systemIndicatorCpuEnabled = try c.decodeIfPresent(Bool.self, forKey: .systemIndicatorCpuEnabled) ?? true
-        systemIndicatorGpuEnabled = try c.decodeIfPresent(Bool.self, forKey: .systemIndicatorGpuEnabled) ?? true
-        systemIndicatorRamEnabled = try c.decodeIfPresent(Bool.self, forKey: .systemIndicatorRamEnabled) ?? true
-        systemIndicatorThermalEnabled = try c.decodeIfPresent(Bool.self, forKey: .systemIndicatorThermalEnabled) ?? false
-        systemIndicatorCodexEnabled = try c.decodeIfPresent(Bool.self, forKey: .systemIndicatorCodexEnabled) ?? false
-        systemIndicatorClaudeEnabled = try c.decodeIfPresent(Bool.self, forKey: .systemIndicatorClaudeEnabled) ?? false
-        systemIndicatorCpuVisualMode = try c.decodeIfPresent(SystemIndicatorVisualMode.self, forKey: .systemIndicatorCpuVisualMode) ?? .percentage
-        systemIndicatorGpuVisualMode = try c.decodeIfPresent(SystemIndicatorVisualMode.self, forKey: .systemIndicatorGpuVisualMode) ?? .percentage
-        systemIndicatorRamVisualMode = try c.decodeIfPresent(SystemIndicatorVisualMode.self, forKey: .systemIndicatorRamVisualMode) ?? .percentage
-        systemIndicatorThermalVisualMode = try c.decodeIfPresent(SystemIndicatorVisualMode.self, forKey: .systemIndicatorThermalVisualMode) ?? .percentage
-        systemIndicatorCpuColorHex = try c.decodeIfPresent(String.self, forKey: .systemIndicatorCpuColorHex)
-        systemIndicatorGpuColorHex = try c.decodeIfPresent(String.self, forKey: .systemIndicatorGpuColorHex)
-        systemIndicatorRamColorHex = try c.decodeIfPresent(String.self, forKey: .systemIndicatorRamColorHex)
-        systemIndicatorThermalColorHex = try c.decodeIfPresent(String.self, forKey: .systemIndicatorThermalColorHex)
-        systemIndicatorTemperatureUnit = try c.decodeIfPresent(SystemIndicatorTemperatureUnit.self, forKey: .systemIndicatorTemperatureUnit) ?? .celsius
-        systemIndicatorChipPreset = try c.decodeIfPresent(SystemIndicatorChipPreset.self, forKey: .systemIndicatorChipPreset) ?? .compact
-        systemIndicatorAppearance = try c.decodeIfPresent(SystemIndicatorAppearance.self, forKey: .systemIndicatorAppearance) ?? .glass
-        systemIndicatorGraphSamples = try c.decodeIfPresent(Int.self, forKey: .systemIndicatorGraphSamples) ?? 16
+        pinnedAppsScope = c.decodeIgnoringInvalid(PinnedAppsScope.self, forKey: .pinnedAppsScope) ?? .global
+        customItems = c.decodeIgnoringInvalid([CustomItem].self, forKey: .customItems) ?? []
+        systemIndicatorsEnabled = c.decodeIgnoringInvalid(Bool.self, forKey: .systemIndicatorsEnabled) ?? true
+        systemIndicatorRefreshIntervalMs = c.decodeIgnoringInvalid(Int.self, forKey: .systemIndicatorRefreshIntervalMs) ?? 1000
+        systemIndicatorPlacement = c.decodeIgnoringInvalid(SystemIndicatorPlacement.self, forKey: .systemIndicatorPlacement) ?? .rightCorner
+        systemIndicatorDisplayScope = c.decodeIgnoringInvalid(SystemIndicatorDisplayScope.self, forKey: .systemIndicatorDisplayScope) ?? .allDisplays
+        systemIndicatorSelectedDisplayId = c.decodeIgnoringInvalid(UInt32.self, forKey: .systemIndicatorSelectedDisplayId)
+        systemIndicatorCpuEnabled = c.decodeIgnoringInvalid(Bool.self, forKey: .systemIndicatorCpuEnabled) ?? true
+        systemIndicatorGpuEnabled = c.decodeIgnoringInvalid(Bool.self, forKey: .systemIndicatorGpuEnabled) ?? true
+        systemIndicatorRamEnabled = c.decodeIgnoringInvalid(Bool.self, forKey: .systemIndicatorRamEnabled) ?? true
+        systemIndicatorThermalEnabled = c.decodeIgnoringInvalid(Bool.self, forKey: .systemIndicatorThermalEnabled) ?? false
+        systemIndicatorCodexEnabled = c.decodeIgnoringInvalid(Bool.self, forKey: .systemIndicatorCodexEnabled) ?? false
+        systemIndicatorClaudeEnabled = c.decodeIgnoringInvalid(Bool.self, forKey: .systemIndicatorClaudeEnabled) ?? false
+        systemIndicatorCpuVisualMode = c.decodeIgnoringInvalid(SystemIndicatorVisualMode.self, forKey: .systemIndicatorCpuVisualMode) ?? .percentage
+        systemIndicatorGpuVisualMode = c.decodeIgnoringInvalid(SystemIndicatorVisualMode.self, forKey: .systemIndicatorGpuVisualMode) ?? .percentage
+        systemIndicatorRamVisualMode = c.decodeIgnoringInvalid(SystemIndicatorVisualMode.self, forKey: .systemIndicatorRamVisualMode) ?? .percentage
+        systemIndicatorThermalVisualMode = c.decodeIgnoringInvalid(SystemIndicatorVisualMode.self, forKey: .systemIndicatorThermalVisualMode) ?? .percentage
+        systemIndicatorCpuColorHex = c.decodeIgnoringInvalid(String.self, forKey: .systemIndicatorCpuColorHex)
+        systemIndicatorGpuColorHex = c.decodeIgnoringInvalid(String.self, forKey: .systemIndicatorGpuColorHex)
+        systemIndicatorRamColorHex = c.decodeIgnoringInvalid(String.self, forKey: .systemIndicatorRamColorHex)
+        systemIndicatorThermalColorHex = c.decodeIgnoringInvalid(String.self, forKey: .systemIndicatorThermalColorHex)
+        systemIndicatorTemperatureUnit = c.decodeIgnoringInvalid(SystemIndicatorTemperatureUnit.self, forKey: .systemIndicatorTemperatureUnit) ?? .celsius
+        systemIndicatorChipPreset = c.decodeIgnoringInvalid(SystemIndicatorChipPreset.self, forKey: .systemIndicatorChipPreset) ?? .compact
+        systemIndicatorAppearance = c.decodeIgnoringInvalid(SystemIndicatorAppearance.self, forKey: .systemIndicatorAppearance) ?? .glass
+        systemIndicatorGraphSamples = c.decodeIgnoringInvalid(Int.self, forKey: .systemIndicatorGraphSamples) ?? 16
         centerItems = try c.decode(Bool.self, forKey: .centerItems)
         hideDock = try c.decode(Bool.self, forKey: .hideDock)
-        showMenuBarIcon = try c.decodeIfPresent(Bool.self, forKey: .showMenuBarIcon) ?? true
-        hiddenWindowMode = try c.decodeIfPresent(HiddenWindowMode.self, forKey: .hiddenWindowMode) ?? .inPlace
-        minimizedWindowMode = try c.decodeIfPresent(HiddenWindowMode.self, forKey: .minimizedWindowMode) ?? hiddenWindowMode
-        barStyle = try c.decodeIfPresent(BarStyle.self, forKey: .barStyle) ?? .flush
-        glassStyle = try c.decodeIfPresent(GlassStyle.self, forKey: .glassStyle) ?? .publicRegular
-        hoverIntensity = try c.decodeIfPresent(HoverIntensity.self, forKey: .hoverIntensity) ?? .subtle
-        visualDepth = try c.decodeIfPresent(VisualDepth.self, forKey: .visualDepth) ?? .balanced
-        focusIndicatorStyle = try c.decodeIfPresent(FocusIndicatorStyle.self, forKey: .focusIndicatorStyle) ?? .tile
-        appGroupStackStyle = try c.decodeIfPresent(AppGroupStackStyle.self, forKey: .appGroupStackStyle) ?? .filled
-        appGroupStackGeometry = try c.decodeIfPresent(AppGroupStackGeometry.self, forKey: .appGroupStackGeometry) ?? .subtle
-        appGroupStackHoverSpreadEnabled = try c.decodeIfPresent(Bool.self, forKey: .appGroupStackHoverSpreadEnabled) ?? false
-        appGroupCountBadgeInIconsOnly = try c.decodeIfPresent(Bool.self, forKey: .appGroupCountBadgeInIconsOnly) ?? true
-        appGroupCountBadgeStyle = try c.decodeIfPresent(AppGroupCountBadgeStyle.self, forKey: .appGroupCountBadgeStyle) ?? .minimal
-        secondClickAction = try c.decodeIfPresent(SecondClickAction.self, forKey: .secondClickAction) ?? .hide
-        scrollWheelMode = try c.decodeIfPresent(ScrollWheelMode.self, forKey: .scrollWheelMode) ?? .cycleWindows
-        launcherEnabled = try c.decodeIfPresent(Bool.self, forKey: .launcherEnabled) ?? false
-        launcherAction = try c.decodeIfPresent(LauncherAction.self, forKey: .launcherAction) ?? .spotlight
-        launcherCustomUrl = try c.decodeIfPresent(String.self, forKey: .launcherCustomUrl)
-        previewsEnabled = try c.decodeIfPresent(Bool.self, forKey: .previewsEnabled) ?? true
-        previewMode = try c.decodeIfPresent(PreviewMode.self, forKey: .previewMode) ?? .staticImage
-        previewHoverDelayMs = try c.decodeIfPresent(Int.self, forKey: .previewHoverDelayMs) ?? 0
-        previewMemoryPreset = try c.decodeIfPresent(PreviewMemoryPreset.self, forKey: .previewMemoryPreset) ?? .balanced
-        performanceLoggingEnabled = try c.decodeIfPresent(Bool.self, forKey: .performanceLoggingEnabled) ?? false
-        performanceHangDiagnosticsEnabled = try c.decodeIfPresent(Bool.self, forKey: .performanceHangDiagnosticsEnabled) ?? false
-        performanceGpuTimingEnabled = try c.decodeIfPresent(Bool.self, forKey: .performanceGpuTimingEnabled) ?? false
-        performanceLogIntervalMs = try c.decodeIfPresent(Int.self, forKey: .performanceLogIntervalMs) ?? 1000
-        windowTabGroupsEnabled = try c.decodeIfPresent(Bool.self, forKey: .windowTabGroupsEnabled) ?? false
-        tabGroupHoverExpandDelayMs = try c.decodeIfPresent(Int.self, forKey: .tabGroupHoverExpandDelayMs) ?? 1000
-        tabGroupCollapseOnOutsideClick = try c.decodeIfPresent(Bool.self, forKey: .tabGroupCollapseOnOutsideClick) ?? true
-        experimentalWindowLayoutMemoryEnabled = try c.decodeIfPresent(Bool.self, forKey: .experimentalWindowLayoutMemoryEnabled) ?? false
-        windowCommandsEnabled = try c.decodeIfPresent(Bool.self, forKey: .windowCommandsEnabled) ?? false
-        showDesktopBadge = try c.decodeIfPresent(Bool.self, forKey: .showDesktopBadge) ?? false
+        showMenuBarIcon = c.decodeIgnoringInvalid(Bool.self, forKey: .showMenuBarIcon) ?? true
+        hiddenWindowMode = c.decodeIgnoringInvalid(HiddenWindowMode.self, forKey: .hiddenWindowMode) ?? .inPlace
+        minimizedWindowMode = c.decodeIgnoringInvalid(HiddenWindowMode.self, forKey: .minimizedWindowMode) ?? hiddenWindowMode
+        barStyle = c.decodeIgnoringInvalid(BarStyle.self, forKey: .barStyle) ?? .flush
+        glassStyle = c.decodeIgnoringInvalid(GlassStyle.self, forKey: .glassStyle) ?? .publicRegular
+        hoverIntensity = c.decodeIgnoringInvalid(HoverIntensity.self, forKey: .hoverIntensity) ?? .subtle
+        visualDepth = c.decodeIgnoringInvalid(VisualDepth.self, forKey: .visualDepth) ?? .balanced
+        focusIndicatorStyle = c.decodeIgnoringInvalid(FocusIndicatorStyle.self, forKey: .focusIndicatorStyle) ?? .tile
+        appGroupStackStyle = c.decodeIgnoringInvalid(AppGroupStackStyle.self, forKey: .appGroupStackStyle) ?? .filled
+        appGroupStackGeometry = c.decodeIgnoringInvalid(AppGroupStackGeometry.self, forKey: .appGroupStackGeometry) ?? .subtle
+        appGroupStackHoverSpreadEnabled = c.decodeIgnoringInvalid(Bool.self, forKey: .appGroupStackHoverSpreadEnabled) ?? false
+        appGroupCountBadgeInIconsOnly = c.decodeIgnoringInvalid(Bool.self, forKey: .appGroupCountBadgeInIconsOnly) ?? true
+        appGroupCountBadgeStyle = c.decodeIgnoringInvalid(AppGroupCountBadgeStyle.self, forKey: .appGroupCountBadgeStyle) ?? .minimal
+        secondClickAction = c.decodeIgnoringInvalid(SecondClickAction.self, forKey: .secondClickAction) ?? .hide
+        scrollWheelMode = c.decodeIgnoringInvalid(ScrollWheelMode.self, forKey: .scrollWheelMode) ?? .cycleWindows
+        launcherEnabled = c.decodeIgnoringInvalid(Bool.self, forKey: .launcherEnabled) ?? false
+        launcherAction = c.decodeIgnoringInvalid(LauncherAction.self, forKey: .launcherAction) ?? .spotlight
+        launcherCustomUrl = c.decodeIgnoringInvalid(String.self, forKey: .launcherCustomUrl)
+        previewsEnabled = c.decodeIgnoringInvalid(Bool.self, forKey: .previewsEnabled) ?? true
+        previewMode = c.decodeIgnoringInvalid(PreviewMode.self, forKey: .previewMode) ?? .staticImage
+        previewHoverDelayMs = c.decodeIgnoringInvalid(Int.self, forKey: .previewHoverDelayMs) ?? 0
+        previewMemoryPreset = c.decodeIgnoringInvalid(PreviewMemoryPreset.self, forKey: .previewMemoryPreset) ?? .balanced
+        performanceLoggingEnabled = c.decodeIgnoringInvalid(Bool.self, forKey: .performanceLoggingEnabled) ?? false
+        performanceHangDiagnosticsEnabled = c.decodeIgnoringInvalid(Bool.self, forKey: .performanceHangDiagnosticsEnabled) ?? false
+        performanceGpuTimingEnabled = c.decodeIgnoringInvalid(Bool.self, forKey: .performanceGpuTimingEnabled) ?? false
+        performanceLogIntervalMs = c.decodeIgnoringInvalid(Int.self, forKey: .performanceLogIntervalMs) ?? 1000
+        windowTabGroupsEnabled = c.decodeIgnoringInvalid(Bool.self, forKey: .windowTabGroupsEnabled) ?? false
+        tabGroupHoverExpandDelayMs = c.decodeIgnoringInvalid(Int.self, forKey: .tabGroupHoverExpandDelayMs) ?? 1000
+        tabGroupCollapseOnOutsideClick = c.decodeIgnoringInvalid(Bool.self, forKey: .tabGroupCollapseOnOutsideClick) ?? true
+        experimentalWindowLayoutMemoryEnabled = c.decodeIgnoringInvalid(Bool.self, forKey: .experimentalWindowLayoutMemoryEnabled) ?? false
+        windowCommandsEnabled = c.decodeIgnoringInvalid(Bool.self, forKey: .windowCommandsEnabled) ?? false
+        showDesktopBadge = c.decodeIgnoringInvalid(Bool.self, forKey: .showDesktopBadge) ?? false
         // One unknown or misspelled command must not make the whole config unreadable.
-        windowCommandHotkeys = try c.decodeIfPresent([LossyHotkey].self, forKey: .windowCommandHotkeys)?
+        windowCommandHotkeys = c.decodeIgnoringInvalid([LossyHotkey].self, forKey: .windowCommandHotkeys)?
             .compactMap(\.value) ?? WindowCommandHotkey.defaults
-        displayNumberAssignments = try c.decodeIfPresent([DisplayNumberAssignment].self, forKey: .displayNumberAssignments) ?? []
-        displaySendRules = try c.decodeIfPresent([DisplaySendRule].self, forKey: .displaySendRules) ?? []
-        pluginsEnabled = try c.decodeIfPresent(Bool.self, forKey: .pluginsEnabled) ?? false
-        disabledPluginIds = try c.decodeIfPresent([String].self, forKey: .disabledPluginIds) ?? []
-        switcherEnabled = try c.decodeIfPresent(Bool.self, forKey: .switcherEnabled) ?? false
-        switcherThumbnailsEnabled = try c.decodeIfPresent(Bool.self, forKey: .switcherThumbnailsEnabled) ?? true
-        switcherHotkey = try c.decodeIfPresent(String.self, forKey: .switcherHotkey) ?? "option+tab"
-        switcherLayoutStyle = try c.decodeIfPresent(SwitcherLayoutStyle.self, forKey: .switcherLayoutStyle) ?? .heroCarousel
-        switcherWindowScope = try c.decodeIfPresent(SwitcherWindowScope.self, forKey: .switcherWindowScope) ?? .allDisplays
-        providerRuntimeEnabled = try c.decodeIfPresent(Bool.self, forKey: .providerRuntimeEnabled) ?? true
-        providerTimeoutMs = try c.decodeIfPresent(Int.self, forKey: .providerTimeoutMs) ?? 900
-        providerCircuitBreakerThreshold = try c.decodeIfPresent(Int.self, forKey: .providerCircuitBreakerThreshold) ?? 3
+        displayNumberAssignments = c.decodeIgnoringInvalid([DisplayNumberAssignment].self, forKey: .displayNumberAssignments) ?? []
+        displaySendRules = c.decodeIgnoringInvalid([DisplaySendRule].self, forKey: .displaySendRules) ?? []
+        pluginsEnabled = c.decodeIgnoringInvalid(Bool.self, forKey: .pluginsEnabled) ?? false
+        disabledPluginIds = c.decodeIgnoringInvalid([String].self, forKey: .disabledPluginIds) ?? []
+        switcherEnabled = c.decodeIgnoringInvalid(Bool.self, forKey: .switcherEnabled) ?? false
+        switcherThumbnailsEnabled = c.decodeIgnoringInvalid(Bool.self, forKey: .switcherThumbnailsEnabled) ?? true
+        switcherHotkey = c.decodeIgnoringInvalid(String.self, forKey: .switcherHotkey) ?? "option+tab"
+        switcherLayoutStyle = c.decodeIgnoringInvalid(SwitcherLayoutStyle.self, forKey: .switcherLayoutStyle) ?? .heroCarousel
+        switcherWindowScope = c.decodeIgnoringInvalid(SwitcherWindowScope.self, forKey: .switcherWindowScope) ?? .allDisplays
+        providerRuntimeEnabled = c.decodeIgnoringInvalid(Bool.self, forKey: .providerRuntimeEnabled) ?? true
+        providerTimeoutMs = c.decodeIgnoringInvalid(Int.self, forKey: .providerTimeoutMs) ?? 900
+        providerCircuitBreakerThreshold = c.decodeIgnoringInvalid(Int.self, forKey: .providerCircuitBreakerThreshold) ?? 3
     }
 
     // MARK: - Paths
@@ -959,5 +959,20 @@ private struct LossyHotkey: Decodable {
     init(from decoder: Decoder) throws {
         value = try? WindowCommandHotkey(from: decoder)
         if value == nil { Log.app.notice("Skipping an unknown window_command_hotkeys entry") }
+    }
+}
+
+extension KeyedDecodingContainer {
+    /// An optional setting whose stored value this version cannot read, such as an
+    /// option added by a newer build or a typo, falls back to its default instead
+    /// of failing the whole file. A failed file meant running on every default:
+    /// hotkeys, layout and appearance all lost for one unknown value.
+    func decodeIgnoringInvalid<T: Decodable>(_ type: T.Type, forKey key: Key) -> T? {
+        do {
+            return try decodeIfPresent(type, forKey: key)
+        } catch {
+            Log.config.error("Ignoring an unreadable config value for \(key.stringValue, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
     }
 }
