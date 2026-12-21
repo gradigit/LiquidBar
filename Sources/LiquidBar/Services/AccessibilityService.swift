@@ -2,6 +2,12 @@ import Cocoa
 import ApplicationServices
 import Darwin
 
+/// The WindowServer ID of an Accessibility window. Private, but long stable and
+/// relied on by most macOS window managers; it is the only exact link between a
+/// bar item and the app's window.
+@_silgen_name("_AXUIElementGetWindow")
+private func _AXUIElementGetWindow(_ element: AXUIElement, _ windowId: UnsafeMutablePointer<CGWindowID>) -> AXError
+
 @MainActor
 final class AccessibilityService {
     private static var didPromptThisRun: Bool = false
@@ -1610,13 +1616,36 @@ final class AccessibilityService {
         return nil
     }
 
-    nonisolated private static func matchAXWindow(
+    /// The WindowServer ID behind an Accessibility window, when macOS reports it.
+    nonisolated static func axWindowId(_ window: AXUIElement) -> UInt32? {
+        var id: CGWindowID = 0
+        guard _AXUIElementGetWindow(window, &id) == .success, id != 0 else { return nil }
+        return id
+    }
+
+    /// Finds the Accessibility window for a bar item. The exact window ID decides
+    /// when macOS reports it: two windows with the same title, such as two screen
+    /// shares or two tabs of one site, used to resolve to whichever had the closer
+    /// geometry. Title and geometry remain the fallback.
+    nonisolated static func matchAXWindow(
         in axWindows: CFArray,
-        targetWindowId _: UInt32,
+        targetWindowId: UInt32,
         targetBounds: CGRect,
         targetTitle: String,
-        requireMinimized: Bool? = nil
+        requireMinimized: Bool? = nil,
+        windowIdOf: (AXUIElement) -> UInt32? = { axWindowId($0) }
     ) -> AXUIElement? {
+        if targetWindowId != 0 {
+            for i in 0..<CFArrayGetCount(axWindows) {
+                guard let axWin = axElement(at: i, in: axWindows), windowIdOf(axWin) == targetWindowId else { continue }
+                if let requireMinimized,
+                   (getAXBool(axWin, attribute: kAXMinimizedAttribute as CFString) ?? false) != requireMinimized {
+                    break
+                }
+                return axWin
+            }
+        }
+
         struct Candidate {
             let window: AXUIElement
             let score: Double
