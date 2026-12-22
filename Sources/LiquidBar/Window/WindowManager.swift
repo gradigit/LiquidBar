@@ -235,7 +235,8 @@ final class WindowManager {
     }
 
     /// Dims a window the moment it is minimized, ahead of the background read. If its
-    /// app is too busy to say, the window is taken as minimized until it does.
+    /// app is too busy to say, a window that still exists is taken as minimized until
+    /// it does. An app that is quitting does not answer either, but its windows are gone.
     private func noteMinimizedWindows(visible: [(info: WindowInfo, pid: pid_t)], now: CFAbsoluteTime) {
         let current = Dictionary(visible.map { ($0.info.id.raw, $0) }, uniquingKeysWith: { first, _ in first })
         defer { visibleWindows = current }
@@ -243,7 +244,9 @@ final class WindowManager {
         guard previous.keys.contains(where: { current[$0] == nil }) else { return }
         lastOffscreenRefresh = 0
         guard let gone = DimmedWindowReader.vanished(previous: previous.mapValues(\.pid), current: Set(current.keys)) else { return }
-        for id in DimmedWindowReader.minimized(among: gone.ids, pid: gone.pid) ?? gone.ids {
+        let minimized = DimmedWindowReader.minimized(among: gone.ids, pid: gone.pid)
+            ?? existingWindowIds(in: gone.ids, since: now) ?? []
+        for id in minimized {
             guard let window = previous[id] else { continue }
             offscreenCacheEntries.removeAll { $0.info.id.raw == id }
             offscreenCacheEntries.append((dimmed(window.info), window.pid))
