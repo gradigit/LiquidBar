@@ -294,6 +294,7 @@
 "Release Notes" = "릴리스 노트";
 "Downloading v%@…" = "v%@ 다운로드 중…";
 "Update Not Installed" = "업데이트가 설치되지 않음";
+"The update is installed. Quit and reopen LiquidBar to use it." = "업데이트를 설치했습니다. LiquidBar를 종료했다가 다시 열면 적용됩니다.";
 "The download could not be verified, so nothing was changed." = "다운로드한 파일을 확인할 수 없어 아무것도 변경하지 않았습니다.";
 "LiquidBar could not replace its app file, so nothing was changed." = "LiquidBar 앱 파일을 교체할 수 없어 아무것도 변경하지 않았습니다.";
 "The download failed, so nothing was changed." = "다운로드하지 못해 아무것도 변경하지 않았습니다.";

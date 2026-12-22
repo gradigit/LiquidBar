@@ -38,7 +38,7 @@ tccutil reset ListenEvent com.gradigit.LiquidBar
 
 ## 검증
 
-- `swift test -c debug`: 테스트 774개 통과
+- `swift test -c debug`: 테스트 775개 통과
 - `scripts/check_headless.sh`: 모든 검사 통과
 - `LIQUIDBAR_CODESIGN_IDENTITY=release`로 빌드
 - `hdiutil verify build/release/LiquidBar-2.0.3.dmg`

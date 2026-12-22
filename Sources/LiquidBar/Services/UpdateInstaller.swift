@@ -9,6 +9,8 @@ enum UpdateInstallerError: Error, Equatable {
     case unpackFailed
     case untrustedSignature
     case unexpectedVersion
+    /// The update is in place, but LiquidBar could not reopen itself.
+    case relaunchFailed
 }
 
 /// Replaces the running app with a verified release.
@@ -131,7 +133,7 @@ enum UpdateInstaller {
         helper.arguments = ["-c", """
         n=0; while kill -0 "$1" 2>/dev/null && [ $n -lt 150 ]; do sleep 0.2; n=$((n+1)); done; exec /usr/bin/open "$2"
         """, "liquidbar-relaunch", String(ProcessInfo.processInfo.processIdentifier), app.path]
-        try helper.run()
+        guard (try? helper.run()) != nil else { throw UpdateInstallerError.relaunchFailed }
         NSApp.terminate(nil)
     }
 }

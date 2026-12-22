@@ -116,6 +116,8 @@ enum Updater {
             return L10n.tr("The download could not be verified, so nothing was changed.")
         case .cannotReplaceApp:
             return L10n.tr("LiquidBar could not replace its app file, so nothing was changed.")
+        case .relaunchFailed:
+            return L10n.tr("The update is installed. Quit and reopen LiquidBar to use it.")
         case .downloadFailed, nil:
             return L10n.tr("The download failed, so nothing was changed.")
         }

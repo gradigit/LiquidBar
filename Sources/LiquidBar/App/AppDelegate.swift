@@ -731,8 +731,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } catch {
             Log.app.error("Update failed: \(String(describing: error), privacy: .public)")
             let alert = NSAlert()
-            alert.messageText = L10n.tr("Update Not Installed")
+            let installed = error as? UpdateInstallerError == .relaunchFailed
+            alert.messageText = installed ? "LiquidBar" : L10n.tr("Update Not Installed")
             alert.informativeText = Updater.installErrorText(error)
+            if installed {
+                alert.addButton(withTitle: L10n.tr("OK"))
+                alert.runModal()
+                return
+            }
             alert.addButton(withTitle: L10n.tr("Download"))
             alert.addButton(withTitle: L10n.tr("Later"))
             alert.alertStyle = .warning

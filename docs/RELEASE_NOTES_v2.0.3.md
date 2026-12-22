@@ -39,7 +39,7 @@ tccutil reset ListenEvent com.gradigit.LiquidBar
 
 ## Verification
 
-- `swift test -c debug`: 774 tests pass.
+- `swift test -c debug`: 775 tests pass.
 - `scripts/check_headless.sh`: all checks pass.
 - Built with `LIQUIDBAR_CODESIGN_IDENTITY=release`
 - `hdiutil verify build/release/LiquidBar-2.0.3.dmg`

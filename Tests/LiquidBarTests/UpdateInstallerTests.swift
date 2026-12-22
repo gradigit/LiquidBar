@@ -124,4 +124,11 @@ struct UpdateInstallerTests {
         #expect(StalePermissions.servicesToReset(current: "new", previous: nil, granted: granted) == ["Accessibility", "ListenEvent"])
         #expect(StalePermissions.servicesToReset(current: "same", previous: "same", granted: granted).isEmpty)
     }
+
+    @Test func onlyAFailedRelaunchSaysTheUpdateIsInstalled() {
+        let unchanged: [UpdateInstallerError] = [.cannotReplaceApp, .downloadFailed, .checksumMismatch,
+                                                 .unpackFailed, .untrustedSignature, .unexpectedVersion]
+        let installed = Updater.installErrorText(UpdateInstallerError.relaunchFailed)
+        for error in unchanged { #expect(Updater.installErrorText(error) != installed) }
+    }
 }
