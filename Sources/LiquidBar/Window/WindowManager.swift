@@ -13,6 +13,8 @@ final class WindowManager {
         var position: CGPoint?
         var size: CGSize?
         var windowId: UInt32? = nil
+        /// Titles of the window's native tabs, read only while it is minimized.
+        var tabTitles: [String] = []
     }
 
     private struct AppInfoCacheEntry {
@@ -393,6 +395,47 @@ final class WindowManager {
         )
     }
 
+    /// The background tabs of minimized windows. A visible window reports only its
+    /// current tab, but once minimized every tab counts as a minimized window of
+    /// its own. Only the current one still lists the tabs, so it stands for all.
+    ///
+    /// The list has titles, not IDs. Terminals change theirs all the time, so
+    /// symbols around a title are ignored, and a window in the same place fills any
+    /// gap that is left, never beyond the number of tabs.
+    nonisolated static func minimizedBackgroundTabs(in windows: [AXWindowSnapshot]) -> Set<UInt32> {
+        func words(_ title: String) -> String { title.trimmingCharacters(in: .alphanumerics.inverted) }
+        let minimized = windows.filter { $0.isMinimized == true && $0.windowId != nil }
+        var tabs = Set<UInt32>()
+        for current in minimized where current.tabTitles.count > 1 {
+            let titles = Set(current.tabTitles), wordings = Set(current.tabTitles.map(words)).subtracting([""])
+            let ranked = minimized.compactMap { window -> (id: UInt32, rank: Int)? in
+                guard let id = window.windowId, window.tabTitles.isEmpty, !tabs.contains(id) else { return nil }
+                let samePlace = window.position != nil && window.position == current.position && window.size == current.size
+                if !window.title.isEmpty, titles.contains(window.title) { return (id, samePlace ? 0 : 2) }
+                if wordings.contains(words(window.title)) { return (id, samePlace ? 1 : 3) }
+                return samePlace ? (id, 4) : nil
+            }
+            tabs.formUnion(ranked.sorted { $0.rank < $1.rank }.prefix(current.tabTitles.count - 1).map(\.id))
+        }
+        return tabs
+    }
+
+    private nonisolated static func axTabTitles(of window: AXUIElement) -> [String] {
+        func elements(_ element: AXUIElement, _ attribute: String) -> [AXUIElement] {
+            var value: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else { return [] }
+            return value as? [AXUIElement] ?? []
+        }
+        func text(_ element: AXUIElement, _ attribute: String) -> String {
+            var value: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else { return "" }
+            return value as? String ?? ""
+        }
+        guard let group = elements(window, kAXChildrenAttribute)
+            .first(where: { text($0, kAXRoleAttribute) == kAXTabGroupRole }) else { return [] }
+        return elements(group, kAXTabsAttribute).map { text($0, kAXTitleAttribute) }
+    }
+
     /// The off-screen surfaces the bar shows dimmed: minimized windows, and the
     /// windows of hidden apps.
     nonisolated static func dimmedWindows(
@@ -407,7 +450,8 @@ final class WindowManager {
             // No answer: keep what was known while the window still exists.
             if windows.isEmpty { return previous.first { $0.info.id == info.id && $0.pid == pid } }
             guard let window = windows.first(where: { $0.windowId == info.id.raw }),
-                  info.isHidden || window.isMinimized == true else { return nil }
+                  info.isHidden || window.isMinimized == true,
+                  !minimizedBackgroundTabs(in: windows).contains(info.id.raw) else { return nil }
             return (WindowInfo(
                 id: info.id, bundleId: info.bundleId, appName: info.appName,
                 title: info.title.isEmpty ? window.title : info.title,
@@ -515,7 +559,8 @@ final class WindowManager {
                 isMinimized: isMinimized,
                 position: Self.axPosition(from: axWin),
                 size: Self.axSize(from: axWin),
-                windowId: AccessibilityService.axWindowId(axWin)
+                windowId: AccessibilityService.axWindowId(axWin),
+                tabTitles: isMinimized == true ? Self.axTabTitles(of: axWin) : []
             ))
         }
 

@@ -56,4 +56,31 @@ struct DimmedWindowsTests {
         // Closed meanwhile: no longer a candidate.
         #expect(dimmed([], [], previous: [known]).isEmpty)
     }
+
+    private func tab(_ id: UInt32, _ title: String, tabs: [String] = [], x: Double = 0) -> WindowManager.AXWindowSnapshot {
+        .init(title: title, isMinimized: true, position: CGPoint(x: x, y: 0), size: CGSize(width: 800, height: 600),
+              windowId: id, tabTitles: tabs)
+    }
+
+    @Test func aMinimizedTabbedWindowIsOneItem() {
+        // As macOS reports it: every tab is minimized, only the current one lists them.
+        let answers = [tab(9, "alone"), tab(2, "b", tabs: ["a", "c", "b"]), tab(3, "c"), tab(1, "a")]
+        #expect(dimmed([1, 2, 3, 9].map { window($0) }, answers).map(\.id.raw) == [2, 9])
+    }
+
+    @Test func aTabWhoseTitleIsChangingIsStillFolded() {
+        // A terminal's spinner moved between the two reads.
+        let spinning = [tab(9, "alone"), tab(2, "b", tabs: ["◐ a", "c", "b"]), tab(3, "c"), tab(1, "◓ a")]
+        #expect(WindowManager.minimizedBackgroundTabs(in: spinning) == [1, 3])
+        // The whole title changed: the window in the same place is the missing tab.
+        let renamed = [tab(9, "alone", x: 50), tab(2, "b", tabs: ["a", "c", "b"]), tab(3, "c"), tab(1, "new")]
+        #expect(WindowManager.minimizedBackgroundTabs(in: renamed) == [1, 3])
+    }
+
+    @Test func separateMinimizedWindowsInOnePlaceStaySeparate() {
+        #expect(WindowManager.minimizedBackgroundTabs(in: [tab(1, "a"), tab(2, "a"), tab(3, "b")]).isEmpty)
+        // Two tabbed windows fold separately.
+        let two = [tab(1, "a", tabs: ["a", "x"]), tab(2, "x"), tab(3, "b", tabs: ["b", "y"], x: 90), tab(4, "y", x: 90)]
+        #expect(WindowManager.minimizedBackgroundTabs(in: two) == [2, 4])
+    }
 }
