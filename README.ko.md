@@ -331,7 +331,7 @@ LIQUIDBAR_CREATE_DMG=1 LIQUIDBAR_CREATE_ZIP=0 ./scripts/build_release_app.sh
 open build/release/LiquidBar.app
 ```
 
-릴리스 빌더는 `build/release/LiquidBar-2.0.4.dmg`를 만들 수 있습니다. 공식 릴리스는
+릴리스 빌더는 `build/release/LiquidBar-2.0.5.dmg`를 만들 수 있습니다. 공식 릴리스는
 Apple 인증서가 아닌 LiquidBar 자체 인증서로 서명하므로, 직접 다운로드하면 macOS
 Gatekeeper 경고가 표시됩니다. 자세한 내용은 `docs/RELEASE.md`를 참고하세요.
 
@@ -409,8 +409,9 @@ codesign --verify --deep --strict -R='identifier "com.gradigit.LiquidBar" and ce
 
 ## 상태
 
-현재 릴리스는 `v2.0.4`입니다. 최소화한 윈도우가 작업 표시줄에 흐리게 남습니다.
-[v2.0.4 릴리스 노트](docs/RELEASE_NOTES_v2.0.4.ko.md)를 참고하세요. `v2.0.3`부터는 앱이
+현재 릴리스는 `v2.0.5`입니다. 멈칫거림을 없애고, 작업 표시줄이 가득 차도 항목 순서를
+바꿀 수 있습니다. [v2.0.5 릴리스 노트](docs/RELEASE_NOTES_v2.0.5.ko.md)를 참고하세요.
+`v2.0.4`부터는 최소화한 윈도우가 작업 표시줄에 흐리게 남습니다. `v2.0.3`부터는 앱이
 업데이트를 직접 설치하고 권한도 유지합니다. `v2.0.0`은 LiquidScope, 윈도우 관리(명령, 영역과 영역 편집기,
 워크스페이스와 데스크탑 레이아웃), 고밀도 디스플레이용 작업 표시줄 배율, 즉시
 재생되는 닫기 애니메이션, 실시간 Codex 사용량을 추가했으며, 윈도우 명령이 켜진,
