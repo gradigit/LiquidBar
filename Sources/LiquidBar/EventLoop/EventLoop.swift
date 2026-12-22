@@ -1075,11 +1075,7 @@ final class EventLoop {
                 "window_enumeration",
                 thresholdMs: 80.0
             ) {
-                windowManager.enumerate(
-                    config: config,
-                    currentSpaceKeysByDisplay: cachedSpaceKeyByDisplay,
-                    spacesService: spacesService
-                )
+                windowManager.enumerate(config: config)
             }
             // One on-screen WindowServer list per enumeration, shared by fullscreen
             // suppression and window adjustment below.

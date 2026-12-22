@@ -91,10 +91,6 @@ final class SpacesService {
         return out
     }
 
-    func copySpacesForWindow(windowId: CGWindowID) -> [UInt64] {
-        []
-    }
-
     private static func displayUUIDString(displayId: CGDirectDisplayID) -> String? {
         guard let unmanaged = CGDisplayCreateUUIDFromDisplayID(displayId) else { return nil }
         let uuid = unmanaged.takeRetainedValue()
