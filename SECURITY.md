@@ -121,7 +121,23 @@ Official update metadata must come from the project-owned
 `gradigit/LiquidBar` GitHub repository. The app should only present or open
 release URLs under `https://github.com/gradigit/LiquidBar/releases/tag/...`.
 
-Release builds should be signed and notarized before distribution. GitHub
+Releases from `v2.0.3` are signed with LiquidBar's own self-signed certificate
+(SHA-1 `D07D3875C3A0BD3DD9E5E668AAE7B16BF2058839`), which gives every version
+the same identity. They are not notarized. LiquidBar installs an update only
+when the user asks, and only if:
+
+- the archive comes from this repository's release downloads and matches the
+  SHA-256 GitHub reports for it;
+- every file in the unpacked app passes a strict signature check, and the signer
+  is that certificate;
+- the app inside has the version that was announced.
+
+A failed check leaves the installed app unchanged. The private key is held by the
+maintainer and is never stored in the repository or in CI. Anyone holding it
+could sign a build that macOS treats as LiquidBar, so report a suspected leak
+privately.
+
+GitHub
 Actions used for CI or release automation should be pinned to reviewed commit
 SHAs, and any workflow that publishes artifacts should document who can approve
 or trigger that release path.

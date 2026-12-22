@@ -4,10 +4,10 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_NAME="${LIQUIDBAR_APP_NAME:-LiquidBar.app}"
 APP_PATH="${LIQUIDBAR_RELEASE_APP_PATH:-${ROOT_DIR}/build/release/${APP_NAME}}"
-ZIP_PATH="${LIQUIDBAR_RELEASE_ZIP_PATH:-${ROOT_DIR}/build/release/LiquidBar-${LIQUIDBAR_RELEASE_VERSION:-2.0.2}.zip}"
-DMG_PATH="${LIQUIDBAR_RELEASE_DMG_PATH:-${ROOT_DIR}/build/release/LiquidBar-${LIQUIDBAR_RELEASE_VERSION:-2.0.2}.dmg}"
+ZIP_PATH="${LIQUIDBAR_RELEASE_ZIP_PATH:-${ROOT_DIR}/build/release/LiquidBar-${LIQUIDBAR_RELEASE_VERSION:-2.0.3}.zip}"
+DMG_PATH="${LIQUIDBAR_RELEASE_DMG_PATH:-${ROOT_DIR}/build/release/LiquidBar-${LIQUIDBAR_RELEASE_VERSION:-2.0.3}.dmg}"
 BUNDLE_ID="${LIQUIDBAR_BUNDLE_ID:-com.gradigit.LiquidBar}"
-VERSION="${LIQUIDBAR_RELEASE_VERSION:-2.0.2}"
+VERSION="${LIQUIDBAR_RELEASE_VERSION:-2.0.3}"
 BUILD="${LIQUIDBAR_RELEASE_BUILD:-$(git -C "$ROOT_DIR" rev-list --count HEAD 2>/dev/null || date +%Y%m%d%H%M)}"
 SIGN_IDENTITY="${LIQUIDBAR_CODESIGN_IDENTITY:-}"
 VOLUME_NAME="${LIQUIDBAR_DMG_VOLUME_NAME:-LiquidBar}"
@@ -21,6 +21,26 @@ fi
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 
 cd "$ROOT_DIR"
+
+# `release` signs with LiquidBar's own certificate, so every public build has the
+# same identity and keeps its permissions. See scripts/create_release_identity.sh.
+RELEASE_KEYCHAIN="${HOME}/Library/Keychains/liquidbar-release.keychain-db"
+RELEASE_SIGNED=0
+if [[ "$SIGN_IDENTITY" == "release" ]]; then
+  RELEASE_SIGNED=1
+  SIGN_IDENTITY="$(sed -n 's/.*releaseCertificate = "\([0-9A-F]\{40\}\)".*/\1/p' Sources/LiquidBar/Services/UpdateInstaller.swift)"
+  certificates="$(security find-certificate -a -Z "$RELEASE_KEYCHAIN" 2>/dev/null || true)"
+  if [[ -z "$SIGN_IDENTITY" || "$certificates" != *"SHA-1 hash: ${SIGN_IDENTITY}"* ]]; then
+    echo "error: the release certificate the updater trusts is not in: $RELEASE_KEYCHAIN" >&2
+    exit 1
+  fi
+fi
+unlock_release_keychain() {
+  # The password goes through stdin, not the argument list.
+  security -i >/dev/null <<SEC
+unlock-keychain -p $(security find-generic-password -a liquidbar -s "LiquidBar release signing" -w) "$RELEASE_KEYCHAIN"
+SEC
+}
 
 build_args=(-c release)
 if [[ -n "${LIQUIDBAR_BUILD_JOBS:-}" ]]; then
@@ -86,6 +106,13 @@ for resource_bundle in "${resource_bundles[@]}"; do
 done
 
 codesign_args=(--force --sign "$SIGN_IDENTITY" --options runtime)
+dmg_sign_args=(--force --sign "$SIGN_IDENTITY")
+if [[ "$RELEASE_SIGNED" == "1" ]]; then
+  codesign_args+=(--keychain "$RELEASE_KEYCHAIN")
+  dmg_sign_args+=(--keychain "$RELEASE_KEYCHAIN")
+  trap 'security lock-keychain "$RELEASE_KEYCHAIN"' EXIT
+  unlock_release_keychain
+fi
 if [[ "$SIGN_IDENTITY" != "-" ]]; then
   codesign_args+=(--timestamp)
 fi
@@ -93,6 +120,11 @@ fi
 bash "$ROOT_DIR/scripts/embed_liquidscope.sh" "$APP_PATH" "$BIN_DIR" "${codesign_args[@]}"
 codesign "${codesign_args[@]}" "$APP_PATH" >/dev/null
 codesign --verify --strict --verbose=2 "$APP_PATH" >/dev/null
+if [[ "$RELEASE_SIGNED" == "1" ]]; then
+  # What the updater checks, so a release it would refuse is never published.
+  codesign --verify --deep --strict \
+    -R="identifier \"com.gradigit.LiquidBar\" and certificate leaf = H\"${SIGN_IDENTITY}\"" "$APP_PATH"
+fi
 
 if [[ "${LIQUIDBAR_CREATE_ZIP:-1}" == "1" ]]; then
   mkdir -p "$(dirname "$ZIP_PATH")"
@@ -113,7 +145,7 @@ if [[ "${LIQUIDBAR_CREATE_DMG:-0}" == "1" ]]; then
     "$DMG_PATH" >/dev/null
   hdiutil verify "$DMG_PATH" >/dev/null
   if [[ "$SIGN_IDENTITY" != "-" ]]; then
-    codesign --force --sign "$SIGN_IDENTITY" --timestamp "$DMG_PATH"
+    codesign "${dmg_sign_args[@]}" --timestamp "$DMG_PATH"
     codesign --verify --strict "$DMG_PATH"
   fi
   # Notarize only with a Developer ID identity and a stored notarytool profile:
@@ -137,6 +169,8 @@ fi
 if [[ "${LIQUIDBAR_CREATE_DMG:-0}" == "1" ]]; then
   echo "DMG: $DMG_PATH"
 fi
-if [[ "$SIGN_IDENTITY" == "-" ]]; then
+if [[ "$RELEASE_SIGNED" == "1" ]]; then
+  echo "note: signed with LiquidBar's own certificate. Gatekeeper still warns on a first download because the build is not notarized." >&2
+elif [[ "$SIGN_IDENTITY" == "-" ]]; then
   echo "note: ad-hoc signed. Gatekeeper will warn until a Developer ID signed and notarized build is published." >&2
 fi

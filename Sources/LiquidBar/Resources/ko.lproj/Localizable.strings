@@ -290,6 +290,13 @@
 "Uniform" = "균일";
 "Unpin from Taskbar" = "작업 표시줄에서 고정 해제";
 "Update Available" = "업데이트 사용 가능";
+"Install and Relaunch" = "설치 후 다시 실행";
+"Release Notes" = "릴리스 노트";
+"Downloading v%@…" = "v%@ 다운로드 중…";
+"Update Not Installed" = "업데이트가 설치되지 않음";
+"The download could not be verified, so nothing was changed." = "다운로드한 파일을 확인할 수 없어 아무것도 변경하지 않았습니다.";
+"LiquidBar could not replace its app file, so nothing was changed." = "LiquidBar 앱 파일을 교체할 수 없어 아무것도 변경하지 않았습니다.";
+"The download failed, so nothing was changed." = "다운로드하지 못해 아무것도 변경하지 않았습니다.";
 "Update Check Failed" = "업데이트 확인 실패";
 "Update available: v%@" = "업데이트 사용 가능: v%@";
 "Update check failed." = "업데이트를 확인하지 못했습니다.";

@@ -37,10 +37,7 @@ tracked research note. Do not commit raw logs or local benchmark artifacts.
 Build a release-mode app bundle:
 
 ```sh
-LIQUIDBAR_RELEASE_VERSION=2.0.0 \
-LIQUIDBAR_CODESIGN_IDENTITY=- \
-LIQUIDBAR_CREATE_DMG=1 \
-LIQUIDBAR_CREATE_ZIP=0 \
+LIQUIDBAR_CODESIGN_IDENTITY=release LIQUIDBAR_CREATE_DMG=1 \
 ./scripts/build_release_app.sh
 ```
 
@@ -48,16 +45,28 @@ This writes:
 
 ```text
 build/release/LiquidBar.app
-build/release/LiquidBar-2.0.0.dmg
+build/release/LiquidBar-<version>.dmg
+build/release/LiquidBar-<version>.zip
 ```
 
-Set `LIQUIDBAR_CODESIGN_IDENTITY=-` for an explicit unsigned/ad-hoc public
-artifact. Without `LIQUIDBAR_CODESIGN_IDENTITY`, the script uses the first local
-Apple Development signing identity when one is available, then falls back to
-ad-hoc signing. An ad-hoc binary can be attached to an early GitHub release only
-if the release notes clearly label it as unsigned/ad-hoc and mention that macOS
-Gatekeeper will warn. The preferred public distribution path is a Developer ID
-Application identity:
+Attach both to the GitHub release. People download the DMG; the built-in updater
+downloads the ZIP, so a release without it can only be installed by hand.
+
+`release` signs with LiquidBar's own self-signed certificate. macOS ties privacy
+permissions to it, so **every public build must use it**: an ad-hoc build
+(`LIQUIDBAR_CODESIGN_IDENTITY=-`) or another certificate makes users grant every
+permission again, and the updater refuses it. The key is in
+`~/Library/Keychains/liquidbar-release.keychain-db`, created once with
+`scripts/create_release_identity.sh`; its password is in the login keychain as
+"LiquidBar release signing". The same password opens the backup,
+`~/Library/Application Support/LiquidBar Signing/liquidbar-release.p12`. Keep a
+copy of both off this Mac.
+
+Without `LIQUIDBAR_CODESIGN_IDENTITY`, the script uses the first local Apple
+Development identity, then falls back to ad-hoc signing. Neither is for public
+builds. A Developer ID Application identity would also remove the Gatekeeper
+warning, at the cost of one more round of permission prompts and a new
+certificate in `UpdateInstaller.releaseRequirement`:
 
 ```sh
 LIQUIDBAR_RELEASE_VERSION=2.0.0 \
@@ -138,6 +147,6 @@ Release notes should include:
   Monitoring
 - known limitations or experimental features
 - the validation commands that passed
-- whether the binary is unsigned/ad-hoc, Developer ID signed, or notarized
+- how the binary is signed and whether it is notarized
 
 Do not publish `LiquidBar Test.app` as an official release artifact.

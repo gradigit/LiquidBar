@@ -290,6 +290,13 @@
 "Uniform" = "Uniform";
 "Unpin from Taskbar" = "Unpin from Taskbar";
 "Update Available" = "Update Available";
+"Install and Relaunch" = "Install and Relaunch";
+"Release Notes" = "Release Notes";
+"Downloading v%@…" = "Downloading v%@…";
+"Update Not Installed" = "Update Not Installed";
+"The download could not be verified, so nothing was changed." = "The download could not be verified, so nothing was changed.";
+"LiquidBar could not replace its app file, so nothing was changed." = "LiquidBar could not replace its app file, so nothing was changed.";
+"The download failed, so nothing was changed." = "The download failed, so nothing was changed.";
 "Update Check Failed" = "Update Check Failed";
 "Update available: v%@" = "Update available: v%@";
 "Update check failed." = "Update check failed.";

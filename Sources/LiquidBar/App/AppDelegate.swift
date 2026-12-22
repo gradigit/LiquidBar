@@ -83,6 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         // 6. Accessibility permission
         // Don't auto-prompt on cold start — request only when a feature that needs AX is enabled.
+        StalePermissions.clearAfterIdentityChange()
         requestAccessibilityAccessIfNeeded(config: config)
         requestScreenCaptureAccessIfNeeded(config: config)
         requestListenEventAccessIfNeeded(config: config)
@@ -692,12 +693,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         update.latest,
                         update.current
                     )
-                    alert.addButton(withTitle: L10n.tr("Download"))
+                    let canInstall = Updater.canInstall(update)
+                    alert.addButton(withTitle: canInstall ? L10n.tr("Install and Relaunch") : L10n.tr("Download"))
                     alert.addButton(withTitle: L10n.tr("Later"))
+                    if canInstall { alert.addButton(withTitle: L10n.tr("Release Notes")) }
                     alert.alertStyle = .informational
-                    let response = alert.runModal()
-                    if response == .alertFirstButtonReturn {
+                    switch alert.runModal() {
+                    case .alertFirstButtonReturn where canInstall:
+                        await installUpdate(update)
+                    case .alertFirstButtonReturn, .alertThirdButtonReturn:
                         Updater.openReleasePage(url: update.url)
+                    default:
+                        break
                     }
                 } else {
                     let alert = NSAlert()
@@ -715,6 +722,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 alert.alertStyle = .warning
                 alert.runModal()
             }
+        }
+    }
+
+    private func installUpdate(_ update: UpdateInfo) async {
+        do {
+            try await Updater.install(update)
+        } catch {
+            Log.app.error("Update failed: \(String(describing: error), privacy: .public)")
+            let alert = NSAlert()
+            alert.messageText = L10n.tr("Update Not Installed")
+            alert.informativeText = Updater.installErrorText(error)
+            alert.addButton(withTitle: L10n.tr("Download"))
+            alert.addButton(withTitle: L10n.tr("Later"))
+            alert.alertStyle = .warning
+            if alert.runModal() == .alertFirstButtonReturn { Updater.openReleasePage(url: update.url) }
         }
     }
 
