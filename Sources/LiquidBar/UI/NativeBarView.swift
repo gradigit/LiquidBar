@@ -116,6 +116,8 @@ final class NativeBarView: NSView {
     private var systemIndicatorToolTipKeys: Set<String> = []
     private var systemIndicatorToolTipTextByMetricId: [String: String] = [:]
     private var hoverToolTipPanel: TaskbarToolTipPanel?
+    /// Items with a hover preview show no label while this returns true.
+    var previewsEnabled: () -> Bool = { false }
     private var metricPanel: TaskbarToolTipPanel?
     private var metricVisuals: [String: SystemIndicatorVisual] = [:]
     private var nearResourcePucks = false
@@ -375,7 +377,8 @@ final class NativeBarView: NSView {
         hideHoverToolTip()
 
         guard let index,
-              itemToolTipKeyByIndex[index] != nil else { return }
+              itemToolTipKeyByIndex[index] != nil,
+              !(items.indices.contains(index) && items[index].hasHoverPreview && previewsEnabled()) else { return }
 
         pendingToolTipIndex = index
         let workItem = DispatchWorkItem { [weak self] in

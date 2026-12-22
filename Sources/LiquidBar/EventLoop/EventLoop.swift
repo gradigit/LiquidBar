@@ -1075,11 +1075,7 @@ final class EventLoop {
                 "window_enumeration",
                 thresholdMs: 80.0
             ) {
-                windowManager.enumerate(
-                    config: config,
-                    currentSpaceKeysByDisplay: cachedSpaceKeyByDisplay,
-                    spacesService: spacesService
-                )
+                windowManager.enumerate(config: config)
             }
             // One on-screen WindowServer list per enumeration, shared by fullscreen
             // suppression and window adjustment below.
@@ -2081,6 +2077,7 @@ final class EventLoop {
             panel.barView.onAppContextAction = { [weak self] action in
                 self?.handleAppContextAction(action)
             }
+            panel.barView.previewsEnabled = { [weak self] in self?.config.previewsEnabled ?? false }
             panel.barView.onHoverChanged = { [weak self] index in
                 guard let self else { return }
                 self.renderer.setHoveredItemIndex(index, for: displayId)

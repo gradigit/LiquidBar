@@ -7,11 +7,14 @@ final class WindowManager {
     private(set) var lastFrontmostWindowId: UInt32?
     private var fullscreenWindowListSnapshot: [[CFString: Any]]?
 
-    private struct AXWindowSnapshot {
+    struct AXWindowSnapshot {
         var title: String
         var isMinimized: Bool?
         var position: CGPoint?
         var size: CGSize?
+        var windowId: UInt32? = nil
+        /// Titles of the window's native tabs, read only while it is minimized.
+        var tabTitles: [String] = []
     }
 
     private struct AppInfoCacheEntry {
@@ -36,7 +39,6 @@ final class WindowManager {
     // and reuse results between polls to keep hover/drag rendering smooth.
     private var offscreenCacheEntries: [(info: WindowInfo, pid: pid_t)] = []
     private var lastOffscreenRefresh: CFAbsoluteTime = 0
-    private var lastOffscreenSpaceSignature: String = ""
     private let offscreenRefreshInterval: CFAbsoluteTime = 30.00
     private var appInfoCacheByPid: [pid_t: AppInfoCacheEntry] = [:]
     private let appInfoCacheTTL: CFAbsoluteTime = 10.00
@@ -63,9 +65,7 @@ final class WindowManager {
     /// When provided with a working `SpacesService`, off-screen windows can be
     /// filtered to the active Space so minimized windows don't leak across Spaces.
     func enumerate(
-        config: Config,
-        currentSpaceKeysByDisplay: [CGDirectDisplayID: String] = [:],
-        spacesService: SpacesService? = nil
+        config: Config
     ) -> [WindowInfo] {
         lastFrontmostWindowId = nil
         fullscreenWindowListSnapshot = nil
@@ -161,103 +161,32 @@ final class WindowManager {
 
         lastOnScreenOwners = onScreenOwners
 
-        // Pass 2: Off-screen windows on the active Space (hidden/minimized).
-        if config.showHiddenApps || config.showMinimizedWindows {
-            if let spacesService, !currentSpaceKeysByDisplay.isEmpty {
-                let spaceSignature = makeSpaceSignature(currentSpaceKeysByDisplay)
-                let shouldRefreshOffscreen =
-                    usingAllFallback
-                    || onScreenList.isEmpty
-                    || (spaceSignature != lastOffscreenSpaceSignature)
-                    || ((now - lastOffscreenRefresh) >= offscreenRefreshInterval)
-
-                if shouldRefreshOffscreen {
-                    var refreshed: [(info: WindowInfo, pid: pid_t)] = []
-                    refreshed.reserveCapacity(32)
-
-                    // Parse per-display space IDs (id64). If we can't parse (e.g. UI test override),
-                    // skip the off-screen pass rather than showing windows from other Spaces.
-                    var currentSpaceIdsByDisplay: [UInt32: UInt64] = [:]
-                    currentSpaceIdsByDisplay.reserveCapacity(currentSpaceKeysByDisplay.count)
-                    for (did, key) in currentSpaceKeysByDisplay {
-                        if let id = UInt64(key) {
-                            currentSpaceIdsByDisplay[UInt32(did)] = id
-                        }
-                    }
-
-                    if !currentSpaceIdsByDisplay.isEmpty {
-                        let reuseFallback = usingAllFallback && !windowList.isEmpty
-                        let allList = reuseFallback ? windowList : (allWindowListProvider() ?? [])
-                        if !reuseFallback && !allList.isEmpty {
-                            cacheAllWindowIds(from: allList, capturedAt: now)
-                        }
-                        for dict in allList {
-                            // Skip windows already included from the on-screen pass.
-                            if isOnscreen(dict) { continue }
-
-                            guard let parsed = parseWindowDict(dict, screens: screens, appInfoProvider: appInfo),
-                                  shouldInclude(parsed.info, axSnapshotProvider: axEnabled ? { snapshots(for: parsed.pid) } : nil) else { continue }
-
-                            // Respect user prefs: hidden vs minimized are separate.
-                            if parsed.info.isHidden {
-                                guard config.showHiddenApps else { continue }
-                            } else {
-                                // Without AX trust, "off-screen + not hidden" includes many transient
-                                // compositor surfaces that are not true minimized windows.
-                                guard Self.shouldQueryAXMinimizedState(
-                                    isHidden: parsed.info.isHidden,
-                                    showMinimizedWindows: config.showMinimizedWindows,
-                                    axEnabled: axEnabled
-                                ) else { continue }
-
-                                guard Self.matchesMinimizedAXWindow(
-                                    parsed.info,
-                                    snapshots: snapshots(for: parsed.pid)
-                                ) else { continue }
-                            }
-
-                            let monitorRaw = parsed.info.monitorId.raw
-                            guard let currentSpaceId = currentSpaceIdsByDisplay[monitorRaw] else { continue }
-
-                            // Filter to windows that belong to this display's active Space after
-                            // rejecting non-minimized off-screen surfaces; per-window Spaces calls
-                            // are more expensive than cached per-process minimized-ID checks.
-                            let spaces = spacesService.copySpacesForWindow(windowId: CGWindowID(parsed.info.id.raw))
-                            guard spaces.contains(currentSpaceId) else { continue }
-
-                            // Off-screen + not hidden => treat as minimized.
-                            let info: WindowInfo = parsed.info.isHidden
-                                ? parsed.info
-                                : replacingMinimized(parsed.info, minimized: true)
-
-                            refreshed.append((info: info, pid: parsed.pid))
-                            if refreshed.count >= maxWindows { break }
-                        }
-                    }
-
-                    offscreenCacheEntries = refreshed
-                    lastOffscreenRefresh = now
-                    lastOffscreenSpaceSignature = spaceSignature
+        // Pass 2: hidden and minimized windows. WindowServer lists every off-screen
+        // surface, including other desktops, background tabs and app helpers, and
+        // cannot say which is which. The app can: a surface counts only when an
+        // Accessibility window with that exact ID is minimized or its app is hidden.
+        if axEnabled, config.showHiddenApps || config.showMinimizedWindows {
+            // A transient empty list says nothing new, so keep what is known.
+            if !onScreenList.isEmpty, (now - lastOffscreenRefresh) >= offscreenRefreshInterval,
+               let allList = allWindowListProvider(), !allList.isEmpty {
+                cacheAllWindowIds(from: allList, capturedAt: now)
+                let candidates = allList.compactMap { dict -> (info: WindowInfo, pid: pid_t)? in
+                    guard !isOnscreen(dict),
+                          let parsed = parseWindowDict(dict, screens: screens, appInfoProvider: appInfo),
+                          shouldInclude(parsed.info) else { return nil }
+                    return parsed
                 }
-
-                for entry in offscreenCacheEntries {
-                    guard !seenWindowIds.contains(entry.info.id.raw) else { continue }
-                    guard !parsedWindows.contains(where: { existing in
-                        existing.pid == entry.pid &&
-                            WindowLogicalIdentity.isLikelySameWindow(existing.info, entry.info)
-                    }) else { continue }
-                    parsedWindows.append(entry)
-                    seenWindowIds.insert(entry.info.id.raw)
-                    if parsedWindows.count >= maxWindows { break }
-                }
-            } else {
-                // No reliable space filter available; avoid stale cross-space reuse.
-                offscreenCacheEntries.removeAll(keepingCapacity: true)
-                lastOffscreenSpaceSignature = ""
+                offscreenCacheEntries = Self.dimmedWindows(
+                    candidates: candidates, previous: offscreenCacheEntries, config: config,
+                    snapshots: snapshots(for:))
+                lastOffscreenRefresh = now
+            }
+            for entry in offscreenCacheEntries where parsedWindows.count < maxWindows {
+                guard seenWindowIds.insert(entry.info.id.raw).inserted else { continue }
+                parsedWindows.append(entry)
             }
         } else {
             offscreenCacheEntries.removeAll(keepingCapacity: true)
-            lastOffscreenSpaceSignature = ""
         }
 
         // Title fallback: some apps return empty `kCGWindowName` (and Screen Recording
@@ -291,11 +220,11 @@ final class WindowManager {
     func invalidateEnumerationCaches() {
         axSnapshotCacheByPid.removeAll(keepingCapacity: true)
         appInfoCacheByPid.removeAll(keepingCapacity: true)
-        offscreenCacheEntries.removeAll(keepingCapacity: true)
         existingWindowIdsCache = nil
         fullscreenWindowListSnapshot = nil
+        // The entries stay until the next pass replaces them: an app too busy to
+        // answer then keeps its minimized windows on the bar.
         lastOffscreenRefresh = 0
-        lastOffscreenSpaceSignature = ""
     }
 
     /// Transfers the on-screen WindowServer snapshot captured by the latest
@@ -466,11 +395,69 @@ final class WindowManager {
         )
     }
 
-    private func makeSpaceSignature(_ keys: [CGDirectDisplayID: String]) -> String {
-        keys
-            .sorted { $0.key < $1.key }
-            .map { "\($0.key):\($0.value)" }
-            .joined(separator: "|")
+    /// The background tabs of minimized windows. A visible window reports only its
+    /// current tab, but once minimized every tab counts as a minimized window of
+    /// its own. Only the current one still lists the tabs, so it stands for all.
+    ///
+    /// The list has titles, not IDs. Terminals change theirs all the time, so
+    /// symbols around a title are ignored, and a window in the same place fills any
+    /// gap that is left, never beyond the number of tabs.
+    nonisolated static func minimizedBackgroundTabs(in windows: [AXWindowSnapshot]) -> Set<UInt32> {
+        func words(_ title: String) -> String { title.trimmingCharacters(in: .alphanumerics.inverted) }
+        let minimized = windows.filter { $0.isMinimized == true && $0.windowId != nil }
+        var tabs = Set<UInt32>()
+        for current in minimized where current.tabTitles.count > 1 {
+            let titles = Set(current.tabTitles), wordings = Set(current.tabTitles.map(words)).subtracting([""])
+            let ranked = minimized.compactMap { window -> (id: UInt32, rank: Int)? in
+                guard let id = window.windowId, window.tabTitles.isEmpty, !tabs.contains(id) else { return nil }
+                let samePlace = window.position != nil && window.position == current.position && window.size == current.size
+                if !window.title.isEmpty, titles.contains(window.title) { return (id, samePlace ? 0 : 2) }
+                if wordings.contains(words(window.title)) { return (id, samePlace ? 1 : 3) }
+                return samePlace ? (id, 4) : nil
+            }
+            tabs.formUnion(ranked.sorted { $0.rank < $1.rank }.prefix(current.tabTitles.count - 1).map(\.id))
+        }
+        return tabs
+    }
+
+    private nonisolated static func axTabTitles(of window: AXUIElement) -> [String] {
+        func elements(_ element: AXUIElement, _ attribute: String) -> [AXUIElement] {
+            var value: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else { return [] }
+            return value as? [AXUIElement] ?? []
+        }
+        func text(_ element: AXUIElement, _ attribute: String) -> String {
+            var value: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else { return "" }
+            return value as? String ?? ""
+        }
+        guard let group = elements(window, kAXChildrenAttribute)
+            .first(where: { text($0, kAXRoleAttribute) == kAXTabGroupRole }) else { return [] }
+        return elements(group, kAXTabsAttribute).map { text($0, kAXTitleAttribute) }
+    }
+
+    /// The off-screen surfaces the bar shows dimmed: minimized windows, and the
+    /// windows of hidden apps.
+    nonisolated static func dimmedWindows(
+        candidates: [(info: WindowInfo, pid: pid_t)],
+        previous: [(info: WindowInfo, pid: pid_t)],
+        config: Config,
+        snapshots: (pid_t) -> [AXWindowSnapshot]
+    ) -> [(info: WindowInfo, pid: pid_t)] {
+        candidates.compactMap { info, pid in
+            guard info.isHidden ? config.showHiddenApps : config.showMinimizedWindows else { return nil }
+            let windows = snapshots(pid)
+            // No answer: keep what was known while the window still exists.
+            if windows.isEmpty { return previous.first { $0.info.id == info.id && $0.pid == pid } }
+            guard let window = windows.first(where: { $0.windowId == info.id.raw }),
+                  info.isHidden || window.isMinimized == true,
+                  !minimizedBackgroundTabs(in: windows).contains(info.id.raw) else { return nil }
+            return (WindowInfo(
+                id: info.id, bundleId: info.bundleId, appName: info.appName,
+                title: info.title.isEmpty ? window.title : info.title,
+                isHidden: info.isHidden, isMinimized: window.isMinimized == true,
+                monitorId: info.monitorId, bounds: info.bounds), pid)
+        }
     }
 
     private func pruneRuntimeCaches(liveEntries: [(info: WindowInfo, pid: pid_t)]) {
@@ -571,7 +558,9 @@ final class WindowManager {
                 title: title,
                 isMinimized: isMinimized,
                 position: Self.axPosition(from: axWin),
-                size: Self.axSize(from: axWin)
+                size: Self.axSize(from: axWin),
+                windowId: AccessibilityService.axWindowId(axWin),
+                tabTitles: isMinimized == true ? Self.axTabTitles(of: axWin) : []
             ))
         }
 
@@ -672,20 +661,6 @@ final class WindowManager {
         return best?.snapshot
     }
 
-    private nonisolated static func matchesMinimizedAXWindow(
-        _ info: WindowInfo,
-        snapshots: [AXWindowSnapshot]
-    ) -> Bool {
-        let minimized = snapshots.filter { $0.isMinimized == true }
-        guard !minimized.isEmpty else { return false }
-
-        if bestAXSnapshotMatch(info: info, snapshots: minimized) != nil {
-            return true
-        }
-
-        return !info.title.isEmpty && minimized.contains { $0.title == info.title }
-    }
-
     private func matchAXTitle(info: WindowInfo, snapshots: [AXWindowSnapshot]) -> String? {
         let titled = snapshots.filter { !$0.title.isEmpty }
         guard !titled.isEmpty else { return nil }
@@ -705,19 +680,6 @@ final class WindowManager {
             title: title,
             isHidden: info.isHidden,
             isMinimized: info.isMinimized,
-            monitorId: info.monitorId,
-            bounds: info.bounds
-        )
-    }
-
-    private func replacingMinimized(_ info: WindowInfo, minimized: Bool) -> WindowInfo {
-        WindowInfo(
-            id: info.id,
-            bundleId: info.bundleId,
-            appName: info.appName,
-            title: info.title,
-            isHidden: info.isHidden,
-            isMinimized: minimized,
             monitorId: info.monitorId,
             bounds: info.bounds
         )
@@ -844,14 +806,6 @@ final class WindowManager {
         }
 
         return result
-    }
-
-    nonisolated static func shouldQueryAXMinimizedState(
-        isHidden: Bool,
-        showMinimizedWindows: Bool,
-        axEnabled: Bool
-    ) -> Bool {
-        !isHidden && showMinimizedWindows && axEnabled
     }
 
     private nonisolated static func ghostCollapseVisualKey(for info: WindowInfo) -> String {

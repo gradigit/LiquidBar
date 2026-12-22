@@ -100,29 +100,6 @@ struct WindowManagerAXGatingTests {
         #expect(WindowManager.ghostCollapseCandidatePids(entries) == [42])
     }
 
-    @Test func minimizedAXStateIsOnlyQueriedForVisibleMinimizedCandidates() {
-        #expect(WindowManager.shouldQueryAXMinimizedState(
-            isHidden: false,
-            showMinimizedWindows: true,
-            axEnabled: true
-        ))
-        #expect(!WindowManager.shouldQueryAXMinimizedState(
-            isHidden: false,
-            showMinimizedWindows: false,
-            axEnabled: true
-        ))
-        #expect(!WindowManager.shouldQueryAXMinimizedState(
-            isHidden: false,
-            showMinimizedWindows: true,
-            axEnabled: false
-        ))
-        #expect(!WindowManager.shouldQueryAXMinimizedState(
-            isHidden: true,
-            showMinimizedWindows: true,
-            axEnabled: true
-        ))
-    }
-
     @Test func invalidCompositorSurfacesHaveNoUsableGeometry() {
         let surface = entry(
             id: 10,

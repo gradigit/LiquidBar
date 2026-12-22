@@ -166,6 +166,15 @@ enum TaskbarItem: Sendable {
         }
     }
 
+    /// Whether hovering opens a preview when previews are on. It already names the
+    /// window, so the item's own label would only cover it.
+    var hasHoverPreview: Bool {
+        switch self {
+        case .window, .appGroup, .tabGroup, .windowOverflow: return true
+        default: return false
+        }
+    }
+
     var supportsTaskbarDrag: Bool {
         if case .windowOverflow = self { return false }
         return true
