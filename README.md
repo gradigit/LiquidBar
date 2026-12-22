@@ -277,12 +277,29 @@ Applications.
 On first launch, grant only the permissions for the features you use:
 Accessibility for window control, Screen Recording for thumbnails, and Input
 Monitoring for the Cmd-Tab switcher. See [Permissions And Trust](#permissions-and-trust)
-and [Release Trust](#release-trust) before installing unsigned/ad-hoc builds.
+and [Release Trust](#release-trust) before installing.
 
 If macOS says the app cannot be opened because it is from an unidentified
 developer, open **System Settings → Privacy & Security**, scroll to the message
-about LiquidBar and click **Open Anyway**. This is needed once for ad-hoc
-signed releases.
+about LiquidBar and click **Open Anyway**. LiquidBar is not notarized by Apple,
+so this is needed after a manual download.
+
+### Updating
+
+Choose **Check for Updates…** from the menu bar icon, or in Settings → About.
+From `v2.0.3` on, LiquidBar downloads the update, checks it against its own
+signing certificate, replaces itself and relaunches, and your permissions stay.
+
+Moving to `v2.0.3` from an older version still takes one manual download, and
+macOS asks for each permission once more, because older releases had a different
+identity every time. If a permission looks on but does not work, quit LiquidBar,
+run the commands below, and open it again:
+
+```sh
+tccutil reset Accessibility com.gradigit.LiquidBar
+tccutil reset ScreenCapture com.gradigit.LiquidBar
+tccutil reset ListenEvent com.gradigit.LiquidBar
+```
 
 ## Build And Run
 
@@ -312,12 +329,9 @@ LIQUIDBAR_CREATE_DMG=1 LIQUIDBAR_CREATE_ZIP=0 ./scripts/build_release_app.sh
 open build/release/LiquidBar.app
 ```
 
-The release builder can produce `build/release/LiquidBar-2.0.2.dmg`. Set
-`LIQUIDBAR_CODESIGN_IDENTITY=-` for the unsigned/ad-hoc public artifact, or pass
-a Developer ID identity when notarized distribution is available. Early GitHub
-binaries may be published as unsigned/ad-hoc when clearly labeled; macOS
-Gatekeeper will warn until Developer ID signing and notarization are added. See
-`docs/RELEASE.md`.
+The release builder can produce `build/release/LiquidBar-2.0.3.dmg`. Official
+releases are signed with LiquidBar's own certificate, not an Apple one, so macOS
+Gatekeeper warns about a manual download. See `docs/RELEASE.md`.
 
 The developer test bundle still exists for local TCC reset/regrant workflows,
 but it is not a release artifact:
@@ -383,23 +397,25 @@ https://github.com/gradigit/LiquidBar/releases
 
 Do not install release assets from similarly named repositories or package
 mirrors unless they are explicitly linked from this repository. Official
-artifacts should be traceable to the documented release process. Prefer signed
-and notarized assets when available; unsigned/ad-hoc assets must be labeled.
+artifacts should be traceable to the documented release process. From `v2.0.3`,
+releases are signed with one self-signed certificate. To check a copy:
+
+```sh
+codesign --verify --deep --strict -R='identifier "com.gradigit.LiquidBar" and certificate leaf = H"D07D3875C3A0BD3DD9E5E668AAE7B16BF2058839"' /Applications/LiquidBar.app
+```
 
 ## Status
 
-The current release is `v2.0.2`, which fixes the bar flashing over full-screen
-apps and freezing during quick Space switches, and makes tooltips instant. See
-the [v2.0.2 release notes](docs/RELEASE_NOTES_v2.0.2.md). `v2.0.1` added
-settings tooltips and per-tab help. `v2.0.0` added
+The current release is `v2.0.3`, which installs updates by itself, keeps your
+permissions across updates and opens the switcher on the display you are using.
+See the [v2.0.3 release notes](docs/RELEASE_NOTES_v2.0.3.md). `v2.0.0` added
 LiquidScope, window management (commands, zones and the zone editor, workspaces
 and desktop layouts), bar scaling for dense displays, instant closing animations
 and live Codex usage, and made the labeled full-width bar with window commands
 the default. See the [v2.0.0 release notes](docs/RELEASE_NOTES_v2.0.0.md).
 
-Binaries are ad-hoc signed and clearly labeled unsigned/ad-hoc while Developer
-ID notarization remains pending. Sidebar mode, provider plugins, per-Space
-pinning, and window layout memory remain experimental.
+Binaries are self-signed and not notarized by Apple. Sidebar mode, provider
+plugins, per-Space pinning, and window layout memory remain experimental.
 
 ## License
 

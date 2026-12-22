@@ -279,12 +279,29 @@ Applications에서 LiquidBar를 실행하세요.
 
 처음 실행할 때는 사용하는 기능에 필요한 권한만 허용하면 됩니다. 윈도우 제어에는
 손쉬운 사용, 썸네일에는 화면 기록, `Cmd-Tab` 전환기에는 입력 모니터링 권한이
-필요합니다. unsigned/ad-hoc 빌드를 설치하기 전에는 [권한과 신뢰](#권한과-신뢰)와
+필요합니다. 설치하기 전에 [권한과 신뢰](#권한과-신뢰)와
 [릴리스 신뢰](#릴리스-신뢰)를 확인하세요.
 
 확인되지 않은 개발자의 앱이라 열 수 없다는 메시지가 나타나면 **시스템 설정 →
 개인정보 보호 및 보안**을 열고 LiquidBar에 관한 메시지까지 스크롤한 뒤 **그래도
-열기**를 클릭하세요. ad-hoc 서명 릴리스에서는 처음 한 번만 필요합니다.
+열기**를 클릭하세요. LiquidBar는 Apple의 공증을 받지 않았으므로 직접 다운로드한
+뒤에는 이 과정이 필요합니다.
+
+### 업데이트
+
+메뉴 막대 아이콘의 **업데이트 확인…** 또는 설정 → 정보에서 업데이트를 확인하세요.
+`v2.0.3`부터는 LiquidBar가 업데이트를 다운로드해 자체 서명 인증서로 확인한 뒤 앱을
+교체하고 다시 실행하며, 허용한 권한도 그대로 유지됩니다.
+
+이전 버전에서 `v2.0.3`으로 올릴 때는 한 번 더 직접 다운로드해야 하고, 권한도 한 번씩
+다시 허용해야 합니다. 이전 릴리스는 버전마다 서명이 달랐기 때문입니다. 권한이 켜져
+있는데도 동작하지 않으면 LiquidBar를 종료하고 아래 명령을 실행한 뒤 다시 여세요.
+
+```sh
+tccutil reset Accessibility com.gradigit.LiquidBar
+tccutil reset ScreenCapture com.gradigit.LiquidBar
+tccutil reset ListenEvent com.gradigit.LiquidBar
+```
 
 ## 빌드 및 실행
 
@@ -314,12 +331,9 @@ LIQUIDBAR_CREATE_DMG=1 LIQUIDBAR_CREATE_ZIP=0 ./scripts/build_release_app.sh
 open build/release/LiquidBar.app
 ```
 
-릴리스 빌더는 `build/release/LiquidBar-2.0.2.dmg`를 만들 수 있습니다. 공개용
-unsigned/ad-hoc 산출물은 `LIQUIDBAR_CODESIGN_IDENTITY=-`를 지정해 만들고, 공증
-배포가 준비되면 Developer ID 서명 ID를 지정하세요. 초기 GitHub 바이너리는
-unsigned/ad-hoc 상태임을 명확히 표시한 뒤 배포될 수 있습니다. Developer ID 서명과
-공증이 추가되기 전까지는 macOS Gatekeeper 경고가 표시됩니다. 자세한 내용은
-`docs/RELEASE.md`를 참고하세요.
+릴리스 빌더는 `build/release/LiquidBar-2.0.3.dmg`를 만들 수 있습니다. 공식 릴리스는
+Apple 인증서가 아닌 LiquidBar 자체 인증서로 서명하므로, 직접 다운로드하면 macOS
+Gatekeeper 경고가 표시됩니다. 자세한 내용은 `docs/RELEASE.md`를 참고하세요.
 
 개발용 테스트 번들은 로컬 TCC 초기화와 권한 재부여 워크플로를 위해 남아 있지만,
 릴리스 산출물은 아닙니다.
@@ -386,22 +400,25 @@ https://github.com/gradigit/LiquidBar/releases
 
 이 저장소에서 명시적으로 연결하지 않은 비슷한 이름의 저장소나 패키지 미러에서
 릴리스 자산을 설치하지 마세요. 공식 산출물은 문서화된 릴리스 과정까지 추적할 수
-있어야 합니다. 가능하면 서명 및 공증된 산출물을 사용하고, unsigned/ad-hoc
-산출물은 반드시 해당 상태가 표시되어야 합니다.
+있어야 합니다. `v2.0.3`부터 릴리스는 하나의 자체 서명 인증서로 서명됩니다. 설치된
+앱을 확인하려면 다음을 실행하세요.
+
+```sh
+codesign --verify --deep --strict -R='identifier "com.gradigit.LiquidBar" and certificate leaf = H"D07D3875C3A0BD3DD9E5E668AAE7B16BF2058839"' /Applications/LiquidBar.app
+```
 
 ## 상태
 
-현재 릴리스는 `v2.0.2`입니다. 전체 화면 앱 위에 작업 표시줄이 잠깐 나타나던 문제와
-Space를 빠르게 전환할 때 멈추던 문제를 고치고, 도움말이 바로 나타나게 했습니다.
-[v2.0.2 릴리스 노트](docs/RELEASE_NOTES_v2.0.2.ko.md)를 참고하세요. `v2.0.1`은 설정
-도움말과 탭별 도움말을 추가했습니다. `v2.0.0`은 LiquidScope, 윈도우 관리(명령, 영역과 영역 편집기,
+현재 릴리스는 `v2.0.3`입니다. 업데이트를 앱에서 바로 설치하고, 업데이트해도 권한이
+유지되며, 전환기가 사용 중인 디스플레이에 열립니다.
+[v2.0.3 릴리스 노트](docs/RELEASE_NOTES_v2.0.3.ko.md)를 참고하세요. `v2.0.0`은 LiquidScope, 윈도우 관리(명령, 영역과 영역 편집기,
 워크스페이스와 데스크탑 레이아웃), 고밀도 디스플레이용 작업 표시줄 배율, 즉시
 재생되는 닫기 애니메이션, 실시간 Codex 사용량을 추가했으며, 윈도우 명령이 켜진,
 윈도우 제목을 표시하는 전체 너비 작업 표시줄을 기본값으로 바꿨습니다.
 [v2.0.0 릴리스 노트](docs/RELEASE_NOTES_v2.0.0.ko.md)를 참고하세요.
 
-바이너리는 Developer ID 공증이 준비될 때까지 ad-hoc 서명 상태로 배포되며,
-unsigned/ad-hoc 상태가 명확히 표시됩니다. 사이드바 모드, 제공자 플러그인, Space별
+바이너리는 자체 서명되어 있으며 Apple의 공증은 받지 않았습니다. 사이드바 모드, 제공자
+플러그인, Space별
 고정, 윈도우 배치 기억 기능은 아직 실험적입니다.
 
 ## 라이선스

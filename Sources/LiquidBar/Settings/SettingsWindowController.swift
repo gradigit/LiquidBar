@@ -262,6 +262,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
     // About tab controls
     private var updateStatusLabel: NSTextField!
+    private var updateButton: NSButton!
+    /// A found update this copy can install; the update button then installs it.
+    private var installableUpdate: UpdateInfo?
     private var configPathLabel: NSTextField!
 
     private let tabViewController = FocusClearingTabViewController()
@@ -1908,6 +1911,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             action: #selector(checkForUpdatesClicked(_:))
         )
         updateBtn.autoresizingMask = [.minXMargin, .maxXMargin]
+        updateButton = updateBtn
+        installableUpdate = nil
         view.addSubview(updateBtn)
 
         let githubBtn = makeActionButton(
@@ -2981,17 +2986,41 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     }
 
     @objc private func checkForUpdatesClicked(_ sender: Any) {
+        if let update = installableUpdate {
+            installUpdate(update)
+            return
+        }
         updateStatusLabel.stringValue = L10n.tr("Checking...")
         Task {
             do {
                 if let update = try await Updater.checkForUpdate() {
                     updateStatusLabel.stringValue = L10n.tr("Update available: v%@", update.latest)
-                    Updater.openReleasePage(url: update.url)
+                    if Updater.canInstall(update) {
+                        installableUpdate = update
+                        updateButton.title = L10n.tr("Install and Relaunch")
+                        updateButton.toolTip = L10n.tr("Install and Relaunch")
+                    } else {
+                        Updater.openReleasePage(url: update.url)
+                    }
                 } else {
                     updateStatusLabel.stringValue = L10n.tr("You're up to date.")
                 }
             } catch {
                 updateStatusLabel.stringValue = L10n.tr("Update check failed.")
+            }
+        }
+    }
+
+    private func installUpdate(_ update: UpdateInfo) {
+        updateButton.isEnabled = false
+        updateStatusLabel.stringValue = L10n.tr("Downloading v%@…", update.latest)
+        Task {
+            do {
+                try await Updater.install(update)
+            } catch {
+                Log.app.error("Update failed: \(String(describing: error), privacy: .public)")
+                updateStatusLabel.stringValue = Updater.installErrorText(error)
+                updateButton.isEnabled = true
             }
         }
     }
