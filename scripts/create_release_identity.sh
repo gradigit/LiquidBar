@@ -6,17 +6,16 @@
 # self-signed certificate gives every release the same identity. It is not an
 # Apple certificate: Gatekeeper still warns about the first download.
 #
-# The key lives in its own keychain. That keychain's random password is kept in
-# the login keychain and also protects the backup file. Secrets go through
-# stdin or the environment, never through arguments or output.
+# The key is an encrypted .p12 file; its random password is in the login
+# keychain. Secrets go through stdin or the environment, never through
+# arguments or output.
 set -euo pipefail
 
 SERVICE="LiquidBar release signing"
-KEYCHAIN="${HOME}/Library/Keychains/liquidbar-release.keychain-db"
-BACKUP_DIR="${HOME}/Library/Application Support/LiquidBar Signing"
-BACKUP="${BACKUP_DIR}/liquidbar-release.p12"
+KEY_DIR="${HOME}/Library/Application Support/LiquidBar Signing"
+KEY="${KEY_DIR}/liquidbar-release.p12"
 
-if [[ -e "$KEYCHAIN" || -e "$BACKUP" ]]; then
+if [[ -e "$KEY" ]] || /usr/bin/security find-generic-password -a liquidbar -s "$SERVICE" >/dev/null 2>&1; then
   echo "error: a release identity already exists. Replacing it would make every user grant permissions again." >&2
   exit 1
 fi
@@ -40,23 +39,18 @@ basicConstraints = critical,CA:false
 keyUsage = critical,digitalSignature
 extendedKeyUsage = critical,codeSigning
 CNF
-mkdir -p "$BACKUP_DIR"
+mkdir -p "$KEY_DIR"
 /usr/bin/openssl pkcs12 -export -name LiquidBar -inkey "$work/key.pem" -in "$work/cert.pem" \
-  -out "$BACKUP" -passout env:SECRET
+  -out "$KEY" -passout env:SECRET
 
 /usr/bin/security -i >/dev/null <<SEC
 add-generic-password -a liquidbar -s "$SERVICE" -w $SECRET
-create-keychain -p $SECRET "$KEYCHAIN"
-unlock-keychain -p $SECRET "$KEYCHAIN"
-import "$BACKUP" -k "$KEYCHAIN" -P $SECRET -T /usr/bin/codesign
-set-key-partition-list -S apple-tool:,apple: -s -k $SECRET "$KEYCHAIN"
-lock-keychain "$KEYCHAIN"
 SEC
 
 [[ "$(/usr/bin/security find-generic-password -a liquidbar -s "$SERVICE" -w)" == "$SECRET" ]] || {
-  echo "error: the keychain password was not stored" >&2; exit 1; }
-/usr/bin/security find-certificate -c LiquidBar "$KEYCHAIN" >/dev/null
+  echo "error: the password was not stored" >&2; exit 1; }
+/usr/bin/openssl pkcs12 -in "$KEY" -passin env:SECRET -nokeys >/dev/null 2>&1
 
 echo "Certificate SHA-1: $(/usr/bin/openssl x509 -in "$work/cert.pem" -noout -fingerprint -sha1 | cut -d= -f2 | tr -d :)"
-echo "Keychain: $KEYCHAIN"
-echo "Backup: $BACKUP"
+echo "Key: $KEY"
+echo "Password: login keychain, \"$SERVICE\". Keep a copy of both somewhere else."
