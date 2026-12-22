@@ -169,6 +169,8 @@ final class EventLoop {
     // Focus cache (tabbed taskbar)
     private var cachedFocusInfo: FocusInfo = .none
     private var cachedFocusDisplayId: CGDirectDisplayID?
+    /// The display the open switcher stays on: where the user was working when it opened.
+    private var switcherDisplayId: CGDirectDisplayID?
 
     // Window tracking for adjustment
     private var knownWindowIds: Set<UInt32> = []
@@ -4016,6 +4018,12 @@ final class EventLoop {
         if windows.isEmpty { return false }
 
         let focusedId = AccessibilityService.focusedWindowId()
+        switcherDisplayId = Self.switcherDisplayId(
+            focusedWindowId: focusedId,
+            windows: windows,
+            cachedFocusDisplayId: cachedFocusDisplayId,
+            pointerDisplayId: NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) }?.displayId
+        )
         switcherMRUWindowIds = Self.updatedSwitcherMRUOrder(
             previous: switcherMRUWindowIds,
             focusedWindowId: focusedId,
@@ -4137,14 +4145,38 @@ final class EventLoop {
         return panel
     }
 
+    /// The open switcher stays on the display the user was working on, however
+    /// far the selection moves. It used to follow the selected window, so it
+    /// opened on another display whenever the next window was there.
     private func targetScreenForSwitcherSelection() -> NSScreen? {
-        targetScreenForSwitcherSelection(entries: switcherEntries, selectedIndex: switcherSelectedIndex)
+        if let switcherDisplayId, let screen = NSScreen.screens.first(where: { $0.displayId == switcherDisplayId }) {
+            return screen
+        }
+        return targetScreenForSwitcherSelection(entries: switcherEntries, selectedIndex: switcherSelectedIndex)
     }
 
+    /// Where a prewarmed switcher will most likely open: the focused display.
     private func targetScreenForSwitcherSelection(entries: [WindowInfo], selectedIndex: Int) -> NSScreen? {
+        if let cachedFocusDisplayId, let screen = NSScreen.screens.first(where: { $0.displayId == cachedFocusDisplayId }) {
+            return screen
+        }
         guard entries.indices.contains(selectedIndex) else { return nil }
         let selected = entries[selectedIndex]
         return NSScreen.screens.first { $0.displayId == selected.monitorId.raw }
+    }
+
+    /// The display of the focused window; else the last known focused display;
+    /// else the display under the pointer. Nil leaves the choice to the panel.
+    nonisolated static func switcherDisplayId(
+        focusedWindowId: UInt32?,
+        windows: [WindowInfo],
+        cachedFocusDisplayId: CGDirectDisplayID?,
+        pointerDisplayId: CGDirectDisplayID?
+    ) -> CGDirectDisplayID? {
+        if let focusedWindowId, let focused = windows.first(where: { $0.id.raw == focusedWindowId }) {
+            return focused.monitorId.raw
+        }
+        return cachedFocusDisplayId ?? pointerDisplayId
     }
 
     private func captureSwitcherThumbnails(sessionToken: UInt64, targetScreen: NSScreen?) {
@@ -4320,6 +4352,7 @@ final class EventLoop {
         switcherPanel?.hide()
         switcherEntries.removeAll(keepingCapacity: false)
         switcherSelectedIndex = 0
+        switcherDisplayId = nil
         _ = switcherSession.finish(commitSelection: commitSelection)
     }
 
