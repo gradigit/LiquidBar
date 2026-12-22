@@ -24,22 +24,32 @@ cd "$ROOT_DIR"
 
 # `release` signs with LiquidBar's own certificate, so every public build has the
 # same identity and keeps its permissions. See scripts/create_release_identity.sh.
-RELEASE_KEYCHAIN="${HOME}/Library/Keychains/liquidbar-release.keychain-db"
+# The key is imported into a temporary keychain that is deleted afterwards.
+RELEASE_KEY="${HOME}/Library/Application Support/LiquidBar Signing/liquidbar-release.p12"
+RELEASE_KEYCHAIN=""
 RELEASE_SIGNED=0
 if [[ "$SIGN_IDENTITY" == "release" ]]; then
   RELEASE_SIGNED=1
   SIGN_IDENTITY="$(sed -n 's/.*releaseCertificate = "\([0-9A-F]\{40\}\)".*/\1/p' Sources/LiquidBar/Services/UpdateInstaller.swift)"
-  certificates="$(security find-certificate -a -Z "$RELEASE_KEYCHAIN" 2>/dev/null || true)"
+fi
+open_release_keychain() {
+  local folder secret certificates
+  secret="$(security find-generic-password -a liquidbar -s "LiquidBar release signing" -w)"
+  folder="$(mktemp -d "${TMPDIR:-/tmp}/liquidbar-signing.XXXXXX")"
+  RELEASE_KEYCHAIN="$folder/release.keychain-db"
+  trap 'security delete-keychain "$RELEASE_KEYCHAIN"; rmdir "$(dirname "$RELEASE_KEYCHAIN")"' EXIT
+  # Secrets go through stdin, not the argument list.
+  security -i >/dev/null <<SEC
+create-keychain -p $secret "$RELEASE_KEYCHAIN"
+unlock-keychain -p $secret "$RELEASE_KEYCHAIN"
+import "$RELEASE_KEY" -k "$RELEASE_KEYCHAIN" -P $secret -T /usr/bin/codesign
+set-key-partition-list -S apple-tool:,apple: -s -k $secret "$RELEASE_KEYCHAIN"
+SEC
+  certificates="$(security find-certificate -a -Z "$RELEASE_KEYCHAIN")"
   if [[ -z "$SIGN_IDENTITY" || "$certificates" != *"SHA-1 hash: ${SIGN_IDENTITY}"* ]]; then
-    echo "error: the release certificate the updater trusts is not in: $RELEASE_KEYCHAIN" >&2
+    echo "error: $RELEASE_KEY is not the certificate the updater trusts" >&2
     exit 1
   fi
-fi
-unlock_release_keychain() {
-  # The password goes through stdin, not the argument list.
-  security -i >/dev/null <<SEC
-unlock-keychain -p $(security find-generic-password -a liquidbar -s "LiquidBar release signing" -w) "$RELEASE_KEYCHAIN"
-SEC
 }
 
 build_args=(-c release)
@@ -108,10 +118,9 @@ done
 codesign_args=(--force --sign "$SIGN_IDENTITY" --options runtime)
 dmg_sign_args=(--force --sign "$SIGN_IDENTITY")
 if [[ "$RELEASE_SIGNED" == "1" ]]; then
+  open_release_keychain
   codesign_args+=(--keychain "$RELEASE_KEYCHAIN")
   dmg_sign_args+=(--keychain "$RELEASE_KEYCHAIN")
-  trap 'security lock-keychain "$RELEASE_KEYCHAIN"' EXIT
-  unlock_release_keychain
 fi
 if [[ "$SIGN_IDENTITY" != "-" ]]; then
   codesign_args+=(--timestamp)

@@ -55,12 +55,10 @@ downloads the ZIP, so a release without it can only be installed by hand.
 `release` signs with LiquidBar's own self-signed certificate. macOS ties privacy
 permissions to it, so **every public build must use it**: an ad-hoc build
 (`LIQUIDBAR_CODESIGN_IDENTITY=-`) or another certificate makes users grant every
-permission again, and the updater refuses it. The key is in
-`~/Library/Keychains/liquidbar-release.keychain-db`, created once with
-`scripts/create_release_identity.sh`; its password is in the login keychain as
-"LiquidBar release signing". The same password opens the backup,
-`~/Library/Application Support/LiquidBar Signing/liquidbar-release.p12`. Keep a
-copy of both off this Mac.
+permission again, and the updater refuses it. The key is
+`~/Library/Application Support/LiquidBar Signing/liquidbar-release.p12`, created
+once with `scripts/create_release_identity.sh`; its password is in the login
+keychain as "LiquidBar release signing". Keep a copy of both off this Mac.
 
 Without `LIQUIDBAR_CODESIGN_IDENTITY`, the script uses the first local Apple
 Development identity, then falls back to ad-hoc signing. Neither is for public
