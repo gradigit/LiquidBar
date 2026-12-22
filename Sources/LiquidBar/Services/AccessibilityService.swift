@@ -2081,13 +2081,18 @@ extension AccessibilityService {
 
     /// Windows in `snapshots` whose captured frame is mid-animation. Windows that cannot be
     /// matched over Accessibility are not reported.
-    static func transientWindowIds(in snapshots: [RestorableWindowSnapshot]) -> Set<UInt32> {
-        var axWindowsByPID: [pid_t: CFArray] = [:]
+    ///
+    /// Asks every app, so it belongs on a background thread.
+    nonisolated static func transientWindowIds(in snapshots: [RestorableWindowSnapshot]) -> Set<UInt32> {
+        var axWindowsByPID: [pid_t: CFArray?] = [:]
         var result = Set<UInt32>()
         for snapshot in snapshots {
-            let appElement = AXUIElementCreateApplication(snapshot.pid)
-            AXUIElementSetMessagingTimeout(appElement, 0.1)
-            guard let axWindows = copyAXWindows(for: snapshot.pid, appElement: appElement, cache: &axWindowsByPID),
+            if axWindowsByPID[snapshot.pid] == nil {
+                let appElement = AXUIElementCreateApplication(snapshot.pid)
+                AXUIElementSetMessagingTimeout(appElement, 0.4)
+                axWindowsByPID[snapshot.pid] = .some(copyAXWindows(appElement))
+            }
+            guard let axWindows = axWindowsByPID[snapshot.pid] ?? nil,
                   let axWindow = matchAXWindow(
                       in: axWindows,
                       targetWindowId: snapshot.windowId,

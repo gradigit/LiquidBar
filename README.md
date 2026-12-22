@@ -329,7 +329,7 @@ LIQUIDBAR_CREATE_DMG=1 LIQUIDBAR_CREATE_ZIP=0 ./scripts/build_release_app.sh
 open build/release/LiquidBar.app
 ```
 
-The release builder can produce `build/release/LiquidBar-2.0.4.dmg`. Official
+The release builder can produce `build/release/LiquidBar-2.0.5.dmg`. Official
 releases are signed with LiquidBar's own certificate, not an Apple one, so macOS
 Gatekeeper warns about a manual download. See `docs/RELEASE.md`.
 
@@ -406,8 +406,9 @@ codesign --verify --deep --strict -R='identifier "com.gradigit.LiquidBar" and ce
 
 ## Status
 
-The current release is `v2.0.4`, which keeps minimized windows on the bar,
-dimmed. See the [v2.0.4 release notes](docs/RELEASE_NOTES_v2.0.4.md). `v2.0.3`
+The current release is `v2.0.5`, which removes freezes and lets you reorder a
+full bar. See the [v2.0.5 release notes](docs/RELEASE_NOTES_v2.0.5.md). `v2.0.4`
+keeps minimized windows on the bar, dimmed. `v2.0.3`
 installs updates by itself and keeps your permissions across them. `v2.0.0` added
 LiquidScope, window management (commands, zones and the zone editor, workspaces
 and desktop layouts), bar scaling for dense displays, instant closing animations

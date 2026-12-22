@@ -155,8 +155,37 @@ final class WindowLayoutMemoryService {
     }
 
     @discardableResult
-    func refreshStableSnapshot() -> CaptureSummary {
-        captureCurrentLayout(mode: .stableRefresh)
+    /// Remembers where windows are now. Apps are asked for their windows' real frames
+    /// in the background, so one that is slow to answer does not hold up the bar.
+    func refreshStableSnapshot() async -> CaptureSummary {
+        let context = Self.currentDisplayContext()
+        if let skipped = captureSkipped(context) { return skipped }
+        let windows = captureWindows(context)
+        let startedFrom = snapshotBatch?.id
+        let transient = await Task.detached(priority: .utility) {
+            AccessibilityService.transientWindowIds(in: windows)
+        }.value
+        // A display change or a user drag meanwhile makes these frames stale.
+        guard snapshotBatch?.id == startedFrom, snapshotBatch?.tracker.recoveryPending != true,
+              Self.currentDisplayContext().topology == context.topology else {
+            return CaptureSummary(
+                reason: "superseded",
+                snapshotID: snapshotBatch?.id,
+                capturedWindowCount: 0,
+                replacedExistingSnapshot: false,
+                recoveryPending: snapshotBatch?.tracker.recoveryPending ?? false
+            )
+        }
+        if !transient.isEmpty {
+            Log.event.debug("Window layout memory skipped mid-animation frames count=\(transient.count)")
+        }
+        return store(
+            Self.replacingTransientSnapshots(
+                windows,
+                transientWindowIds: transient,
+                previous: snapshotBatch?.tracker.baselineWindows ?? []
+            ),
+            context: context, mode: .stableRefresh)
     }
 
     func noteDisplayChangeStarted() {
@@ -175,8 +204,21 @@ final class WindowLayoutMemoryService {
         return true
     }
 
+    /// Used just before a display change. WindowServer waits only about 0.25 s for it,
+    /// so unlike the stable refresh it takes the frames as they are.
     private func captureCurrentLayout(mode: CaptureMode) -> CaptureSummary {
-        let now = CFAbsoluteTimeGetCurrent()
+        let context = Self.currentDisplayContext()
+        return captureSkipped(context) ?? store(captureWindows(context), context: context, mode: mode)
+    }
+
+    private func captureWindows(_ context: DisplayContext) -> [AccessibilityService.RestorableWindowSnapshot] {
+        AccessibilityService.captureRestorableWindowSnapshots(
+            displayUUIDByDisplayId: context.uuidByDisplayId,
+            displayBoundsByUUID: context.boundsByUUID
+        )
+    }
+
+    private func captureSkipped(_ context: DisplayContext) -> CaptureSummary? {
         if let batch = snapshotBatch,
            batch.tracker.recoveryPending {
             // Keep the pre-change baseline intact and avoid repeated WindowServer
@@ -190,7 +232,6 @@ final class WindowLayoutMemoryService {
             )
         }
 
-        let context = Self.currentDisplayContext()
         guard context.topology.displayCount > 1 else {
             // Preserve a useful multi-display snapshot across reconnect. A reconnect
             // begin event is often emitted while only the built-in display is active.
@@ -203,29 +244,13 @@ final class WindowLayoutMemoryService {
             )
         }
 
-        var windows = AccessibilityService.captureRestorableWindowSnapshots(
-            displayUUIDByDisplayId: context.uuidByDisplayId,
-            displayBoundsByUUID: context.boundsByUUID
-        )
-        // The stable refresh has time to ask each app for its own frame, so it can avoid
-        // remembering a window caught mid-animation. The display-change capture does not:
-        // WindowServer waits only about 0.25 s for it.
-        if mode == .stableRefresh, !windows.isEmpty {
-            let transient = PerformanceMonitor.shared.measureSegment(
-                "window_layout_memory_transient_check",
-                thresholdMs: 30.0
-            ) {
-                AccessibilityService.transientWindowIds(in: windows)
-            }
-            if !transient.isEmpty {
-                windows = Self.replacingTransientSnapshots(
-                    windows,
-                    transientWindowIds: transient,
-                    previous: snapshotBatch?.tracker.baselineWindows ?? []
-                )
-                Log.event.debug("Window layout memory skipped mid-animation frames count=\(transient.count)")
-            }
-        }
+        return nil
+    }
+
+    private func store(
+        _ windows: [AccessibilityService.RestorableWindowSnapshot], context: DisplayContext, mode: CaptureMode
+    ) -> CaptureSummary {
+        let now = CFAbsoluteTimeGetCurrent()
         guard !windows.isEmpty else {
             return CaptureSummary(
                 reason: "no_windows",
