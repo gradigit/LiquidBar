@@ -175,10 +175,12 @@ enum TaskbarItem: Sendable {
         }
     }
 
-    var supportsTaskbarDrag: Bool {
-        if case .windowOverflow = self { return false }
-        return true
+    var isWindowOverflow: Bool {
+        if case .windowOverflow = self { return true }
+        return false
     }
+
+    var supportsTaskbarDrag: Bool { !isWindowOverflow }
 }
 
 // MARK: - UIRenderer

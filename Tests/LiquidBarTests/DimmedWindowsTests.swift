@@ -15,9 +15,9 @@ struct DimmedWindowsTests {
     }
 
     private func dimmed(_ candidates: [WindowInfo], _ answers: [WindowManager.AXWindowSnapshot],
-                        previous: [WindowInfo] = [], config: Config = Config()) -> [WindowInfo] {
+                        previous: [WindowInfo] = []) -> [WindowInfo] {
         WindowManager.dimmedWindows(candidates: candidates.map { ($0, 7) }, previous: previous.map { ($0, 7) },
-                                    config: config, snapshots: { _ in answers }).map(\.info)
+                                    snapshots: { _ in answers }).map(\.info)
     }
 
     @Test func aMinimizedWindowIsKeptAndMarked() {
@@ -37,17 +37,6 @@ struct DimmedWindowsTests {
         let kept = dimmed([window(1, hidden: true), window(2, hidden: true)], [answer(1, minimized: false)])
         #expect(kept.map(\.id.raw) == [1])
         #expect(kept.first?.isHidden == true)
-    }
-
-    @Test func eachSettingHidesOnlyItsOwnWindows() {
-        var config = Config()
-        config.showMinimizedWindows = false
-        #expect(dimmed([window(1)], [answer(1, minimized: true)], config: config).isEmpty)
-        #expect(dimmed([window(1, hidden: true)], [answer(1, minimized: false)], config: config).count == 1)
-        config.showMinimizedWindows = true
-        config.showHiddenApps = false
-        #expect(dimmed([window(1)], [answer(1, minimized: true)], config: config).count == 1)
-        #expect(dimmed([window(1, hidden: true)], [answer(1, minimized: false)], config: config).isEmpty)
     }
 
     @Test func aBusyAppDoesNotLoseItsMinimizedWindow() {
@@ -82,5 +71,25 @@ struct DimmedWindowsTests {
         // Two tabbed windows fold separately.
         let two = [tab(1, "a", tabs: ["a", "x"]), tab(2, "x"), tab(3, "b", tabs: ["b", "y"], x: 90), tab(4, "y", x: 90)]
         #expect(WindowManager.minimizedBackgroundTabs(in: two) == [2, 4])
+    }
+
+    @Test func onlyOneAppsWindowLeavingIsAskedAboutAtOnce() {
+        let before: [UInt32: pid_t] = [1: 7, 2: 7, 3: 8]
+        let one = DimmedWindowReader.vanished(previous: before, current: [2, 3])
+        #expect(one?.ids == [1])
+        #expect(one?.pid == 7)
+        // Two apps at once, or something new on screen: a desktop switch or a tab change.
+        #expect(DimmedWindowReader.vanished(previous: before, current: [2]) == nil)
+        #expect(DimmedWindowReader.vanished(previous: before, current: [2, 3, 4]) == nil)
+        #expect(DimmedWindowReader.vanished(previous: before, current: [1, 2, 3]) == nil)
+    }
+
+    @Test func offscreenSliversNeverCauseAQuestion() {
+        func surface(_ width: Double, _ height: Double) -> WindowServerSurface {
+            .init(pid: 7, windowId: 1, frame: CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        #expect(!DimmedWindowReader.mayBeWindow(surface(2560, 30)))
+        #expect(!DimmedWindowReader.mayBeWindow(surface(1, 1)))
+        #expect(DimmedWindowReader.mayBeWindow(surface(400, 80)))
     }
 }

@@ -7,7 +7,7 @@ final class WindowManager {
     private(set) var lastFrontmostWindowId: UInt32?
     private var fullscreenWindowListSnapshot: [[CFString: Any]]?
 
-    struct AXWindowSnapshot {
+    struct AXWindowSnapshot: Sendable {
         var title: String
         var isMinimized: Bool?
         var position: CGPoint?
@@ -34,10 +34,18 @@ final class WindowManager {
     }
     private var axSnapshotCacheByPid: [pid_t: AXSnapshotCacheEntry] = [:]
     private let axSnapshotCacheTTL: CFAbsoluteTime = 10.00
-    // Off-screen pass (hidden/minimized windows) is expensive: it scans .optionAll,
-    // may query AX per process, and filters via Spaces APIs. Refresh at a lower cadence
-    // and reuse results between polls to keep hover/drag rendering smooth.
+    // Hidden and minimized windows. Finding them means asking apps, which can take
+    // hundreds of milliseconds, so it happens in the background; see DimmedWindowReader.
     private var offscreenCacheEntries: [(info: WindowInfo, pid: pid_t)] = []
+    private var visibleWindows: [UInt32: (info: WindowInfo, pid: pid_t)] = [:]
+    /// Windows seen being minimized, and when: a read that began earlier missed them.
+    private var minimizedAt: [UInt32: CFAbsoluteTime] = [:]
+    private var isReadingDimmedWindows = false
+    /// On-screen windows known to be real, by their size or their app's word.
+    private var confirmedWindowIds: Set<UInt32> = []
+    private var needsAnotherDimmedRead = false
+    /// Called when a background read changed which hidden or minimized windows there are.
+    var onDimmedWindowsChange: (() -> Void)?
     private var lastOffscreenRefresh: CFAbsoluteTime = 0
     private let offscreenRefreshInterval: CFAbsoluteTime = 30.00
     private var appInfoCacheByPid: [pid_t: AppInfoCacheEntry] = [:]
@@ -97,7 +105,7 @@ final class WindowManager {
                 axSnapshotsByPid[pid] = cached.snapshots
                 return cached.snapshots
             }
-            let snaps = axWindowSnapshots(pid: pid)
+            let snaps = Self.axWindowSnapshots(pid: pid, timeout: axMessagingTimeout)
             axSnapshotsByPid[pid] = snaps
             axSnapshotCacheByPid[pid] = AXSnapshotCacheEntry(snapshots: snaps, capturedAt: now)
             return snaps
@@ -150,8 +158,15 @@ final class WindowManager {
         var onScreenOwners: [UInt32: (pid: pid_t, frame: CGRect)] = [:]
         for dict in windowList {
             if usingAllFallback && !isOnscreen(dict) { continue }
-            guard let parsed = parseWindowDict(dict, screens: screens, appInfoProvider: appInfo),
-                  shouldInclude(parsed.info, axSnapshotProvider: axEnabled ? { snapshots(for: parsed.pid) } : nil) else { continue }
+            guard let parsed = parseWindowDict(dict, screens: screens, appInfoProvider: appInfo) else { continue }
+            let id = parsed.info.id.raw
+            // A known window stays one while it shrinks into the Dock. Asking again
+            // then would mean waiting for an app that is busy with the animation.
+            if !(confirmedWindowIds.contains(id) && WindowSurfaceClassifier.hasUsableGeometry(parsed.info.bounds)) {
+                guard shouldInclude(parsed.info, axSnapshotProvider: axEnabled ? { snapshots(for: parsed.pid) } : nil) else { continue }
+                if !WindowSurfaceClassifier.needsAXSurfaceValidation(parsed.info)
+                    || axEnabled && !snapshots(for: parsed.pid).isEmpty { confirmedWindowIds.insert(id) }
+            }
             let b = parsed.info.bounds
             onScreenOwners[parsed.info.id.raw] = (parsed.pid, CGRect(x: b.x, y: b.y, width: b.width, height: b.height))
             parsedWindows.append(parsed)
@@ -160,33 +175,25 @@ final class WindowManager {
         }
 
         lastOnScreenOwners = onScreenOwners
+        if !onScreenList.isEmpty { confirmedWindowIds.formIntersection(seenWindowIds) }
 
-        // Pass 2: hidden and minimized windows. WindowServer lists every off-screen
-        // surface, including other desktops, background tabs and app helpers, and
-        // cannot say which is which. The app can: a surface counts only when an
-        // Accessibility window with that exact ID is minimized or its app is hidden.
+        // Pass 2: hidden and minimized windows, as last read in the background.
         if axEnabled, config.showHiddenApps || config.showMinimizedWindows {
             // A transient empty list says nothing new, so keep what is known.
-            if !onScreenList.isEmpty, (now - lastOffscreenRefresh) >= offscreenRefreshInterval,
-               let allList = allWindowListProvider(), !allList.isEmpty {
-                cacheAllWindowIds(from: allList, capturedAt: now)
-                let candidates = allList.compactMap { dict -> (info: WindowInfo, pid: pid_t)? in
-                    guard !isOnscreen(dict),
-                          let parsed = parseWindowDict(dict, screens: screens, appInfoProvider: appInfo),
-                          shouldInclude(parsed.info) else { return nil }
-                    return parsed
-                }
-                offscreenCacheEntries = Self.dimmedWindows(
-                    candidates: candidates, previous: offscreenCacheEntries, config: config,
-                    snapshots: snapshots(for:))
-                lastOffscreenRefresh = now
+            if !onScreenList.isEmpty {
+                noteMinimizedWindows(visible: parsedWindows, now: now)
+                if now - lastOffscreenRefresh >= offscreenRefreshInterval { refreshDimmedWindows() }
             }
             for entry in offscreenCacheEntries where parsedWindows.count < maxWindows {
-                guard seenWindowIds.insert(entry.info.id.raw).inserted else { continue }
+                // Minimized counts as minimized even when its app is hidden too.
+                guard entry.info.isMinimized && config.showMinimizedWindows
+                        || config.showHiddenApps && appInfo(for: entry.pid).isHidden,
+                      seenWindowIds.insert(entry.info.id.raw).inserted else { continue }
                 parsedWindows.append(entry)
             }
         } else {
             offscreenCacheEntries.removeAll(keepingCapacity: true)
+            visibleWindows.removeAll(keepingCapacity: true)
         }
 
         // Title fallback: some apps return empty `kCGWindowName` (and Screen Recording
@@ -227,6 +234,75 @@ final class WindowManager {
         lastOffscreenRefresh = 0
     }
 
+    /// Dims a window the moment it is minimized, ahead of the background read. If its
+    /// app is too busy to say, the window is taken as minimized until it does.
+    private func noteMinimizedWindows(visible: [(info: WindowInfo, pid: pid_t)], now: CFAbsoluteTime) {
+        let current = Dictionary(visible.map { ($0.info.id.raw, $0) }, uniquingKeysWith: { first, _ in first })
+        defer { visibleWindows = current }
+        let previous = visibleWindows
+        guard previous.keys.contains(where: { current[$0] == nil }) else { return }
+        lastOffscreenRefresh = 0
+        guard let gone = DimmedWindowReader.vanished(previous: previous.mapValues(\.pid), current: Set(current.keys)) else { return }
+        for id in DimmedWindowReader.minimized(among: gone.ids, pid: gone.pid) ?? gone.ids {
+            guard let window = previous[id] else { continue }
+            offscreenCacheEntries.removeAll { $0.info.id.raw == id }
+            offscreenCacheEntries.append((dimmed(window.info), window.pid))
+            minimizedAt[id] = now
+        }
+    }
+
+    private func dimmed(_ info: WindowInfo) -> WindowInfo {
+        WindowInfo(id: info.id, bundleId: info.bundleId, appName: info.appName, title: info.title,
+                   isHidden: info.isHidden, isMinimized: true, monitorId: info.monitorId, bounds: info.bounds)
+    }
+
+    /// Reads hidden and minimized windows in the background, one read at a time.
+    private func refreshDimmedWindows() {
+        lastOffscreenRefresh = CFAbsoluteTimeGetCurrent()
+        guard !isReadingDimmedWindows else {
+            needsAnotherDimmedRead = true
+            return
+        }
+        isReadingDimmedWindows = true
+        Task { [weak self] in
+            var again = true
+            while again {
+                let startedAt = CFAbsoluteTimeGetCurrent()
+                let reading = await Task.detached(priority: .userInitiated) { DimmedWindowReader.read() }.value
+                guard let self else { return }
+                if let reading { self.apply(reading, startedAt: startedAt) }
+                again = self.needsAnotherDimmedRead
+                self.needsAnotherDimmedRead = false
+                // A burst of events needs one more read, not one each.
+                if again { try? await Task.sleep(for: .milliseconds(250)) }
+            }
+            self?.isReadingDimmedWindows = false
+        }
+    }
+
+    private func apply(_ reading: DimmedWindowReader.Reading, startedAt: CFAbsoluteTime) {
+        let screens = getScreenFrames()
+        var apps: [pid_t: (bundleId: String, isHidden: Bool)] = [:]
+        let candidates = reading.surfaces.compactMap { surface -> (info: WindowInfo, pid: pid_t)? in
+            let app = apps[surface.pid] ?? getAppInfo(pid: surface.pid)
+            apps[surface.pid] = app
+            let info = windowInfo(surface, app: app, screens: screens)
+            return shouldInclude(info) ? (info, surface.pid) : nil
+        }
+        let previous = offscreenCacheEntries
+        var entries = Self.dimmedWindows(candidates: candidates, previous: previous,
+                                         snapshots: { reading.answers[$0] ?? [] })
+        // Minimized while this read was under way: it may have asked too early.
+        minimizedAt = minimizedAt.filter { $0.value >= startedAt }
+        let known = Set(entries.map(\.info.id.raw))
+        entries += previous.filter { minimizedAt[$0.info.id.raw] != nil && !known.contains($0.info.id.raw) }
+        offscreenCacheEntries = entries
+        func key(_ list: [(info: WindowInfo, pid: pid_t)]) -> Set<String> {
+            Set(list.map { "\($0.info.id.raw)|\($0.info.isHidden)|\($0.info.isMinimized)|\($0.info.title)" })
+        }
+        if key(entries) != key(previous) { onDimmedWindowsChange?() }
+    }
+
     /// Transfers the on-screen WindowServer snapshot captured by the latest
     /// enumeration so fullscreen classification does not issue the same query
     /// twice in one poll.
@@ -242,6 +318,7 @@ final class WindowManager {
 
     /// Invalidates only cached data that can retain a just-closed window.
     func invalidateWindow(windowId: UInt32) {
+        visibleWindows.removeValue(forKey: windowId)
         axTitleCache.removeValue(forKey: windowId)
         // Close submission is not proof of destruction: an app can refuse it
         // for an unsaved-document prompt. Force an authoritative all-Spaces
@@ -377,21 +454,24 @@ final class WindowManager {
     ) -> (info: WindowInfo, pid: pid_t)? {
         guard let surface = WindowServerSurface.normalLayer(dict) else { return nil }
 
-        let (bundleId, isHidden) = (appInfoProvider ?? getAppInfo)(surface.pid)
-        let monitorId = monitorForWindow(surface.bounds, screens: screens)
+        let app = (appInfoProvider ?? getAppInfo)(surface.pid)
+        return (info: windowInfo(surface, app: app, screens: screens), pid: surface.pid)
+    }
 
-        return (
-            info: WindowInfo(
-                id: WindowId(surface.windowId),
-                bundleId: BundleId(bundleId),
-                appName: surface.ownerName,
-                title: surface.title,
-                isHidden: isHidden,
-                isMinimized: false,
-                monitorId: monitorId,
-                bounds: surface.bounds
-            ),
-            pid: surface.pid
+    private func windowInfo(
+        _ surface: WindowServerSurface,
+        app: (bundleId: String, isHidden: Bool),
+        screens: [(displayId: UInt32, bounds: WindowBounds)]
+    ) -> WindowInfo {
+        WindowInfo(
+            id: WindowId(surface.windowId),
+            bundleId: BundleId(app.bundleId),
+            appName: surface.ownerName,
+            title: surface.title,
+            isHidden: app.isHidden,
+            isMinimized: false,
+            monitorId: monitorForWindow(surface.bounds, screens: screens),
+            bounds: surface.bounds
         )
     }
 
@@ -441,11 +521,9 @@ final class WindowManager {
     nonisolated static func dimmedWindows(
         candidates: [(info: WindowInfo, pid: pid_t)],
         previous: [(info: WindowInfo, pid: pid_t)],
-        config: Config,
         snapshots: (pid_t) -> [AXWindowSnapshot]
     ) -> [(info: WindowInfo, pid: pid_t)] {
         candidates.compactMap { info, pid in
-            guard info.isHidden ? config.showHiddenApps : config.showMinimizedWindows else { return nil }
             let windows = snapshots(pid)
             // No answer: keep what was known while the window still exists.
             if windows.isEmpty { return previous.first { $0.info.id == info.id && $0.pid == pid } }
@@ -520,9 +598,9 @@ final class WindowManager {
         return result
     }
 
-    private func axWindowSnapshots(pid: pid_t) -> [AXWindowSnapshot] {
+    nonisolated static func axWindowSnapshots(pid: pid_t, timeout: Float) -> [AXWindowSnapshot] {
         let appEl = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(appEl, axMessagingTimeout)
+        AXUIElementSetMessagingTimeout(appEl, timeout)
 
         var value: AnyObject?
         guard AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute as CFString, &value) == .success,
@@ -538,7 +616,7 @@ final class WindowManager {
 
         for i in 0..<count {
             guard let axWin = Self.axElement(at: i, in: axWindows) else { continue }
-            AXUIElementSetMessagingTimeout(axWin, axMessagingTimeout)
+            AXUIElementSetMessagingTimeout(axWin, timeout)
 
             var titleVal: CFTypeRef?
             _ = AXUIElementCopyAttributeValue(axWin, kAXTitleAttribute as CFString, &titleVal)

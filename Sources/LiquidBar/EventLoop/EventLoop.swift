@@ -544,6 +544,7 @@ final class EventLoop {
 
         reloadPlugins()
         panelManager.videoProbes.onConfirmation = { [weak self] in self?.scheduleWorkspaceRefresh(immediate: true) }
+        windowManager.onDimmedWindowsChange = { [weak self] in self?.scheduleWorkspaceRefresh(immediate: true) }
         panelManager.fullscreenProbes.onConfirmation = { [weak self] in self?.scheduleWorkspaceRefresh(immediate: true) }
         configureWindowCommands()
 
@@ -583,6 +584,7 @@ final class EventLoop {
 
     func stop() {
         panelManager.videoProbes.onConfirmation = nil
+        windowManager.onDimmedWindowsChange = nil
         panelManager.fullscreenProbes.onConfirmation = nil
         panelManager.videoProbes.reset()
         panelManager.fullscreenProbes.reset()
@@ -2778,16 +2780,16 @@ final class EventLoop {
     private func handleReorder(displayId: CGDirectDisplayID, from: Int, to: Int) {
         // Cancel any in-flight drag animation before rebuilding state
         renderer.cancelDrag(displayId: displayId)
-        let panelItems = itemsForDisplay(displayId)
-        if panelItems.contains(where: { item in
-            if case .windowOverflow = item { return true }
-            return false
-        }) {
-            // The overflow item is a transient projection, not persisted order.
-            // Disable reordering while it is present rather than moving hidden
-            // windows as an implicit block.
-            renderUI()
-            return
+        var (panelItems, from, to) = (itemsForDisplay(displayId), from, to)
+        if panelItems.contains(where: \.isWindowOverflow) {
+            // The overflow item stands for windows that keep their own places, so the
+            // move is made in the full list it was drawn from.
+            let all = PanelManager.items(currentItems, for: displayId, mode: config.windowDisplayMode)
+            guard let move = Self.reorderInFullList(visible: panelItems, all: all, from: from, to: to) else {
+                renderUI()
+                return
+            }
+            (panelItems, from, to) = (all, move.from, move.to)
         }
         let systemIndicatorOrder = Self.systemIndicatorMetricOrderAfterReorder(
             items: panelItems,
@@ -2826,6 +2828,25 @@ final class EventLoop {
             userState.updateTaskbarItemOrder(plan.itemOrder)
         }
         renderUI()
+    }
+
+    /// Translates a move made on a bar with an overflow item to the full list. The
+    /// item lands next to the neighbour it was dropped beside.
+    nonisolated static func reorderInFullList(
+        visible: [TaskbarItem], all: [TaskbarItem], from: Int, to: Int
+    ) -> (from: Int, to: Int)? {
+        func place(_ item: TaskbarItem) -> Int? {
+            guard let identity = reorderItemIdentity(for: item) else { return nil }
+            return all.firstIndex { reorderItemIdentity(for: $0) == identity }
+        }
+        guard visible.indices.contains(from), (0...visible.count).contains(to),
+              let source = place(visible[from]) else { return nil }
+        if to > 0, !visible[to - 1].isWindowOverflow {
+            return place(visible[to - 1]).map { (source, $0 + 1) }
+        }
+        // At the start, or just past the overflow item: before the next item.
+        guard to < visible.count else { return (source, all.count) }
+        return place(visible[to]).map { (source, $0) }
     }
 
     nonisolated static func visibleReorderPlan(
@@ -6385,9 +6406,10 @@ final class EventLoop {
             return
         }
 
-        let summary = windowLayoutMemoryService.refreshStableSnapshot()
         lastWindowLayoutMemoryStableCaptureAt = now
-        if summary.reason == "captured" {
+        Task { [windowLayoutMemoryService] in
+            let summary = await windowLayoutMemoryService.refreshStableSnapshot()
+            guard summary.reason == "captured" else { return }
             PerformanceMonitor.shared.recordDiagnosticSnapshot(
                 "window_layout_memory_stable_capture",
                 minIntervalSeconds: 5.0
