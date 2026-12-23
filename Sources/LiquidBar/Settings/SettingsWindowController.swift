@@ -141,6 +141,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private var switcherEnabledCheckbox: NSButton!
     private var switcherThumbnailsCheckbox: NSButton!
     private var switcherHotkeyField: NSTextField!
+    private var switcherLayoutPopup: NSPopUpButton!
     private var switcherScopePopup: NSPopUpButton!
     private var iconsOnlyCheckbox: NSButton!
     private var displayScaleCheckbox: NSButton!
@@ -535,7 +536,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     // MARK: - Tab Builders
 
     private func buildGeneralTab() -> NSView {
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: 540, height: 1294))
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 540, height: 1326))
         var y: CGFloat = view.bounds.height - 30
         let labelW: CGFloat = 160
         let controlX: CGFloat = 180
@@ -737,6 +738,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         switcherThumbnailsCheckbox.action = #selector(controlChanged(_:))
         view.addSubview(switcherThumbnailsCheckbox)
 
+        y -= 32
+
+        addLabel(L10n.tr("Switcher Layout:"), at: NSPoint(x: 15, y: y + 2), width: labelW, to: view)
+        switcherLayoutPopup = NSPopUpButton(frame: NSRect(x: controlX, y: y - 2, width: 210, height: 26), pullsDown: false)
+        switcherLayoutPopup.addItems(withTitles: localizedItems(SwitcherLayoutStyle.allCases.map(\.titleKey)))
+        switcherLayoutPopup.target = self
+        switcherLayoutPopup.action = #selector(controlChanged(_:))
+        view.addSubview(switcherLayoutPopup)
         y -= 32
 
         addLabel(L10n.tr("Switcher Hotkey:"), at: NSPoint(x: 15, y: y + 2), width: labelW, to: view)
@@ -1980,6 +1989,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         hoverIntentGuardCheckbox.state = config.hoverIntentGuardEnabled ? .on : .off
         switcherEnabledCheckbox.state = config.switcherEnabled ? .on : .off
         switcherThumbnailsCheckbox.state = config.switcherThumbnailsEnabled ? .on : .off
+        switcherLayoutPopup.selectItem(at: SwitcherLayoutStyle.allCases.firstIndex(of: config.switcherLayoutStyle) ?? 0)
         switcherHotkeyField.stringValue = config.switcherHotkey
         switch config.switcherWindowScope {
         case .allDisplays: switcherScopePopup.selectItem(at: 0)
@@ -2296,6 +2306,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             config.switcherEnabled = defaults.switcherEnabled
             config.switcherThumbnailsEnabled = defaults.switcherThumbnailsEnabled
             config.switcherHotkey = defaults.switcherHotkey
+            config.switcherLayoutStyle = defaults.switcherLayoutStyle
             config.switcherWindowScope = defaults.switcherWindowScope
             config.scrollWheelMode = defaults.scrollWheelMode
             config.launcherEnabled = defaults.launcherEnabled
@@ -2421,6 +2432,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         switcherThumbnailsCheckbox?.isEnabled = enabled
         switcherHotkeyField?.isEnabled = enabled
         switcherScopePopup?.isEnabled = enabled
+        switcherLayoutPopup?.isEnabled = enabled
     }
 
     private func updateSidebarControlsEnabledState() {
@@ -2720,6 +2732,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         let hotkey = switcherHotkeyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         if !hotkey.isEmpty {
             config.switcherHotkey = hotkey
+        }
+        let layouts = SwitcherLayoutStyle.allCases
+        if layouts.indices.contains(switcherLayoutPopup.indexOfSelectedItem) {
+            config.switcherLayoutStyle = layouts[switcherLayoutPopup.indexOfSelectedItem]
         }
         switch switcherScopePopup.indexOfSelectedItem {
         case 0: config.switcherWindowScope = .allDisplays

@@ -49,7 +49,7 @@ enum Updater {
     static let githubRepo = "gradigit/LiquidBar"
     static var currentVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-            ?? "2.0.5"
+            ?? "2.1.0"
     }
 
     static var latestReleaseAPIURL: URL {

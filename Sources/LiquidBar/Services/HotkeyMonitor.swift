@@ -123,6 +123,7 @@ final class HotkeyMonitor {
 
     struct HotkeyPressContext: Sendable, Equatable {
         var isReverse: Bool
+        var arrowKey: UInt16? = nil
 
         static let forward = HotkeyPressContext(isReverse: false)
     }
@@ -140,7 +141,7 @@ final class HotkeyMonitor {
 
     private var eventHandlerRef: EventHandlerRef?
     private var hotKeyRef: EventHotKeyRef?
-    private let shouldHandleEventTapPress: @Sendable () -> Bool
+    private let shouldHandleEventTapPress: @Sendable (Bool) -> Bool
     private let onPress: @Sendable (HotkeyPressContext) -> Bool
     private let onRelease: @Sendable () -> Void
     private var currentShortcut: HotkeyShortcut?
@@ -152,14 +153,14 @@ final class HotkeyMonitor {
 
     /// Static callback pointer — same pattern as MouseTracker._activeTapPtr.
     /// The C callback cannot capture `self`, so we stash the closure pointer here.
-    nonisolated(unsafe) private static var _shouldHandleEventTapPressCallback: (@Sendable () -> Bool)?
+    nonisolated(unsafe) private static var _shouldHandleEventTapPressCallback: (@Sendable (Bool) -> Bool)?
     nonisolated(unsafe) private static var _onPressCallback: (@Sendable (HotkeyPressContext) -> Bool)?
     nonisolated(unsafe) private static var _onReleaseCallback: (@Sendable () -> Void)?
     nonisolated(unsafe) private static var _activeTapPort: CFMachPort?
     nonisolated(unsafe) private static var _tapShortcutSessionActive = false
 
     init(
-        shouldHandleEventTapPress: @escaping @Sendable () -> Bool = { true },
+        shouldHandleEventTapPress: @escaping @Sendable (Bool) -> Bool,
         onPress: @escaping @Sendable (HotkeyPressContext) -> Bool,
         onRelease: @escaping @Sendable () -> Void = {}
     ) {
@@ -272,9 +273,8 @@ final class HotkeyMonitor {
                         shortcut: shortcut,
                         sessionActive: HotkeyMonitor._tapShortcutSessionActive
                     ),
-                    shouldHandleMatchedPress: type == .keyDown
-                        ? (HotkeyMonitor._shouldHandleEventTapPressCallback?() ?? false)
-                        : false
+                    shouldHandleMatchedPress: HotkeyMonitor._shouldHandleEventTapPressCallback?(false) ?? false,
+                    gridVisible: HotkeyMonitor._shouldHandleEventTapPressCallback?(true) ?? false
                 )
 
                 switch decision {
@@ -384,7 +384,8 @@ final class HotkeyMonitor {
     /// shortcut; the tap sees every keystroke system-wide, and the check is not free.
     static func eventTapDecision(
         context: EventTapContext,
-        shouldHandleMatchedPress: @autoclosure () -> Bool
+        shouldHandleMatchedPress: @autoclosure () -> Bool,
+        gridVisible: @autoclosure () -> Bool = false
     ) -> EventTapDecision {
         guard let shortcut = context.shortcut else { return .passThrough }
 
@@ -397,6 +398,14 @@ final class HotkeyMonitor {
         }
 
         guard context.type == .keyDown, let keyCode = context.keyCode else { return .passThrough }
+        // The nonactivating panel cannot rely on receiving local arrow events.
+        // Leave window-management shortcuts and other apps' arrows untouched.
+        if context.sessionActive, (123...126).contains(keyCode),
+           normalizedEventTapModifiers(context.flags) == normalizedEventTapModifiers(shortcut.modifiers),
+           gridVisible() {
+            return .swallowMatchedPress(.init(isReverse: keyCode == 123 || keyCode == 126,
+                                              arrowKey: UInt16(keyCode)))
+        }
         guard let pressContext = eventTapPressContext(
             keyCode: keyCode,
             flags: context.flags,

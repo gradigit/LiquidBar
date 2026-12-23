@@ -76,8 +76,8 @@ struct WindowSwitcherPanelTests {
         #expect(panel.debugUsesHiddenTitleChrome())
     }
 
-    @Test func heroCarouselUsesLargerSelectedVisualTreatment() throws {
-        let panel = WindowSwitcherPanel(theme: .dark, glassStyle: .publicRegular, layoutStyle: .heroCarousel)
+    @Test func gridSelectionUsesAStrongerOutline() throws {
+        let panel = WindowSwitcherPanel(theme: .dark, glassStyle: .publicRegular, layoutStyle: .overviewGrid)
         defer { panel.close() }
 
         panel.update(entries: Self.entries(count: 5), selectedIndex: 2)
@@ -86,13 +86,13 @@ struct WindowSwitcherPanelTests {
         let selected = try #require(panel.debugEntryVisualState(windowId: 3))
         let after = try #require(panel.debugEntryVisualState(windowId: 4))
 
-        #expect(selected.scale > before.scale)
-        #expect(selected.scale > after.scale)
+        #expect(selected.borderWidth > before.borderWidth)
+        #expect(selected.borderWidth > after.borderWidth)
         #expect(selected.selectionOpacity > before.selectionOpacity)
     }
 
     @Test func updateReusesEntryViewsAndKeepsPendingThumbnail() throws {
-        let panel = WindowSwitcherPanel(theme: .dark, glassStyle: .publicRegular, layoutStyle: .heroCarousel)
+        let panel = WindowSwitcherPanel(theme: .dark, glassStyle: .publicRegular, layoutStyle: .overviewGrid)
         defer { panel.close() }
 
         let thumbnail = Self.thumbnail(color: .systemTeal, label: "Cached")
@@ -111,7 +111,7 @@ struct WindowSwitcherPanelTests {
     }
 
     @Test func nilThumbnailUpdateDoesNotClearRetainedThumbnail() throws {
-        let panel = WindowSwitcherPanel(theme: .dark, glassStyle: .publicRegular, layoutStyle: .heroCarousel)
+        let panel = WindowSwitcherPanel(theme: .dark, glassStyle: .publicRegular, layoutStyle: .overviewGrid)
         defer { panel.close() }
 
         let thumbnail = Self.thumbnail(color: .systemOrange, label: "Retained")
@@ -124,128 +124,83 @@ struct WindowSwitcherPanelTests {
         #expect(retainedThumbnail === thumbnail)
     }
 
-    @Test func heroCarouselCentersSelectedEntryDuringKeyboardTraversal() throws {
-        let panel = WindowSwitcherPanel(theme: .dark, glassStyle: .publicRegular, layoutStyle: .heroCarousel)
+    @Test func smallGridFitsContentAndLeavesOnlyTheSelectedPreviewOutlined() throws {
+        let panel = WindowSwitcherPanel(theme: .dark, glassStyle: .publicClear)
         defer { panel.close() }
-
-        let surface = panel.debugSurfaceState()
-        panel.setFrame(NSRect(x: 0, y: 0, width: 1180, height: surface.panelHeight), display: false)
-        panel.update(entries: Self.entries(count: 18), selectedIndex: 0)
-        panel.setSelectedIndex(10)
-
-        let selectedFrame = try #require(panel.debugEntryVisualFrame(windowId: 11))
-        let visibleRect = panel.debugDocumentVisibleRect()
-
-        #expect(abs(selectedFrame.midX - visibleRect.midX) < 2)
+        let area = CGRect(x: 0, y: 0, width: 1710, height: 1074)
+        panel.update(entries: Self.entries(count: 4), selectedIndex: 0, visibleFrame: area)
+        let first = try #require(panel.debugEntryFrame(windowId: 1))
+        #expect(panel.frame.width < area.width * 0.65)
+        #expect(panel.frame.height < area.height * 0.65)
+        #expect(panel.debugScrollIndicator == nil)
+        let style = try #require(panel.debugGridStyle(windowId: 1))
+        #expect(style.singleLine && !style.hasFill)
+        #expect(style.outline == style.image.insetBy(dx: -4, dy: -4))
+        #expect(CGRect(origin: .zero, size: first.size).contains(style.outline))
+        panel.setSelectedIndex(2)
+        #expect(panel.debugEntryVisualState(windowId: 1)?.borderWidth == 0)
+        #expect(panel.debugEntryVisualState(windowId: 3)?.borderWidth == 2)
     }
 
-    @Test func heroCarouselSelectedVisualFrameIsNotClippedAtLeadingEdge() throws {
-        let panel = WindowSwitcherPanel(theme: .dark, glassStyle: .publicRegular, layoutStyle: .heroCarousel)
+    @Test func gridFitsTwentyFourPreviewsAndScrollsOnlyOnOverflow() throws {
+        let panel = WindowSwitcherPanel(theme: .dark, glassStyle: .publicRegular)
         defer { panel.close() }
-
-        let surface = panel.debugSurfaceState()
-        panel.setFrame(NSRect(x: 0, y: 0, width: 1180, height: surface.panelHeight), display: false)
-        panel.update(entries: Self.entries(count: 8), selectedIndex: 0)
-
-        let selectedVisualFrame = try #require(panel.debugEntryVisualFrame(windowId: 1))
-        let visibleRect = panel.debugDocumentVisibleRect()
-
-        #expect(selectedVisualFrame.minX >= visibleRect.minX - 1)
-        #expect(selectedVisualFrame.maxX <= visibleRect.maxX + 1)
-        #expect(selectedVisualFrame.minY >= visibleRect.minY - 1)
-        #expect(selectedVisualFrame.maxY <= visibleRect.maxY + 1)
-    }
-
-    @Test func heroCarouselUsesFloatingThumbnailCardsWithoutBackpaneOrTextPills() throws {
-        let panel = WindowSwitcherPanel(theme: .dark, glassStyle: .publicRegular, layoutStyle: .heroCarousel)
-        defer { panel.close() }
-
-        panel.update(entries: Self.entries(count: 3), selectedIndex: 1)
-
-        let surface = panel.debugSurfaceState()
-        let regularState = try #require(panel.debugEntryVisualState(windowId: 1))
-        let selectedState = try #require(panel.debugEntryVisualState(windowId: 2))
-        let selectedTarget = WindowSwitcherPanel.thumbnailTargetSize(layoutStyle: .heroCarousel, selected: true)
-        let regularTarget = WindowSwitcherPanel.thumbnailTargetSize(layoutStyle: .heroCarousel, selected: false)
-
-        #expect(surface.panelHeight >= 450)
-        #expect(surface.documentHeight >= 420)
-        #expect(surface.contentInset >= 26)
-        #expect(surface.backdropAlpha == 0)
-        #expect(surface.borderAlpha == 0)
-        #expect(surface.borderWidth == 0)
-        #expect(surface.shadow == false)
-        #expect(surface.maxVisibleWidthFraction >= 0.96)
-        #expect(surface.maxPanelWidth >= 2200)
-        #expect(surface.cornerRadius == 0)
+        let area = CGRect(x: -1710, y: 40, width: 1710, height: 1074)
+        panel.update(entries: Self.entries(count: 35), selectedIndex: 0, visibleFrame: area)
+        #expect(area.contains(panel.frame))
+        #expect(panel.frame.width == floor(area.width * 0.87))
+        #expect(panel.frame.height == floor(area.height * 0.82))
+        #expect(panel.debugScrollIndicator != nil)
         #expect(!panel.debugUsesSharedGlassBackground())
-        #expect(panel.debugEntryUsesSystemGlass(windowId: 1))
-        #expect(panel.debugEntryUsesSystemGlass(windowId: 2))
+        #expect(panel.debugPillFrames.count == 24)
+        #expect(!panel.hasShadow)
+        #expect(panel.backgroundColor.alphaComponent == 0)
         #expect(!panel.debugLabelsDrawBackground(windowId: 1))
-        #expect(!panel.debugLabelsDrawBackground(windowId: 2))
-        #expect(regularState.backgroundAlpha <= 0.03)
-        #expect(regularState.footerBottomAlpha == 0)
-        #expect(selectedState.backgroundAlpha >= 0.07)
-        #expect(selectedState.footerBottomAlpha == 0)
-        #expect(selectedState.backgroundAlpha > regularState.backgroundAlpha)
-        #expect(regularTarget.height >= 260)
-        #expect(selectedTarget.height >= 278)
-        #expect(selectedTarget.width >= 480)
+
+        let first = panel.debugDocumentVisibleRect()
+        for id in UInt32(1)...24 {
+            let card = try #require(panel.debugEntryFrame(windowId: id))
+            #expect(first.contains(card))
+            #expect(panel.debugPillFrames.contains(card))
+        }
+        panel.setSelectedIndex(23)
+        #expect(panel.debugDocumentVisibleRect() == first)
+        panel.setSelectedIndex(34)
+        let last = try #require(panel.debugEntryFrame(windowId: 35))
+        #expect(panel.debugDocumentVisibleRect().contains(last))
+        #expect(panel.debugPillFrames.contains(last))
+        #expect(panel.debugPillCount == 24)
+        panel.setSelectedIndex(0)
+        #expect(panel.debugDocumentVisibleRect() == first)
     }
 
-    @Test func heroCarouselCardWidthFollowsWindowAspectRatio() throws {
-        let panel = WindowSwitcherPanel(theme: .dark, glassStyle: .publicRegular, layoutStyle: .heroCarousel)
-        defer { panel.close() }
-
-        let surface = panel.debugSurfaceState()
-        panel.setFrame(NSRect(x: 0, y: 0, width: 1360, height: surface.panelHeight), display: false)
-        panel.update(
-            entries: [
-                Self.entry(windowId: 1, aspectRatio: 0.62),
-                Self.entry(windowId: 2, aspectRatio: 1.78),
-                Self.entry(windowId: 3, aspectRatio: 2.30),
-            ],
-            selectedIndex: 1
-        )
-
-        let portraitFrame = try #require(panel.debugEntryFrame(windowId: 1))
-        let landscapeFrame = try #require(panel.debugEntryFrame(windowId: 2))
-        let wideFrame = try #require(panel.debugEntryFrame(windowId: 3))
-        let portraitTarget = WindowSwitcherPanel.thumbnailTargetSize(
-            layoutStyle: .heroCarousel,
-            selected: false,
-            aspectRatio: 0.62
-        )
-        let wideTarget = WindowSwitcherPanel.thumbnailTargetSize(
-            layoutStyle: .heroCarousel,
-            selected: false,
-            aspectRatio: 2.30
-        )
-
-        #expect(landscapeFrame.width > portraitFrame.width + 100)
-        #expect(wideFrame.width > landscapeFrame.width + 60)
-        #expect(wideTarget.width > portraitTarget.width + 220)
+    @Test func gridFitsWindowWidthsAndCentersRows() {
+        let grid = SwitcherGrid(visibleFrame: CGRect(x: 0, y: 0, width: 1440, height: 900),
+                                aspects: [0.62, 1.4, 2.3, 1.78, 1.78])
+        #expect(grid.columns == 3)
+        #expect(grid.frames[0].width == SwitcherGrid.minimumWidth)
+        #expect(grid.frames[1].width < grid.frames[2].width)
+        #expect(grid.frames.allSatisfy { $0.height == grid.frames[0].height })
+        #expect(grid.frames[1].minX - grid.frames[0].maxX == SwitcherGrid.gap)
+        #expect(abs(grid.frames[0].minX + grid.frames[2].maxX - grid.documentSize.width) <= 1)
+        #expect(abs(grid.frames[3].minX + grid.frames[4].maxX - grid.documentSize.width) <= 1)
+        #expect(grid.verticalNeighbor(of: 2, direction: 1) == 4)
+        #expect(grid.verticalNeighbor(of: 0, direction: -1) == 3)
     }
 
-    @Test func heroCarouselSkinnyWindowsKeepNarrowCardFootprint() throws {
-        let skinnyTarget = WindowSwitcherPanel.thumbnailTargetSize(
-            layoutStyle: .heroCarousel,
-            selected: false,
-            aspectRatio: 0.30
-        )
-
-        let panel = WindowSwitcherPanel(theme: .dark, glassStyle: .publicRegular, layoutStyle: .heroCarousel)
+    @Test func gridRequestsOnlyMissingVisibleImagesWithSelectionFirst() throws {
+        let panel = WindowSwitcherPanel(theme: .dark, glassStyle: .publicRegular)
         defer { panel.close() }
-
-        let surface = panel.debugSurfaceState()
-        panel.setFrame(NSRect(x: 0, y: 0, width: 980, height: surface.panelHeight), display: false)
-        panel.update(entries: [Self.entry(windowId: 1, aspectRatio: 0.30)], selectedIndex: 0)
-
-        let skinnyFrame = try #require(panel.debugEntryFrame(windowId: 1))
-
-        #expect(skinnyTarget.width <= 90)
-        #expect(skinnyTarget.height >= 260)
-        #expect(skinnyFrame.width <= 122)
+        let area = CGRect(x: 0, y: 0, width: 1710, height: 1074)
+        panel.update(entries: Self.entries(count: 40), selectedIndex: 10, visibleFrame: area)
+        panel.updateThumbnail(windowId: 1, image: Self.thumbnail(color: .systemTeal, label: "Ready"))
+        let indices = try #require(panel.missingGridThumbnails())
+        #expect(indices.first == 10)
+        #expect(Set(indices) == Set(1..<24))
+        panel.setSelectedIndex(39)
+        let next = try #require(panel.missingGridThumbnails())
+        #expect(next.first == 39)
+        #expect(!next.contains(1))
     }
 
     @Test func switcherPanelSnapshotCanBeExportedForVisualQA() throws {
@@ -270,8 +225,6 @@ struct WindowSwitcherPanelTests {
         let panel = WindowSwitcherPanel(theme: .dark, glassStyle: .publicRegular)
         defer { panel.close() }
 
-        let surface = panel.debugSurfaceState()
-        panel.setFrame(NSRect(x: 0, y: 0, width: 1360, height: surface.panelHeight), display: false)
         panel.update(entries: Self.visualEntries(), selectedIndex: 0)
         panel.debugSetHovered(windowId: 4, hovered: true)
 

@@ -226,8 +226,17 @@ enum FocusIndicatorStyle: String, Codable, Sendable, CaseIterable {
 }
 
 enum SwitcherLayoutStyle: String, Codable, Sendable, CaseIterable {
-    case compactShelf = "compact_shelf"
+    case overviewGrid = "overview_grid"
     case heroCarousel = "hero_carousel"
+    case compactShelf = "compact_shelf"
+
+    var titleKey: String {
+        switch self {
+        case .overviewGrid: "Overview Grid"
+        case .heroCarousel: "Classic Carousel"
+        case .compactShelf: "Compact Shelf"
+        }
+    }
 }
 
 enum SwitcherWindowScope: String, Codable, Sendable, CaseIterable {
@@ -517,7 +526,7 @@ struct Config: Codable, Sendable, Equatable {
         switcherEnabled: Bool = true,
         switcherThumbnailsEnabled: Bool = true,
         switcherHotkey: String = "command+tab",
-        switcherLayoutStyle: SwitcherLayoutStyle = .heroCarousel,
+        switcherLayoutStyle: SwitcherLayoutStyle = .overviewGrid,
         switcherWindowScope: SwitcherWindowScope = .allDisplays,
         providerRuntimeEnabled: Bool = true,
         providerTimeoutMs: Int = 900,
@@ -730,7 +739,7 @@ struct Config: Codable, Sendable, Equatable {
         switcherEnabled = c.decodeIgnoringInvalid(Bool.self, forKey: .switcherEnabled) ?? false
         switcherThumbnailsEnabled = c.decodeIgnoringInvalid(Bool.self, forKey: .switcherThumbnailsEnabled) ?? true
         switcherHotkey = c.decodeIgnoringInvalid(String.self, forKey: .switcherHotkey) ?? "option+tab"
-        switcherLayoutStyle = c.decodeIgnoringInvalid(SwitcherLayoutStyle.self, forKey: .switcherLayoutStyle) ?? .heroCarousel
+        switcherLayoutStyle = c.decodeIgnoringInvalid(SwitcherLayoutStyle.self, forKey: .switcherLayoutStyle) ?? .overviewGrid
         switcherWindowScope = c.decodeIgnoringInvalid(SwitcherWindowScope.self, forKey: .switcherWindowScope) ?? .allDisplays
         providerRuntimeEnabled = c.decodeIgnoringInvalid(Bool.self, forKey: .providerRuntimeEnabled) ?? true
         providerTimeoutMs = c.decodeIgnoringInvalid(Int.self, forKey: .providerTimeoutMs) ?? 900

@@ -262,6 +262,10 @@
 "Subtle" = "은은하게";
 "Surface" = "표면";
 "Switcher Hotkey:" = "전환기 단축키:";
+"Switcher Layout:" = "전환기 레이아웃:";
+"Overview Grid" = "그리드";
+"Classic Carousel" = "클래식 캐러셀";
+"Compact Shelf" = "컴팩트 선반";
 "Switcher Windows:" = "전환기 윈도우:";
 "Switcher" = "전환기";
 "System Indicators" = "시스템 표시기";

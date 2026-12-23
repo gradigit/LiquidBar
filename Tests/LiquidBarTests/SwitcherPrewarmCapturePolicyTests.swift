@@ -26,12 +26,12 @@ struct SwitcherPrewarmCapturePolicyTests {
 
     @Test func prewarmSignatureIgnoresWindowOrder() {
         let a = EventLoop.switcherPrewarmSignature(
-            layoutStyle: .heroCarousel,
+            layoutStyle: .overviewGrid,
             glassStyle: .publicClear,
             windowIds: [3, 1, 2]
         )
         let b = EventLoop.switcherPrewarmSignature(
-            layoutStyle: .heroCarousel,
+            layoutStyle: .overviewGrid,
             glassStyle: .publicClear,
             windowIds: [1, 2, 3]
         )
@@ -40,12 +40,12 @@ struct SwitcherPrewarmCapturePolicyTests {
 
     @Test func prewarmSignatureChangesWhenWindowSetChanges() {
         let base = EventLoop.switcherPrewarmSignature(
-            layoutStyle: .heroCarousel,
+            layoutStyle: .overviewGrid,
             glassStyle: .publicClear,
             windowIds: [1, 2, 3]
         )
         let added = EventLoop.switcherPrewarmSignature(
-            layoutStyle: .heroCarousel,
+            layoutStyle: .overviewGrid,
             glassStyle: .publicClear,
             windowIds: [1, 2, 3, 4]
         )

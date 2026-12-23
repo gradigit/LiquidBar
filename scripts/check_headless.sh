@@ -15,7 +15,7 @@ while IFS= read -r -d '' path; do
     sources+=("$path")
 done < <(find Sources/LiquidBar -name '*.swift' ! -name LiquidBarApp.swift -print0)
 optimization=-Onone
-if [[ "${1:-}" == "--impact" ]]; then optimization=-O; fi
+if [[ "${1:-}" == "--impact" || "${1:-}" == "--switcher-perf" ]]; then optimization=-O; fi
 nice -n 15 swiftc "$optimization" -swift-version 6 -DDEBUG -parse-as-library -whole-module-optimization \
     -num-threads 1 -module-name LiquidBar -framework ApplicationServices -framework IOKit \
     -framework QuartzCore -framework ScreenCaptureKit "${sources[@]}" scripts/HeadlessChecks.swift \

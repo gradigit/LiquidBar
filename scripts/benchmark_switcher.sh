@@ -46,16 +46,22 @@ case "$DIRECTION" in
     ;;
 esac
 case "$SWITCHER_LAYOUT" in
-  compact_shelf|hero_carousel) ;;
+  compact_shelf|hero_carousel|overview_grid) ;;
   *)
-    echo "error: LIQUIDBAR_SWITCHER_LAYOUT must be compact_shelf or hero_carousel" >&2
+    echo "error: LIQUIDBAR_SWITCHER_LAYOUT must be compact_shelf, hero_carousel or overview_grid" >&2
     exit 2
     ;;
 esac
 
 mkdir -p "$CONFIG_DIR"
-cat >"${CONFIG_DIR}/config.json" <<'JSON'
-{
+python3 - "$CONFIG_DIR/config.json" "$SWITCHER_LAYOUT" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+layout = sys.argv[2]
+data = json.loads(r"""{
   "adjust_windows_for_taskbar" : false,
   "animation_profile" : "balanced_spring",
   "app_group_count_badge_in_icons_only" : true,
@@ -129,19 +135,11 @@ cat >"${CONFIG_DIR}/config.json" <<'JSON'
   "visual_depth" : "balanced",
   "window_display_mode" : "all_windows",
   "window_tab_groups_enabled" : false
-}
-JSON
-
-python3 - "$CONFIG_DIR/config.json" "$SWITCHER_LAYOUT" <<'PY'
-import json
-import sys
-from pathlib import Path
-
-path = Path(sys.argv[1])
-layout = sys.argv[2]
-data = json.loads(path.read_text())
+}""")
 data["switcher_layout_style"] = layout
-path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
+# Avoid truncating a different profile if the caller reuses a config directory.
+with path.open("x") as output:
+    output.write(json.dumps(data, indent=2, sort_keys=True) + "\n")
 PY
 
 DRIVER_MS=$((WARMUP_MS + (CYCLES * (OPEN_PAUSE_MS + CYCLE_PAUSE_MS + CYCLE_PAUSE_MS + CLOSE_PAUSE_MS)) + COOLDOWN_MS))

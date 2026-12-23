@@ -48,26 +48,31 @@ struct EventLoopThumbnailIntegrationTests {
         #expect(Set(indices).count == indices.count)
     }
 
-    @Test func switcherThumbnailCaptureSkipsActiveReleaseCommitSession() {
+    @Test func onlyGridFillsMissingThumbnailsDuringReleaseCommitSession() {
         #expect(EventLoop.shouldRunSwitcherThumbnailCapture(
             sessionIsCurrent: true,
             panelVisible: true,
-            releaseCommitActive: false
+            releaseCommitActive: false, layout: .overviewGrid
         ))
         #expect(!EventLoop.shouldRunSwitcherThumbnailCapture(
             sessionIsCurrent: true,
             panelVisible: true,
-            releaseCommitActive: true
+            releaseCommitActive: true, layout: .compactShelf
+        ))
+        #expect(EventLoop.shouldRunSwitcherThumbnailCapture(
+            sessionIsCurrent: true,
+            panelVisible: true,
+            releaseCommitActive: true, layout: .overviewGrid
         ))
         #expect(!EventLoop.shouldRunSwitcherThumbnailCapture(
             sessionIsCurrent: false,
             panelVisible: true,
-            releaseCommitActive: false
+            releaseCommitActive: false, layout: .overviewGrid
         ))
         #expect(!EventLoop.shouldRunSwitcherThumbnailCapture(
             sessionIsCurrent: true,
             panelVisible: false,
-            releaseCommitActive: false
+            releaseCommitActive: false, layout: .overviewGrid
         ))
     }
 

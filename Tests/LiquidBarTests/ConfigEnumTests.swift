@@ -410,6 +410,7 @@ struct ConfigEnumTests {
 
     @Test func testSwitcherLayoutStyleRawValues() {
         #expect(SwitcherLayoutStyle.compactShelf.rawValue == "compact_shelf")
+        #expect(SwitcherLayoutStyle.overviewGrid.rawValue == "overview_grid")
         #expect(SwitcherLayoutStyle.heroCarousel.rawValue == "hero_carousel")
     }
 

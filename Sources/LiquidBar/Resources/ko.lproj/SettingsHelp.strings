@@ -18,6 +18,7 @@
 "Keep an overlay open while the pointer travels from the bar to it, so a diagonal move does not close it." = "포인터가 작업 표시줄에서 오버레이로 이동하는 동안 오버레이를 열어 두어, 대각선으로 움직여도 닫히지 않게 합니다.";
 "Replace Cmd-Tab with LiquidBar's switcher, which lists every window instead of every app. Needs Input Monitoring." = "Cmd-Tab을 앱이 아니라 모든 윈도우를 보여 주는 LiquidBar 전환기로 바꿉니다. 입력 모니터링 권한이 필요합니다.";
 "Show a picture of each window in the switcher. Needs Screen Recording." = "전환기에 각 윈도우의 미리보기 이미지를 표시합니다. 화면 기록 권한이 필요합니다.";
+"Show a grid, a horizontal carousel that enlarges the selected preview, or a compact row." = "그리드, 선택한 미리보기를 확대하는 가로 캐러셀, 작은 카드 한 줄 중에서 선택합니다.";
 "The shortcut that opens the switcher. Keep holding the modifier and press the key again to move through windows." = "전환기를 여는 단축키입니다. 보조 키를 누른 채 키를 다시 누르면 다음 윈도우로 이동합니다.";
 "List windows from every display, or only from the display you are working on." = "모든 디스플레이의 윈도우를 보여 줄지, 지금 작업 중인 디스플레이의 윈도우만 보여 줄지 고릅니다.";
 "What scrolling over the bar does: step through windows, hide or show the bar, change the volume, or nothing." = "작업 표시줄 위에서 스크롤할 때의 동작입니다. 윈도우를 차례로 전환하거나, 작업 표시줄을 숨기거나 보이거나, 음량을 조절하거나, 아무것도 하지 않을 수 있습니다.";

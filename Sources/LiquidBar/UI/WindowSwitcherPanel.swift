@@ -3,39 +3,12 @@ import QuartzCore
 
 @MainActor
 final class WindowSwitcherPanel: NSPanel {
-    private struct EntryMetrics: Equatable {
-        var width: CGFloat
-        var height: CGFloat
-        var thumbnailHeight: CGFloat
-        var iconSize: CGFloat
-        var titleFontSize: CGFloat
-        var subtitleFontSize: CGFloat
-        var thumbnailInset: CGFloat
-        var textGap: CGFloat
-        var cardCornerRadius: CGFloat
-        var thumbnailCornerRadius: CGFloat
-        var scale: CGFloat
+    private final class Document: NSView {
+        override var isFlipped: Bool { true }
     }
 
-    private struct LayoutMetrics {
-        var regularEntry: EntryMetrics
-        var selectedEntry: EntryMetrics
-        var documentHeight: CGFloat
-        var spacing: CGFloat
-        var panelInset: CGFloat
-        var contentInset: CGFloat
-        var backdropAlpha: CGFloat
-        var containerBorderAlpha: CGFloat
-        var containerBorderWidth: CGFloat
-        var containerCornerRadius: CGFloat
-        var minPanelWidth: CGFloat
-        var maxPanelWidth: CGFloat
-        var maxVisibleWidthFraction: CGFloat
-
-        var panelHeight: CGFloat {
-            documentHeight + panelInset * 2
-        }
-    }
+    private static let shelfSize = CGSize(width: 170, height: 156)
+    private static let shelfSpacing: CGFloat = 10
 
     struct Entry: Sendable {
         var windowId: UInt32
@@ -72,182 +45,152 @@ final class WindowSwitcherPanel: NSPanel {
         }
     }
 
+    // The original horizontal carousel reserves enough headroom for the
+    // selected card to grow without reflowing its neighbors.
+    private enum Carousel {
+        static let thumbnailHeight: CGFloat = 260
+        static let inset: CGFloat = 14
+        static let cardHeight: CGFloat = 344
+        static let documentHeight: CGFloat = 420
+        static let padding: CGFloat = 26
+        static let spacing: CGFloat = 24
+        static let zoom: CGFloat = 1.07
+
+        static func width(_ aspect: CGFloat) -> CGFloat {
+            min(560, max(82, thumbnailHeight * Entry.normalizedAspectRatio(aspect))) + 2 * inset
+        }
+    }
+
     private final class EntryView: NSView {
         let windowId: UInt32
-        private let floatingSurface: Bool
-        private let glassView: NSGlassEffectView?
-        private let contentRoot = NSView()
+        private let grid: Bool
+        private let carouselGlass: NSGlassEffectView?
         private let iconView = NSImageView()
         private let titleLabel = NSTextField(labelWithString: "")
         private let subtitleLabel = NSTextField(labelWithString: "")
         private let thumbnailView = NSImageView()
-        private let footerScrimLayer = CAGradientLayer()
         private let hoverLayer = CALayer()
         private let selectionLayer = CALayer()
-        private var widthConstraint: NSLayoutConstraint!
-        private var heightConstraint: NSLayoutConstraint!
-        private var thumbnailLeadingConstraint: NSLayoutConstraint!
-        private var thumbnailTrailingConstraint: NSLayoutConstraint!
-        private var thumbnailTopConstraint: NSLayoutConstraint!
-        private var thumbnailHeightConstraint: NSLayoutConstraint!
-        private var iconLeadingConstraint: NSLayoutConstraint!
-        private var iconTopConstraint: NSLayoutConstraint!
-        private var iconWidthConstraint: NSLayoutConstraint!
-        private var iconHeightConstraint: NSLayoutConstraint!
-        private var titleTopConstraint: NSLayoutConstraint!
-        private var titleTrailingConstraint: NSLayoutConstraint!
-        private var subtitleBottomConstraint: NSLayoutConstraint!
         private var trackingArea: NSTrackingArea?
+        private var aspectRatio = Entry.fallbackAspectRatio
         private var selected = false
-        private var appliedMetrics: EntryMetrics?
         private var hovered = false
-        private var currentScale: CGFloat = 1
-        private var currentBackgroundAlpha: CGFloat = 0
-        private var currentFooterBottomAlpha: CGFloat = 0
         var onClick: ((UInt32) -> Void)?
 
-        init(windowId: UInt32, metrics: EntryMetrics, floatingSurface: Bool, usesCardGlass: Bool) {
+        init(windowId: UInt32, style: SwitcherLayoutStyle) {
             self.windowId = windowId
-            self.floatingSurface = floatingSurface
-            self.glassView = usesCardGlass ? NSGlassEffectView() : nil
+            grid = style == .overviewGrid
+            let carousel = style == .heroCarousel
+            carouselGlass = carousel ? NSGlassEffectView() : nil
             super.init(frame: .zero)
 
             wantsLayer = true
-            layer?.cornerRadius = metrics.cardCornerRadius
-            layer?.masksToBounds = false
-            layer?.anchorPoint = CGPoint(x: 0.5, y: 0.5)
-            layer?.backgroundColor = floatingSurface ? nil : NSColor.white.withAlphaComponent(0.055).cgColor
-            layer?.borderWidth = 0.75
-            layer?.borderColor = NSColor.white.withAlphaComponent(0.12).cgColor
-            layer?.shadowColor = NSColor.black.cgColor
-            layer?.shadowOffset = CGSize(width: 0, height: -8)
-            layer?.shadowRadius = 18
-            layer?.shadowOpacity = 0.10
-
-            contentRoot.wantsLayer = true
-            contentRoot.layer?.masksToBounds = false
-            contentRoot.translatesAutoresizingMaskIntoConstraints = false
-            if let glassView {
-                glassView.translatesAutoresizingMaskIntoConstraints = false
-                glassView.style = .regular
-                glassView.cornerRadius = metrics.cardCornerRadius
-                glassView.tintColor = NSColor.white.withAlphaComponent(0.04)
-                glassView.contentView = contentRoot
-                addSubview(glassView)
+            let root: NSView
+            if let glass = carouselGlass {
+                layer?.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+                root = NSView()
+                root.wantsLayer = true
+                glass.style = .regular
+                glass.contentView = root
+                glass.translatesAutoresizingMaskIntoConstraints = false
+                addSubview(glass)
                 NSLayoutConstraint.activate([
-                    glassView.leadingAnchor.constraint(equalTo: leadingAnchor),
-                    glassView.trailingAnchor.constraint(equalTo: trailingAnchor),
-                    glassView.topAnchor.constraint(equalTo: topAnchor),
-                    glassView.bottomAnchor.constraint(equalTo: bottomAnchor),
+                    glass.leadingAnchor.constraint(equalTo: leadingAnchor),
+                    glass.trailingAnchor.constraint(equalTo: trailingAnchor),
+                    glass.topAnchor.constraint(equalTo: topAnchor),
+                    glass.bottomAnchor.constraint(equalTo: bottomAnchor),
                 ])
             } else {
-                addSubview(contentRoot)
-                NSLayoutConstraint.activate([
-                    contentRoot.leadingAnchor.constraint(equalTo: leadingAnchor),
-                    contentRoot.trailingAnchor.constraint(equalTo: trailingAnchor),
-                    contentRoot.topAnchor.constraint(equalTo: topAnchor),
-                    contentRoot.bottomAnchor.constraint(equalTo: bottomAnchor),
-                ])
+                root = self
             }
-
-            footerScrimLayer.cornerRadius = 0
-            footerScrimLayer.masksToBounds = false
-            footerScrimLayer.startPoint = CGPoint(x: 0.5, y: 1.0)
-            footerScrimLayer.endPoint = CGPoint(x: 0.5, y: 0.0)
-            footerScrimLayer.opacity = 0
-            contentRoot.layer?.addSublayer(footerScrimLayer)
-
-            hoverLayer.cornerRadius = metrics.cardCornerRadius
-            hoverLayer.backgroundColor = NSColor.white.withAlphaComponent(0.10).cgColor
-            hoverLayer.opacity = 0
-            contentRoot.layer?.addSublayer(hoverLayer)
-
-            selectionLayer.cornerRadius = metrics.cardCornerRadius
-            selectionLayer.backgroundColor = NSColor.white.withAlphaComponent(0.14).cgColor
+            if grid {
+                selectionLayer.cornerRadius = SwitcherGrid.previewRadius + 4
+            } else {
+                layer?.shadowColor = NSColor.black.cgColor
+                layer?.shadowOffset = CGSize(width: 0, height: -8)
+                layer?.cornerRadius = 12
+                hoverLayer.cornerRadius = 12
+                hoverLayer.backgroundColor = NSColor.white.withAlphaComponent(0.10).cgColor
+                hoverLayer.opacity = 0
+                root.layer?.addSublayer(hoverLayer)
+                selectionLayer.cornerRadius = 12
+                selectionLayer.backgroundColor = NSColor.white.withAlphaComponent(0.14).cgColor
+            }
             selectionLayer.opacity = 0
-            contentRoot.layer?.addSublayer(selectionLayer)
+            root.layer?.addSublayer(selectionLayer)
 
-            thumbnailView.translatesAutoresizingMaskIntoConstraints = false
+            thumbnailView.translatesAutoresizingMaskIntoConstraints = grid
             thumbnailView.imageAlignment = .alignCenter
             thumbnailView.imageScaling = .scaleProportionallyUpOrDown
             thumbnailView.wantsLayer = true
-            thumbnailView.layer?.cornerRadius = metrics.thumbnailCornerRadius
+            thumbnailView.layer?.cornerRadius = grid ? SwitcherGrid.previewRadius : 8
             thumbnailView.layer?.masksToBounds = true
-            thumbnailView.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.2).cgColor
-            contentRoot.addSubview(thumbnailView)
+            if !grid { thumbnailView.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.2).cgColor }
+            root.addSubview(thumbnailView)
 
-            iconView.translatesAutoresizingMaskIntoConstraints = false
+            iconView.translatesAutoresizingMaskIntoConstraints = grid
             iconView.imageAlignment = .alignCenter
             iconView.imageScaling = .scaleProportionallyUpOrDown
             iconView.wantsLayer = true
             iconView.layer?.cornerRadius = 6
             iconView.layer?.masksToBounds = true
-            contentRoot.addSubview(iconView)
+            root.addSubview(iconView)
 
-            let labelShadow = NSShadow()
-            labelShadow.shadowColor = NSColor.black.withAlphaComponent(0.58)
-            labelShadow.shadowBlurRadius = 4
-            labelShadow.shadowOffset = CGSize(width: 0, height: -1)
-
-            titleLabel.translatesAutoresizingMaskIntoConstraints = false
-            titleLabel.font = .systemFont(ofSize: metrics.titleFontSize, weight: .semibold)
+            titleLabel.translatesAutoresizingMaskIntoConstraints = grid
+            titleLabel.font = .systemFont(ofSize: carousel ? 15 : 13, weight: .semibold)
             titleLabel.lineBreakMode = .byTruncatingTail
             titleLabel.maximumNumberOfLines = 1
+            if grid { titleLabel.usesSingleLineMode = true }
             titleLabel.isBezeled = false
             titleLabel.drawsBackground = false
             titleLabel.isEditable = false
             titleLabel.isSelectable = false
-            titleLabel.textColor = floatingSurface ? .white : .labelColor
-            titleLabel.shadow = labelShadow
-            contentRoot.addSubview(titleLabel)
+            titleLabel.textColor = carousel ? .white : .labelColor
+            root.addSubview(titleLabel)
 
+            // Grid images and one-line captions are fitted manually in layout().
+            // Both horizontal layouts use a two-line footer.
+            guard !grid else { return }
             subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
-            subtitleLabel.font = .systemFont(ofSize: metrics.subtitleFontSize, weight: .regular)
+            subtitleLabel.font = .systemFont(ofSize: carousel ? 12 : 11, weight: .regular)
             subtitleLabel.lineBreakMode = .byTruncatingTail
             subtitleLabel.maximumNumberOfLines = 1
             subtitleLabel.isBezeled = false
             subtitleLabel.drawsBackground = false
             subtitleLabel.isEditable = false
             subtitleLabel.isSelectable = false
-            subtitleLabel.textColor = floatingSurface ? NSColor.white.withAlphaComponent(0.78) : NSColor.secondaryLabelColor
-            subtitleLabel.shadow = labelShadow
-            contentRoot.addSubview(subtitleLabel)
+            subtitleLabel.textColor = .secondaryLabelColor
+            root.addSubview(subtitleLabel)
 
-            widthConstraint = widthAnchor.constraint(equalToConstant: metrics.width)
-            heightConstraint = heightAnchor.constraint(equalToConstant: metrics.height)
-            thumbnailLeadingConstraint = thumbnailView.leadingAnchor.constraint(equalTo: contentRoot.leadingAnchor, constant: metrics.thumbnailInset)
-            thumbnailTrailingConstraint = thumbnailView.trailingAnchor.constraint(equalTo: contentRoot.trailingAnchor, constant: -metrics.thumbnailInset)
-            thumbnailTopConstraint = thumbnailView.topAnchor.constraint(equalTo: contentRoot.topAnchor, constant: metrics.thumbnailInset)
-            thumbnailHeightConstraint = thumbnailView.heightAnchor.constraint(equalToConstant: metrics.thumbnailHeight)
-            iconLeadingConstraint = iconView.leadingAnchor.constraint(equalTo: contentRoot.leadingAnchor, constant: metrics.thumbnailInset + 2)
-            iconTopConstraint = iconView.topAnchor.constraint(equalTo: thumbnailView.bottomAnchor, constant: metrics.textGap)
-            iconWidthConstraint = iconView.widthAnchor.constraint(equalToConstant: metrics.iconSize)
-            iconHeightConstraint = iconView.heightAnchor.constraint(equalToConstant: metrics.iconSize)
-            titleTopConstraint = titleLabel.topAnchor.constraint(equalTo: thumbnailView.bottomAnchor, constant: metrics.textGap)
-            titleTrailingConstraint = titleLabel.trailingAnchor.constraint(equalTo: contentRoot.trailingAnchor, constant: -(metrics.thumbnailInset + 2))
-            subtitleBottomConstraint = subtitleLabel.bottomAnchor.constraint(lessThanOrEqualTo: contentRoot.bottomAnchor, constant: -(metrics.thumbnailInset - 2))
-
+            if carousel {
+                let shadow = NSShadow()
+                shadow.shadowColor = NSColor.black.withAlphaComponent(0.58)
+                shadow.shadowBlurRadius = 4
+                shadow.shadowOffset = CGSize(width: 0, height: -1)
+                titleLabel.shadow = shadow
+                subtitleLabel.shadow = shadow
+                subtitleLabel.textColor = NSColor.white.withAlphaComponent(0.78)
+            }
+            let inset: CGFloat = carousel ? Carousel.inset : 10
+            let iconSize: CGFloat = carousel ? 28 : 20
+            let gap: CGFloat = carousel ? 10 : 8
+            let footer: CGFloat = carousel ? Carousel.cardHeight - Carousel.thumbnailHeight : 64
             NSLayoutConstraint.activate([
-                widthConstraint,
-                heightConstraint,
-                thumbnailLeadingConstraint,
-                thumbnailTrailingConstraint,
-                thumbnailTopConstraint,
-                thumbnailHeightConstraint,
-
-                iconLeadingConstraint,
-                iconTopConstraint,
-                iconWidthConstraint,
-                iconHeightConstraint,
-
+                thumbnailView.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: inset),
+                thumbnailView.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -inset),
+                thumbnailView.topAnchor.constraint(equalTo: root.topAnchor, constant: inset),
+                thumbnailView.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: inset - footer),
+                iconView.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: inset + 2),
+                iconView.topAnchor.constraint(equalTo: thumbnailView.bottomAnchor, constant: gap),
+                iconView.widthAnchor.constraint(equalToConstant: iconSize),
+                iconView.heightAnchor.constraint(equalToConstant: iconSize),
                 titleLabel.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: 8),
-                titleTrailingConstraint,
-                titleTopConstraint,
+                titleLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -(inset + 2)),
+                titleLabel.topAnchor.constraint(equalTo: thumbnailView.bottomAnchor, constant: gap),
 
                 subtitleLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
                 subtitleLabel.trailingAnchor.constraint(equalTo: titleLabel.trailingAnchor),
                 subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2),
-                subtitleBottomConstraint,
             ])
         }
 
@@ -258,18 +201,44 @@ final class WindowSwitcherPanel: NSPanel {
 
         override func layout() {
             super.layout()
-            let rootBounds = contentRoot.bounds
-            let footerHeight = min(rootBounds.height, max(48, rootBounds.height - thumbnailView.frame.maxY + 8))
-            footerScrimLayer.frame = CGRect(x: 0, y: 0, width: rootBounds.width, height: footerHeight)
-            hoverLayer.frame = rootBounds
-            selectionLayer.frame = rootBounds
+            guard grid else {
+                hoverLayer.frame = bounds
+                selectionLayer.frame = bounds
+                return
+            }
+
+            // Fit the actual image, including narrow windows and icon fallbacks.
+            // The focus ring follows its edges.
+            let size = thumbnailView.image?.size ?? .zero
+            let ratio = size.width > 0 && size.height > 0 ? size.width / size.height : aspectRatio
+            let iconOnly = needsThumbnail || thumbnailView.image === iconView.image
+            let maxHeight = max(1, bounds.height - SwitcherGrid.footer)
+            let maxWidth = max(1, bounds.width - 2 * SwitcherGrid.previewInset)
+            let height = min(maxHeight, maxWidth / ratio, iconOnly ? 96 : maxHeight)
+            let width = height * ratio
+            let previewBottom = SwitcherGrid.footer - SwitcherGrid.previewInset
+            let imageFrame = CGRect(x: round((bounds.width - width) / 2),
+                                    y: previewBottom + round((maxHeight - height) / 2),
+                                    width: round(width), height: round(height))
+            if thumbnailView.frame != imageFrame {
+                thumbnailView.frame = imageFrame
+                selectionLayer.frame = imageFrame.insetBy(dx: -4, dy: -4)
+            }
+
+            let iconWidth: CGFloat = iconView.image == nil ? 0 : 20
+            let spacing: CGFloat = iconWidth == 0 ? 0 : 6
+            // Leave room for the text cell's leading and trailing padding.
+            let titleWidth = min(ceil(titleLabel.intrinsicContentSize.width) + 8, max(0, maxWidth - iconWidth - spacing))
+            let x = round((bounds.width - titleWidth - spacing - iconWidth) / 2)
+            let y = previewBottom - 30
+            iconView.frame = CGRect(x: x, y: y, width: iconWidth, height: 20)
+            titleLabel.frame = CGRect(x: x + iconWidth + spacing, y: y + 1, width: titleWidth, height: 18)
         }
 
         override func updateTrackingAreas() {
             super.updateTrackingAreas()
-            if let trackingArea {
-                removeTrackingArea(trackingArea)
-            }
+            // inVisibleRect tracks resizing and scrolling automatically.
+            guard trackingArea == nil else { return }
             let area = NSTrackingArea(
                 rect: bounds,
                 options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
@@ -296,74 +265,50 @@ final class WindowSwitcherPanel: NSPanel {
             onClick?(windowId)
         }
 
-        func update(entry: Entry, selected: Bool, metrics: EntryMetrics) {
-            if iconView.image !== entry.icon { iconView.image = entry.icon }
+        func update(entry: Entry, selected: Bool) {
+            if iconView.image !== entry.icon {
+                iconView.image = entry.icon
+                if grid { needsLayout = true }
+            }
             updateThumbnail(entry.thumbnail)
-            if titleLabel.stringValue != entry.title { titleLabel.stringValue = entry.title }
-            if subtitleLabel.stringValue != entry.appName { subtitleLabel.stringValue = entry.appName }
+            if needsThumbnail && grid { thumbnailView.image = entry.icon }
+            if titleLabel.stringValue != entry.title {
+                titleLabel.stringValue = entry.title
+                if grid { needsLayout = true }
+            }
+            if grid {
+                if aspectRatio != entry.aspectRatio {
+                    aspectRatio = entry.aspectRatio
+                    needsLayout = true
+                }
+            } else if subtitleLabel.stringValue != entry.appName {
+                subtitleLabel.stringValue = entry.appName
+            }
             let alpha: CGFloat = entry.isDimmed ? 0.58 : 1.0
             if alphaValue != alpha { alphaValue = alpha }
-            guard appliedMetrics != metrics || self.selected != selected else { return }
-            self.selected = selected
-            apply(metrics: metrics, animateScale: false)
-            updateChrome(animated: false)
+            if !grid || self.selected != selected {
+                self.selected = selected
+                updateChrome(animated: false)
+            }
         }
 
         func updateThumbnail(_ image: NSImage?) {
-            guard let image, thumbnailView.image !== image else { return }
+            guard let image else { return }
+            needsThumbnail = false
+            guard thumbnailView.image !== image else { return }
             thumbnailView.image = image
+            if grid { needsLayout = true }
         }
 
         func clearRetainedImages() {
+            needsThumbnail = true
             thumbnailView.image = nil
             iconView.image = nil
         }
 
-        func setSelected(_ selected: Bool, metrics: EntryMetrics, animated: Bool) {
+        func setSelected(_ selected: Bool) {
             self.selected = selected
-            apply(metrics: metrics, animateScale: animated)
-            updateChrome(animated: animated)
-        }
-
-        private func apply(metrics: EntryMetrics, animateScale: Bool) {
-            appliedMetrics = metrics
-            widthConstraint.constant = metrics.width
-            heightConstraint.constant = metrics.height
-            thumbnailLeadingConstraint.constant = metrics.thumbnailInset
-            thumbnailTrailingConstraint.constant = -metrics.thumbnailInset
-            thumbnailTopConstraint.constant = metrics.thumbnailInset
-            thumbnailHeightConstraint.constant = metrics.thumbnailHeight
-            iconLeadingConstraint.constant = metrics.thumbnailInset + 2
-            iconTopConstraint.constant = metrics.textGap
-            iconWidthConstraint.constant = metrics.iconSize
-            iconHeightConstraint.constant = metrics.iconSize
-            titleTopConstraint.constant = metrics.textGap
-            titleTrailingConstraint.constant = -(metrics.thumbnailInset + 2)
-            subtitleBottomConstraint.constant = -(metrics.thumbnailInset - 2)
-
-            titleLabel.font = .systemFont(ofSize: metrics.titleFontSize, weight: .semibold)
-            subtitleLabel.font = .systemFont(ofSize: metrics.subtitleFontSize, weight: .regular)
-            glassView?.cornerRadius = metrics.cardCornerRadius
-            layer?.cornerRadius = metrics.cardCornerRadius
-            footerScrimLayer.cornerRadius = 0
-            hoverLayer.cornerRadius = metrics.cardCornerRadius
-            selectionLayer.cornerRadius = metrics.cardCornerRadius
-            thumbnailView.layer?.cornerRadius = metrics.thumbnailCornerRadius
-            currentScale = metrics.scale
-            let targetTransform = CATransform3DMakeScale(metrics.scale, metrics.scale, 1)
-            let currentTransform = layer?.transform ?? CATransform3DIdentity
-            if abs(currentTransform.m11 - targetTransform.m11) > 0.001 {
-                if animateScale && !SystemAccessibilityPreferences.reduceMotion {
-                    let anim = CABasicAnimation(keyPath: "transform")
-                    anim.fromValue = layer?.presentation()?.transform ?? currentTransform
-                    anim.toValue = targetTransform
-                    anim.duration = 0.15
-                    anim.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                    layer?.add(anim, forKey: "liquidbar.switcher.cardScale")
-                }
-                layer?.transform = targetTransform
-            }
-            layer?.zPosition = metrics.scale > 1.001 ? 10 : 0
+            updateChrome(animated: true)
         }
 
         private func setHovered(_ hovered: Bool, animated: Bool) {
@@ -372,44 +317,54 @@ final class WindowSwitcherPanel: NSPanel {
         }
 
         private func updateChrome(animated: Bool) {
-            let tintAlpha: CGFloat
-            let borderAlpha: CGFloat
-            let borderWidth: CGFloat
-            if selected {
-                tintAlpha = hovered ? 0.12 : (floatingSurface ? 0.075 : 0.24)
-                borderAlpha = hovered ? 0.78 : (floatingSurface ? 0.66 : 0.54)
-                borderWidth = 1.35
-            } else if hovered {
-                tintAlpha = floatingSurface ? 0.052 : 0.13
-                borderAlpha = floatingSurface ? 0.48 : 0.32
-                borderWidth = 0.95
-            } else {
-                tintAlpha = floatingSurface ? 0.018 : 0.045
-                borderAlpha = floatingSurface ? 0.22 : 0.11
-                borderWidth = 0.6
+            if grid {
+                selectionLayer.borderColor = NSColor.controlAccentColor.cgColor
+                selectionLayer.borderWidth = selected ? 2 : 0
+                selectionLayer.opacity = selected ? 1 : 0
+                titleLabel.textColor = hovered && !selected ? .controlAccentColor : .labelColor
+                return
             }
-
+            let borderAlpha: CGFloat
+            if let glass = carouselGlass {
+                let radius: CGFloat = selected ? 26 : 24
+                glass.cornerRadius = radius
+                layer?.cornerRadius = radius
+                hoverLayer.cornerRadius = radius
+                selectionLayer.cornerRadius = radius
+                thumbnailView.layer?.cornerRadius = selected ? 18 : 16
+                let alpha: CGFloat = selected ? (hovered ? 0.12 : 0.075) : (hovered ? 0.052 : 0.018)
+                glass.tintColor = NSColor.white.withAlphaComponent(alpha)
+                borderAlpha = selected ? (hovered ? 0.78 : 0.66) : (hovered ? 0.48 : 0.22)
+                let scale: CGFloat = selected ? Carousel.zoom : 1
+                if let layer, layer.transform.m11 != scale {
+                    let transform = CATransform3DMakeScale(scale, scale, 1)
+                    if animated && !SystemAccessibilityPreferences.reduceMotion {
+                        let anim = CABasicAnimation(keyPath: "transform")
+                        anim.fromValue = layer.presentation()?.transform ?? layer.transform
+                        anim.toValue = transform
+                        anim.duration = 0.15
+                        anim.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                        layer.add(anim, forKey: "liquidbar.switcher.cardScale")
+                    }
+                    layer.transform = transform
+                    layer.zPosition = selected ? 10 : 0
+                }
+            } else {
+                let tintAlpha: CGFloat = selected ? 0.24 : hovered ? 0.13 : 0.045
+                layer?.backgroundColor = NSColor.white.withAlphaComponent(tintAlpha).cgColor
+                borderAlpha = selected ? 0.78 : hovered ? 0.32 : 0.11
+            }
+            let borderWidth: CGFloat = selected ? 1.35 : hovered ? 0.95 : 0.6
             let selectionOpacity: Float = selected ? 1 : 0
             let hoverOpacity: Float = hovered ? (selected ? 0.10 : 0.20) : 0
-            let footerTopAlpha: CGFloat = floatingSurface ? 0.0 : 0
-            let footerBottomAlpha: CGFloat = 0
-
-            if animated {
+            if animated && !SystemAccessibilityPreferences.reduceMotion {
                 animateOpacity(layer: selectionLayer, to: selectionOpacity)
                 animateOpacity(layer: hoverLayer, to: hoverOpacity)
             }
-            glassView?.tintColor = floatingSurface ? NSColor.white.withAlphaComponent(tintAlpha) : nil
-            layer?.backgroundColor = floatingSurface ? nil : NSColor.white.withAlphaComponent(tintAlpha).cgColor
             layer?.borderColor = NSColor.white.withAlphaComponent(borderAlpha).cgColor
             layer?.borderWidth = borderWidth
             layer?.shadowOpacity = selected ? 0.24 : (hovered ? 0.16 : 0.08)
             layer?.shadowRadius = selected ? 24 : (hovered ? 20 : 14)
-            currentBackgroundAlpha = tintAlpha
-            currentFooterBottomAlpha = footerBottomAlpha
-            footerScrimLayer.colors = [
-                NSColor.black.withAlphaComponent(footerTopAlpha).cgColor,
-                NSColor.black.withAlphaComponent(footerBottomAlpha).cgColor,
-            ]
             selectionLayer.opacity = selectionOpacity
             hoverLayer.opacity = hoverOpacity
         }
@@ -428,56 +383,58 @@ final class WindowSwitcherPanel: NSPanel {
             setHovered(hovered, animated: false)
         }
 
-        func debugVisualState() -> (borderWidth: CGFloat, selectionOpacity: Float, hoverOpacity: Float, scale: CGFloat, backgroundAlpha: CGFloat, footerBottomAlpha: CGFloat) {
+        func debugVisualState() -> (borderWidth: CGFloat, selectionOpacity: Float, hoverOpacity: Float) {
             return (
-                layer?.borderWidth ?? 0,
+                grid ? selectionLayer.borderWidth : (layer?.borderWidth ?? 0),
                 selectionLayer.opacity,
-                hoverLayer.opacity,
-                currentScale,
-                currentBackgroundAlpha,
-                currentFooterBottomAlpha
+                hoverLayer.opacity
             )
+        }
+
+        func debugGridStyle() -> (image: CGRect, outline: CGRect, hasFill: Bool, singleLine: Bool) {
+            let filled = [layer, thumbnailView.layer, selectionLayer].contains {
+                ($0?.backgroundColor?.alpha ?? 0) > 0
+            }
+            return (thumbnailView.frame, selectionLayer.frame, filled,
+                    subtitleLabel.superview == nil && titleLabel.maximumNumberOfLines == 1)
         }
 
         func debugThumbnailImage() -> NSImage? {
             thumbnailView.image
         }
 
-        func debugUsesSystemGlass() -> Bool {
-            floatingSurface && glassView != nil
-        }
-
         func debugLabelsDrawBackground() -> Bool {
             titleLabel.drawsBackground || subtitleLabel.drawsBackground || titleLabel.isBezeled || subtitleLabel.isBezeled
         }
 
-        func debugVisualFrame(in document: NSView) -> NSRect {
-            visualFrame(in: document)
-        }
         #endif
 
-        func visualFrame(in document: NSView) -> NSRect {
-            let frame = convert(bounds, to: document)
-            let dx = frame.width * max(0, currentScale - 1) / 2
-            let dy = frame.height * max(0, currentScale - 1) / 2
-            let selectedOutset: CGFloat = currentScale > 1.001 ? 8 : 0
-            return frame.insetBy(dx: -(dx + selectedOutset), dy: -(dy + selectedOutset))
-        }
+        private(set) var needsThumbnail = true
     }
 
     private let glassStyle: GlassStyle
     let layoutStyle: SwitcherLayoutStyle
-    private let metrics: LayoutMetrics
+    private var panelInset: CGFloat {
+        switch layoutStyle {
+        case .overviewGrid: SwitcherGrid.inset
+        case .heroCarousel: 16
+        case .compactShelf: 12
+        }
+    }
+    private var grid: SwitcherGrid?
+    var onGridScroll: (() -> Void)?
     private var animationProfile: AnimationProfile = .balancedSpring
     private let effectContainer: NSView
     private let effectContentView = NSView()
     private let scrollView = NSScrollView()
-    private let documentView = NSView()
-    private let stackView = NSStackView()
-    private var documentWidthConstraint: NSLayoutConstraint?
+    private let scrollIndicator = NSView()
+    private let documentView = Document()
     private var usesSharedGlassBackground = false
+    private let pillContainer = NSGlassEffectContainerView()
+    private let pillContent = Document()
+    private var pillViews: [NSView] = []
+    private var visiblePillIndices: Range<Int>?
     private var entryViews: [UInt32: EntryView] = [:]
-    private var entryAspectRatioByWindowId: [UInt32: CGFloat] = [:]
     private var orderedWindowIds: [UInt32] = []
     private var selectedIndex: Int = 0
     private var visibilityToken: UInt64 = 0
@@ -502,22 +459,21 @@ final class WindowSwitcherPanel: NSPanel {
         var deadline: CFTimeInterval?
     }
 
-    init(theme: Theme, glassStyle: GlassStyle, layoutStyle: SwitcherLayoutStyle = .heroCarousel) {
+    init(theme: Theme, glassStyle: GlassStyle, layoutStyle: SwitcherLayoutStyle = .overviewGrid) {
         self.glassStyle = glassStyle
         self.layoutStyle = layoutStyle
-        self.metrics = Self.metrics(for: layoutStyle)
         self.effectContainer = NSView()
         super.init(
-            contentRect: NSRect(x: 0, y: 0, width: 880, height: metrics.panelHeight),
+            contentRect: NSRect(x: 0, y: 0, width: 880, height: 180),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
-        setFrame(NSRect(x: 0, y: 0, width: 880, height: metrics.panelHeight), display: false)
+        setFrame(NSRect(x: 0, y: 0, width: 880, height: 180), display: false)
 
         isOpaque = false
-        backgroundColor = NSColor.white.withAlphaComponent(0.001)
-        hasShadow = layoutStyle != .heroCarousel
+        backgroundColor = layoutStyle == .overviewGrid ? .clear : NSColor.white.withAlphaComponent(0.001)
+        hasShadow = layoutStyle == .compactShelf
         isMovable = false
         titleVisibility = .hidden
         titlebarAppearsTransparent = true
@@ -551,13 +507,15 @@ final class WindowSwitcherPanel: NSPanel {
         selected: Bool,
         aspectRatio: CGFloat = Entry.fallbackAspectRatio
     ) -> CGSize {
-        let entry = Self.entryMetrics(
-            for: layoutStyle,
-            selected: selected,
-            aspectRatio: aspectRatio
-        )
-        let width = entry.width * entry.scale - entry.thumbnailInset * 2
-        return CGSize(width: width, height: entry.thumbnailHeight * entry.scale)
+        if layoutStyle == .compactShelf { return CGSize(width: 150, height: 92) }
+        if layoutStyle == .heroCarousel {
+            let scale = selected ? Carousel.zoom : 1
+            return CGSize(width: Carousel.width(aspectRatio) * scale - 2 * Carousel.inset,
+                          height: Carousel.thumbnailHeight * scale)
+        }
+        // Keep prewarm and first-frame cache lookups independent of the display.
+        let height: CGFloat = selected ? 278 : 260
+        return CGSize(width: min(560, height * Entry.normalizedAspectRatio(aspectRatio)), height: height)
     }
 
     @available(*, unavailable)
@@ -569,57 +527,131 @@ final class WindowSwitcherPanel: NSPanel {
         animationProfile = profile
     }
 
-    func update(entries: [Entry], selectedIndex: Int, ensureSelectedVisible: Bool = true) {
-        let boundedSelected = min(max(selectedIndex, 0), max(entries.count - 1, 0))
-        let selectedWindowId = entries.indices.contains(boundedSelected) ? entries[boundedSelected].windowId : nil
-        self.selectedIndex = boundedSelected
-
-        let nextWindowIds = entries.map(\.windowId)
-        entryAspectRatioByWindowId = Dictionary(uniqueKeysWithValues: entries.map {
-            ($0.windowId, Entry.normalizedAspectRatio($0.aspectRatio))
-        })
-        // A focus switch usually moves just one card. Apply removals before
-        // insertions and retain moved views so their images survive the move.
-        if nextWindowIds != orderedWindowIds {
-            for change in nextWindowIds.difference(from: orderedWindowIds) {
-                switch change {
-                case let .remove(_, id, _):
-                    guard let view = entryViews[id] else { continue }
-                    stackView.removeArrangedSubview(view)
-                    view.removeFromSuperview()
-                    if entryAspectRatioByWindowId[id] == nil { entryViews.removeValue(forKey: id) }
-                case let .insert(index, id, _):
-                    let view = entryViews[id] ?? EntryView(
-                        windowId: id,
-                        metrics: metricsForEntry(at: index, entry: entries[index]),
-                        floatingSurface: layoutStyle == .heroCarousel,
-                        usesCardGlass: layoutStyle == .heroCarousel
-                    )
-                    view.translatesAutoresizingMaskIntoConstraints = false
-                    view.onClick = { [weak self] windowId in
-                        self?.onEntryClick?(windowId)
-                    }
-                    entryViews[id] = view
-                    stackView.insertArrangedSubview(view, at: index)
-                }
+    func update(entries: [Entry], selectedIndex: Int, ensureSelectedVisible: Bool = true,
+                visibleFrame: CGRect? = nil) {
+        self.selectedIndex = min(max(selectedIndex, 0), max(entries.count - 1, 0))
+        if !orderedWindowIds.elementsEqual(entries, by: { $0 == $1.windowId }) {
+            orderedWindowIds = entries.map(\.windowId)
+            let live = Set(orderedWindowIds)
+            for (id, view) in entryViews where !live.contains(id) {
+                view.removeFromSuperview()
+                entryViews.removeValue(forKey: id)
             }
-            orderedWindowIds = nextWindowIds
         }
 
+        if layoutStyle == .overviewGrid {
+            let area = visibleFrame ?? NSScreen.main?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1200, height: 800)
+            // Window bounds are known before capture. Never reflow when the
+            // thumbnail arrives or the keyboard selection changes.
+            if grid?.visibleFrame != area || grid?.aspects.elementsEqual(entries, by: { $0 == $1.aspectRatio }) != true {
+                let layout = SwitcherGrid(visibleFrame: area, aspects: entries.map(\.aspectRatio))
+                grid = layout
+                visiblePillIndices = nil
+                if frame != layout.panel { setFrame(layout.panel, display: false) }
+                documentView.setFrameSize(layout.documentSize)
+            }
+        } else if layoutStyle == .heroCarousel {
+            let width = entries.reduce(2 * Carousel.padding) { $0 + Carousel.width($1.aspectRatio) }
+                + CGFloat(max(0, entries.count - 1)) * Carousel.spacing
+            documentView.setFrameSize(CGSize(width: width, height: Carousel.documentHeight))
+        } else {
+            let width = CGFloat(entries.count) * (Self.shelfSize.width + Self.shelfSpacing) - Self.shelfSpacing
+            documentView.setFrameSize(CGSize(width: max(0, width), height: Self.shelfSize.height))
+        }
+
+        var carouselX = Carousel.padding
         for (index, entry) in entries.enumerated() {
-            entryViews[entry.windowId]?.update(
-                entry: entry,
-                selected: entry.windowId == selectedWindowId,
-                metrics: metricsForEntry(at: index, entry: entry)
-            )
+            let view = entryViews[entry.windowId] ?? EntryView(windowId: entry.windowId, style: layoutStyle)
+            let card: CGRect
+            if let grid {
+                card = grid.frames[index]
+            } else if layoutStyle == .heroCarousel {
+                card = CGRect(x: carouselX, y: (Carousel.documentHeight - Carousel.cardHeight) / 2,
+                              width: Carousel.width(entry.aspectRatio), height: Carousel.cardHeight)
+                carouselX = card.maxX + Carousel.spacing
+            } else {
+                let x = CGFloat(index) * (Self.shelfSize.width + Self.shelfSpacing)
+                card = CGRect(origin: CGPoint(x: x, y: 0), size: Self.shelfSize)
+            }
+            if view.frame != card { view.frame = card }
+            if view.superview == nil {
+                view.onClick = { [weak self] id in self?.onEntryClick?(id) }
+                entryViews[entry.windowId] = view
+                documentView.addSubview(view)
+            }
+            view.update(entry: entry, selected: index == self.selectedIndex)
         }
-        let width = documentWidth(forEntryCount: entries.count, selectedIndex: boundedSelected)
-        if documentWidthConstraint?.constant != width { documentWidthConstraint?.constant = width }
-        effectContainer.setAccessibilityLabel("Window Switcher \(max(1, boundedSelected + 1)) of \(max(entries.count, 1))")
+        effectContainer.setAccessibilityLabel("Window Switcher \(self.selectedIndex + 1) of \(max(entries.count, 1))")
         if ensureSelectedVisible {
-            documentView.layoutSubtreeIfNeeded()
-            ensureSelectedEntryVisible(index: boundedSelected, animated: false)
+            ensureSelectedEntryVisible(index: self.selectedIndex, animated: false)
         }
+    }
+
+    func verticalNeighbor(of index: Int, direction: Int) -> Int? {
+        grid?.verticalNeighbor(of: index, direction: direction)
+    }
+
+    // Only request holes in the visible grid. Cached images and quick switches
+    // need no extra ScreenCaptureKit work while the modifier is held.
+    func missingGridThumbnails() -> [Int]? {
+        guard let grid else { return nil }
+        let visible = scrollView.documentVisibleRect
+        let missing = grid.visibleIndices(in: visible).filter { index in
+            visible.contains(CGPoint(x: grid.frames[index].midX, y: grid.frames[index].midY)) &&
+                entryViews[orderedWindowIds[index]]?.needsThumbnail == true
+        }
+        return Array(missing.sorted { abs($0 - selectedIndex) < abs($1 - selectedIndex) }.prefix(SwitcherGrid.maxVisible))
+    }
+
+    @objc private func gridScrolled() {
+        updateVisiblePills()
+        updateScrollIndicator()
+        if isVisible { onGridScroll?() }
+    }
+
+    // Reuse a batch of backgrounds underneath the interactive entries. Only
+    // intersecting rows (including partial rows during scrolling) need glass.
+    private func updateVisiblePills() {
+        guard let grid else { return }
+        let visible = scrollView.documentVisibleRect
+        guard !visible.isEmpty else { return }
+        let indices = grid.visibleIndices(in: visible)
+        guard indices != visiblePillIndices else { return }
+        visiblePillIndices = indices
+        let frames = grid.frames[indices]
+        // A hidden NSGlassEffectView can still contribute to its container's
+        // composite. Detach surplus views when the viewport shrinks.
+        for pill in pillViews.dropFirst(frames.count) where pill.superview != nil {
+            pill.removeFromSuperview()
+        }
+        guard let first = frames.first, let last = frames.last else { return }
+        let region = CGRect(x: 0, y: first.minY, width: grid.documentSize.width,
+                            height: last.maxY - first.minY)
+        if pillContainer.frame != region { pillContainer.frame = region }
+        for (index, rect) in frames.enumerated() {
+            if index == pillViews.count { pillViews.append(makeGlassBackground(radius: SwitcherGrid.glassRadius)) }
+            let pill = pillViews[index]
+            let frame = rect.offsetBy(dx: -region.minX, dy: -region.minY)
+            if pill.frame != frame { pill.frame = frame }
+            if pill.superview == nil { pillContent.addSubview(pill) }
+        }
+    }
+
+    // Keep the position visible even when macOS hides overlay scrollers.
+    private func updateScrollIndicator() {
+        let visible = scrollView.documentVisibleRect
+        let total = documentView.bounds.height
+        guard visible.height > 0, total > visible.height else {
+            scrollIndicator.isHidden = true
+            return
+        }
+        let track = scrollView.frame
+        let length = max(24, round(track.height * visible.height / total))
+        let progress = min(1, max(0, visible.minY / (total - visible.height)))
+        // The document is flipped, the surrounding panel is not.
+        let y = track.maxY - length - round(progress * (track.height - length))
+        scrollIndicator.frame = CGRect(x: track.maxX + 6, y: y, width: 4, height: length)
+        scrollIndicator.isHidden = false
     }
 
     func updateThumbnail(windowId: UInt32, image: NSImage?) {
@@ -631,10 +663,9 @@ final class WindowSwitcherPanel: NSPanel {
         let bounded = min(max(index, 0), orderedWindowIds.count - 1)
         let previous = selectedIndex
         selectedIndex = bounded
-        let affectedIndices = Set([previous, bounded])
-        for i in affectedIndices where orderedWindowIds.indices.contains(i) {
-            let wid = orderedWindowIds[i]
-            entryViews[wid]?.setSelected(i == bounded, metrics: metricsForEntry(at: i), animated: true)
+        if previous != bounded {
+            entryViews[orderedWindowIds[previous]]?.setSelected(false)
+            entryViews[orderedWindowIds[bounded]]?.setSelected(true)
         }
         effectContainer.setAccessibilityLabel("Window Switcher \(bounded + 1) of \(orderedWindowIds.count)")
         ensureSelectedEntryVisible(index: bounded, animated: true)
@@ -642,7 +673,7 @@ final class WindowSwitcherPanel: NSPanel {
 
     func prewarm(entries: [Entry], selectedIndex: Int, on screen: NSScreen?) {
         guard !isVisible else { return }
-        update(entries: entries, selectedIndex: selectedIndex, ensureSelectedVisible: false)
+        update(entries: entries, selectedIndex: selectedIndex, ensureSelectedVisible: false, visibleFrame: screen?.visibleFrame)
         prepareFrame(on: screen)
     }
 
@@ -700,17 +731,17 @@ final class WindowSwitcherPanel: NSPanel {
         let target = screen ?? NSScreen.main ?? NSScreen.screens.first
         let visibleFrame = target?.visibleFrame ?? NSRect(x: 200, y: 200, width: 1200, height: 800)
 
-        let maxWidth = max(
-            320,
-            min(visibleFrame.width - 30, metrics.maxPanelWidth, visibleFrame.width * metrics.maxVisibleWidthFraction)
-        )
-        let minWidth = min(metrics.minPanelWidth, maxWidth)
-        let contentWidth = documentWidthConstraint?.constant ?? documentWidth(
-            forEntryCount: max(orderedWindowIds.count, 1), selectedIndex: selectedIndex
-        )
-        let naturalW = metrics.panelInset * 2 + contentWidth
-        let width = max(minWidth, min(maxWidth, naturalW))
-        let height = metrics.panelHeight
+        if grid != nil {
+            if scrollView.contentView.bounds.origin != .zero {
+                scrollView.contentView.scroll(to: .zero)
+            }
+            ensureSelectedEntryVisible(index: selectedIndex, animated: false)
+            return
+        }
+        let carousel = layoutStyle == .heroCarousel
+        let limit = carousel ? min(2200, visibleFrame.width * 0.96) : 1100
+        let width = min(limit, visibleFrame.width - 30, max(carousel ? 980 : 420, documentView.frame.width + panelInset * 2))
+        let height = documentView.frame.height + panelInset * 2
 
         let targetFrame = NSRect(x: visibleFrame.midX - width / 2, y: visibleFrame.midY - height / 2,
                                  width: width, height: height)
@@ -775,30 +806,16 @@ final class WindowSwitcherPanel: NSPanel {
 
     private func setupUI() {
         contentView = effectContainer
-        let glassContainer = effectContainer as? NSGlassEffectContainerView
-        glassContainer?.spacing = 0
         effectContainer.wantsLayer = true
-        effectContainer.layer?.cornerRadius = metrics.containerCornerRadius
-        effectContainer.layer?.masksToBounds = layoutStyle != .heroCarousel
-        effectContainer.layer?.borderWidth = metrics.containerBorderWidth
-        effectContainer.layer?.borderColor = NSColor.white.withAlphaComponent(metrics.containerBorderAlpha).cgColor
-        effectContainer.layer?.shadowColor = NSColor.black.cgColor
-        effectContainer.layer?.shadowOffset = CGSize(width: 0, height: -18)
-        effectContainer.layer?.shadowRadius = 0
-        effectContainer.layer?.shadowOpacity = 0
-        effectContainer.setAccessibilityIdentifier("liquidbar.overlay.switcher")
-
-        effectContentView.translatesAutoresizingMaskIntoConstraints = false
-        effectContentView.wantsLayer = true
-        effectContentView.layer?.masksToBounds = false
-        if let glassContainer {
-            glassContainer.contentView = effectContentView
-            if effectContentView.superview == nil {
-                effectContainer.addSubview(effectContentView)
-            }
-        } else {
-            effectContainer.addSubview(effectContentView)
+        if layoutStyle == .compactShelf {
+            effectContainer.layer?.cornerRadius = GlassTokens.overlayCornerRadius
+            effectContainer.layer?.masksToBounds = true
+            effectContainer.layer?.borderWidth = 0.75
+            effectContainer.layer?.borderColor = NSColor.white.withAlphaComponent(0.12).cgColor
         }
+        effectContainer.setAccessibilityIdentifier("liquidbar.overlay.switcher")
+        effectContentView.translatesAutoresizingMaskIntoConstraints = false
+        effectContainer.addSubview(effectContentView)
         NSLayoutConstraint.activate([
             effectContentView.leadingAnchor.constraint(equalTo: effectContainer.leadingAnchor),
             effectContentView.trailingAnchor.constraint(equalTo: effectContainer.trailingAnchor),
@@ -806,8 +823,13 @@ final class WindowSwitcherPanel: NSPanel {
             effectContentView.bottomAnchor.constraint(equalTo: effectContainer.bottomAnchor),
         ])
 
-        if metrics.backdropAlpha > 0 {
-            rebuildGlassBackground()
+        if layoutStyle == .overviewGrid {
+            // Zero spacing batches drawing without merging neighboring pills.
+            pillContainer.spacing = 0
+            pillContainer.contentView = pillContent
+            documentView.addSubview(pillContainer)
+        } else if layoutStyle == .compactShelf {
+            installShelfBackground()
         }
 
         scrollView.translatesAutoresizingMaskIntoConstraints = false
@@ -820,202 +842,57 @@ final class WindowSwitcherPanel: NSPanel {
         scrollView.contentView.wantsLayer = true
         effectContentView.addSubview(scrollView)
 
-        stackView.orientation = .horizontal
-        stackView.spacing = metrics.spacing
-        stackView.alignment = layoutStyle == .heroCarousel ? .centerY : .top
-        stackView.edgeInsets = NSEdgeInsets(
-            top: 0,
-            left: metrics.contentInset,
-            bottom: 0,
-            right: metrics.contentInset
-        )
-        stackView.translatesAutoresizingMaskIntoConstraints = false
-
-        documentView.translatesAutoresizingMaskIntoConstraints = false
+        if layoutStyle == .overviewGrid {
+            scrollIndicator.wantsLayer = true
+            scrollIndicator.layer?.cornerRadius = 2
+            scrollIndicator.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.38).cgColor
+            scrollIndicator.isHidden = true
+            effectContentView.addSubview(scrollIndicator)
+            scrollView.horizontalScrollElasticity = .none
+            scrollView.contentView.postsBoundsChangedNotifications = true
+            NotificationCenter.default.addObserver(self, selector: #selector(gridScrolled),
+                name: NSView.boundsDidChangeNotification, object: scrollView.contentView)
+        }
         documentView.wantsLayer = true
-        documentView.layer?.masksToBounds = false
-        documentView.addSubview(stackView)
-        let widthConstraint = documentView.widthAnchor.constraint(equalToConstant: documentWidth(forEntryCount: 0, selectedIndex: 0))
-        documentWidthConstraint = widthConstraint
-        NSLayoutConstraint.activate([
-            stackView.leadingAnchor.constraint(equalTo: documentView.leadingAnchor),
-            stackView.trailingAnchor.constraint(equalTo: documentView.trailingAnchor),
-            stackView.topAnchor.constraint(equalTo: documentView.topAnchor),
-            stackView.bottomAnchor.constraint(equalTo: documentView.bottomAnchor),
-            widthConstraint,
-            documentView.heightAnchor.constraint(equalToConstant: metrics.documentHeight),
-        ])
         scrollView.documentView = documentView
 
         NSLayoutConstraint.activate([
-            scrollView.leadingAnchor.constraint(equalTo: effectContentView.leadingAnchor, constant: metrics.panelInset),
-            scrollView.trailingAnchor.constraint(equalTo: effectContentView.trailingAnchor, constant: -metrics.panelInset),
-            scrollView.topAnchor.constraint(equalTo: effectContentView.topAnchor, constant: metrics.panelInset),
-            scrollView.bottomAnchor.constraint(equalTo: effectContentView.bottomAnchor, constant: -metrics.panelInset),
+            scrollView.leadingAnchor.constraint(equalTo: effectContentView.leadingAnchor, constant: panelInset),
+            scrollView.trailingAnchor.constraint(equalTo: effectContentView.trailingAnchor, constant: -panelInset),
+            scrollView.topAnchor.constraint(equalTo: effectContentView.topAnchor, constant: panelInset),
+            scrollView.bottomAnchor.constraint(equalTo: effectContentView.bottomAnchor, constant: -panelInset),
         ])
     }
 
-    private func metricsForEntry(at index: Int, selectedIndex overrideSelectedIndex: Int? = nil) -> EntryMetrics {
-        let aspectRatio = orderedWindowIds.indices.contains(index)
-            ? entryAspectRatioByWindowId[orderedWindowIds[index]]
-            : nil
-        return metricsForEntry(at: index, aspectRatio: aspectRatio, selectedIndex: overrideSelectedIndex)
-    }
-
-    private func metricsForEntry(
-        at index: Int,
-        entry: Entry,
-        selectedIndex overrideSelectedIndex: Int? = nil
-    ) -> EntryMetrics {
-        metricsForEntry(at: index, aspectRatio: entry.aspectRatio, selectedIndex: overrideSelectedIndex)
-    }
-
-    private func metricsForEntry(
-        at index: Int,
-        aspectRatio: CGFloat?,
-        selectedIndex overrideSelectedIndex: Int? = nil
-    ) -> EntryMetrics {
-        let activeIndex = overrideSelectedIndex ?? selectedIndex
-        return Self.entryMetrics(
-            for: layoutStyle,
-            selected: layoutStyle == .heroCarousel && index == activeIndex,
-            aspectRatio: aspectRatio ?? Entry.fallbackAspectRatio
-        )
-    }
-
-    private static func entryMetrics(
-        for style: SwitcherLayoutStyle,
-        selected: Bool,
-        aspectRatio: CGFloat
-    ) -> EntryMetrics {
-        let layout = metrics(for: style)
-        var entry = selected ? layout.selectedEntry : layout.regularEntry
-        guard style == .heroCarousel else { return entry }
-
-        let normalizedAspect = Entry.normalizedAspectRatio(aspectRatio)
-        let thumbnailWidth = min(560, max(82, entry.thumbnailHeight * normalizedAspect))
-        entry.width = thumbnailWidth + entry.thumbnailInset * 2
-        return entry
-    }
-
-    private static func metrics(for style: SwitcherLayoutStyle) -> LayoutMetrics {
-        switch style {
-        case .compactShelf:
-            let entry = EntryMetrics(
-                width: 170,
-                height: 156,
-                thumbnailHeight: 92,
-                iconSize: 20,
-                titleFontSize: 13,
-                subtitleFontSize: 11,
-                thumbnailInset: 10,
-                textGap: 8,
-                cardCornerRadius: 12,
-                thumbnailCornerRadius: 8,
-                scale: 1
-            )
-            return LayoutMetrics(
-                regularEntry: entry,
-                selectedEntry: entry,
-                documentHeight: 156,
-                spacing: 10,
-                panelInset: 12,
-                contentInset: 0,
-                backdropAlpha: 1,
-                containerBorderAlpha: 0.12,
-                containerBorderWidth: 0.75,
-                containerCornerRadius: GlassTokens.overlayCornerRadius,
-                minPanelWidth: 420,
-                maxPanelWidth: 1100,
-                maxVisibleWidthFraction: 1.0
-            )
-
-        case .heroCarousel:
-            let regular = EntryMetrics(
-                width: 500,
-                height: 344,
-                thumbnailHeight: 260,
-                iconSize: 28,
-                titleFontSize: 15,
-                subtitleFontSize: 12,
-                thumbnailInset: 14,
-                textGap: 10,
-                cardCornerRadius: 24,
-                thumbnailCornerRadius: 16,
-                scale: 1
-            )
-            return LayoutMetrics(
-                regularEntry: regular,
-                selectedEntry: EntryMetrics(
-                    width: regular.width,
-                    height: regular.height,
-                    thumbnailHeight: regular.thumbnailHeight,
-                    iconSize: regular.iconSize,
-                    titleFontSize: regular.titleFontSize,
-                    subtitleFontSize: regular.subtitleFontSize,
-                    thumbnailInset: regular.thumbnailInset,
-                    textGap: regular.textGap,
-                    cardCornerRadius: 26,
-                    thumbnailCornerRadius: 18,
-                    scale: 1.07
-                ),
-                documentHeight: 420,
-                spacing: 24,
-                panelInset: 16,
-                contentInset: 26,
-                backdropAlpha: 0,
-                containerBorderAlpha: 0,
-                containerBorderWidth: 0,
-                containerCornerRadius: 0,
-                minPanelWidth: 980,
-                maxPanelWidth: 2200,
-                maxVisibleWidthFraction: 0.96
-            )
-        }
-    }
-
-    private func documentWidth(forEntryCount count: Int, selectedIndex: Int) -> CGFloat {
-        guard count > 0 else { return 0 }
-        let boundedSelected = min(max(selectedIndex, 0), count - 1)
-        let entryWidth = (0..<count).reduce(CGFloat(0)) { partial, index in
-            partial + metricsForEntry(at: index, selectedIndex: boundedSelected).width
-        }
-        return entryWidth + CGFloat(max(count - 1, 0)) * metrics.spacing + metrics.contentInset * 2
-    }
-
-    private func rebuildGlassBackground() {
-        for v in effectContentView.subviews where v !== scrollView {
-            v.removeFromSuperview()
-        }
-
+    // Read the test override once per panel, not once per glass surface.
+    private lazy var testLuma: CGFloat? = {
         let env = ProcessInfo.processInfo.environment
-        let reduceTransparency = SystemAccessibilityPreferences.reduceTransparency
-        let testLuma: CGFloat? = {
-            guard env["LIQUIDBAR_TEST_SOLID_BACKGROUND"] == "1" else { return nil }
-            let luma = Double(env["LIQUIDBAR_TEST_SOLID_BG_LUMA"] ?? "") ?? 0.12
-            return CGFloat(max(0.0, min(1.0, luma)))
-        }()
+        guard env["LIQUIDBAR_TEST_SOLID_BACKGROUND"] == "1" else { return nil }
+        let luma = Double(env["LIQUIDBAR_TEST_SOLID_BG_LUMA"] ?? "") ?? 0.12
+        return CGFloat(max(0.0, min(1.0, luma)))
+    }()
 
-        let surface = GlassSurfaceFactory.makeBackground(
+    private func makeGlassBackground(radius: CGFloat) -> NSView {
+        let view = GlassSurfaceFactory.makeBackground(
             kind: .preview,
-            style: glassStyle,
-            reduceTransparency: reduceTransparency,
+            style: layoutStyle == .overviewGrid ? .publicRegular : glassStyle,
+            reduceTransparency: SystemAccessibilityPreferences.reduceTransparency,
             testSolidBackgroundLuma: testLuma,
-            cornerRadiusOverride: metrics.containerCornerRadius
-        )
-        let bg = surface.view
-        usesSharedGlassBackground = true
-        if let glass = bg as? NSGlassEffectView, layoutStyle == .heroCarousel {
-            glass.tintColor = NSColor.white.withAlphaComponent(0.05)
+            cornerRadiusOverride: radius
+        ).view
+        #if compiler(>=6.4)
+        if #available(macOS 27, *), layoutStyle == .overviewGrid, let glass = view as? NSGlassEffectView {
+            glass.effectIsInteractive = !SystemAccessibilityPreferences.reduceMotion
         }
+        #endif
+        return view
+    }
 
+    private func installShelfBackground() {
+        let bg = makeGlassBackground(radius: GlassTokens.overlayCornerRadius)
+        usesSharedGlassBackground = true
         bg.translatesAutoresizingMaskIntoConstraints = false
-        bg.alphaValue = metrics.backdropAlpha
-        if scrollView.superview === effectContentView {
-            effectContentView.addSubview(bg, positioned: .below, relativeTo: scrollView)
-        } else {
-            effectContentView.addSubview(bg)
-        }
+        effectContentView.addSubview(bg)
         NSLayoutConstraint.activate([
             bg.leadingAnchor.constraint(equalTo: effectContentView.leadingAnchor),
             bg.trailingAnchor.constraint(equalTo: effectContentView.trailingAnchor),
@@ -1031,31 +908,25 @@ final class WindowSwitcherPanel: NSPanel {
             return
         }
 
-        if !animated {
-            contentView?.layoutSubtreeIfNeeded()
-            effectContainer.layoutSubtreeIfNeeded()
-            scrollView.layoutSubtreeIfNeeded()
-            document.layoutSubtreeIfNeeded()
+        if !animated { contentView?.layoutSubtreeIfNeeded() }
+        if let grid {
+            let target = grid.frames[index]
+            if !scrollView.documentVisibleRect.contains(target) {
+                document.scrollToVisible(target)
+            }
+            if !animated {
+                updateVisiblePills()
+                updateScrollIndicator()
+            }
+            return
         }
-
-        let target = view.visualFrame(in: document).insetBy(dx: -10, dy: 0)
+        let target = view.frame.insetBy(dx: -10, dy: 0)
         let visible = scrollView.documentVisibleRect
         guard visible.width > 0, document.bounds.width > visible.width else { return }
-
-        var targetX: CGFloat
-        if layoutStyle == .heroCarousel {
-            targetX = target.midX - visible.width / 2
-        } else {
-            targetX = visible.origin.x
-            let comfortInset = min(80, max(0, visible.width * 0.18))
-            let comfortVisible = visible.insetBy(dx: comfortInset, dy: 0)
-            if target.minX < comfortVisible.minX || target.maxX > comfortVisible.maxX {
-                targetX = target.midX - visible.width / 2
-            } else {
-                return
-            }
-        }
-
+        let comfortInset = min(80, max(0, visible.width * 0.18))
+        let comfortVisible = visible.insetBy(dx: comfortInset, dy: 0)
+        guard layoutStyle == .heroCarousel || target.minX < comfortVisible.minX || target.maxX > comfortVisible.maxX else { return }
+        var targetX = target.midX - visible.width / 2
         let maxX = max(0, document.bounds.width - visible.width)
         targetX = min(max(0, targetX), maxX)
         guard abs(targetX - visible.origin.x) > 0.5 else { return }
@@ -1449,16 +1320,12 @@ final class WindowSwitcherPanel: NSPanel {
         return view.convert(view.bounds, to: document)
     }
 
-    func debugEntryVisualFrame(windowId: UInt32) -> NSRect? {
-        contentView?.layoutSubtreeIfNeeded()
-        effectContainer.layoutSubtreeIfNeeded()
-        scrollView.layoutSubtreeIfNeeded()
-        scrollView.documentView?.layoutSubtreeIfNeeded()
-        guard let view = entryViews[windowId],
-              let document = scrollView.documentView else {
-            return nil
-        }
-        return view.debugVisualFrame(in: document)
+    func debugGridStyle(windowId: UInt32) -> (image: CGRect, outline: CGRect, hasFill: Bool, singleLine: Bool)? {
+        entryViews[windowId]?.debugGridStyle()
+    }
+
+    var debugScrollIndicator: CGRect? {
+        scrollIndicator.isHidden ? nil : scrollIndicator.frame
     }
 
     func debugHasHorizontalScroller() -> Bool {
@@ -1473,7 +1340,7 @@ final class WindowSwitcherPanel: NSPanel {
         entryViews[windowId]?.debugSetHovered(hovered)
     }
 
-    func debugEntryVisualState(windowId: UInt32) -> (borderWidth: CGFloat, selectionOpacity: Float, hoverOpacity: Float, scale: CGFloat, backgroundAlpha: CGFloat, footerBottomAlpha: CGFloat)? {
+    func debugEntryVisualState(windowId: UInt32) -> (borderWidth: CGFloat, selectionOpacity: Float, hoverOpacity: Float)? {
         entryViews[windowId]?.debugVisualState()
     }
 
@@ -1482,9 +1349,19 @@ final class WindowSwitcherPanel: NSPanel {
         return ObjectIdentifier(view)
     }
 
-    func debugEntryUsesSystemGlass(windowId: UInt32) -> Bool {
-        entryViews[windowId]?.debugUsesSystemGlass() ?? false
+    var debugPillFrames: [CGRect] {
+        pillContent.subviews.map { $0.convert($0.bounds, to: documentView) }
     }
+
+    var debugPillCount: Int { pillViews.count }
+
+    var debugRegularGlassCount: Int {
+        pillContent.subviews.compactMap { $0 as? NSGlassEffectView }.filter {
+            $0.style == .regular && $0.tintColor == nil
+        }.count
+    }
+
+    func debugScale(windowId: UInt32) -> CGFloat? { entryViews[windowId]?.layer?.transform.m11 }
 
     func debugUsesSharedGlassBackground() -> Bool {
         usesSharedGlassBackground
@@ -1510,19 +1387,5 @@ final class WindowSwitcherPanel: NSPanel {
             && buttonsHidden
     }
 
-    func debugSurfaceState() -> (panelHeight: CGFloat, documentHeight: CGFloat, backdropAlpha: CGFloat, borderAlpha: CGFloat, borderWidth: CGFloat, contentInset: CGFloat, shadow: Bool, maxVisibleWidthFraction: CGFloat, maxPanelWidth: CGFloat, cornerRadius: CGFloat) {
-        (
-            metrics.panelHeight,
-            metrics.documentHeight,
-            metrics.backdropAlpha,
-            metrics.containerBorderAlpha,
-            metrics.containerBorderWidth,
-            metrics.contentInset,
-            hasShadow,
-            metrics.maxVisibleWidthFraction,
-            metrics.maxPanelWidth,
-            metrics.containerCornerRadius
-        )
-    }
     #endif
 }
