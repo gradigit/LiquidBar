@@ -304,16 +304,17 @@ animation path for baseline comparisons. `spring` uses the compositor transform
 path and remains an explicit experimental mode until it is stable across
 repeated live runs.
 
-Live Cmd-Tab sessions intentionally do not start active `switcher` thumbnail
-captures while the modifier is held. They use memory-only cached/prewarmed
-thumbnails during traversal and defer prewarm work after close, so
-ScreenCaptureKit does not compete with the animation.
+Cmd-Tab opens from memory-only cached or prewarmed thumbnails. The default
+grid uses app icons while previews load. After 450 ms without traversal or
+scrolling it requests missing visible thumbnails, prioritizing the selection
+and limiting the batch to 24. Closing invalidates pending work. The compact
+shelf keeps its cache-only behavior while the modifier is held.
 After the close delay, the last selected window gets one opportunity to
 fill a missing thumbnail, even outside the normal first eight. Requests for
 the same window and tier coalesce. There is no periodic retry for idle windows.
 
-Because prewarm is the only source of switcher thumbnails, its cadence sets most
-of LiquidBar's background ScreenCaptureKit load (visible as `replayd` CPU). A
+Prewarm cadence controls background ScreenCaptureKit load (visible as
+`replayd` CPU). A
 prewarm pass runs immediately when the set of switchable windows changes, and at
 most every 15 seconds when only focus order, selection, or window sizes change;
 it does nothing while the window set is idle. Each pass re-captures a window only

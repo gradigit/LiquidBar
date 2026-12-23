@@ -101,8 +101,8 @@ entries and queued prewarm work. Do not add disk thumbnail persistence because
 captured windows can contain private content.
 
 An open switcher can display prewarm results that arrive after its first
-paint. The session token and producer generation guard delivery. Holding the
-shortcut does not start extra captures. Cache insertion checks the affected
+paint. The session token and producer generation guard delivery. The grid
+can also fill missing visible previews after traversal pauses. Cache insertion checks the affected
 tier and last-good budgets, sorting only when eviction is necessary. Stable
 inventory polls skip pruning unless new work arrived outside the live set.
 The event loop's live inventory controls image eviction. A window can disappear
@@ -138,8 +138,32 @@ not focus order.
 
 `WindowStateStore` shares ordered and logically deduplicated snapshots across
 readers. Changes to the window map or order invalidate both, including geometry
-updates that alone do not trigger a bar repaint. The switcher applies only
-the changes in card order and reuses views for windows that move.
+updates that alone do not trigger a bar repaint. The switcher reuses views
+by window ID. `UI/SwitcherGrid.swift` lays out the default overview in MRU
+order. It sizes the panel to the rows and columns in use, up to 87% of the
+visible width and 82% of the visible height. Each visible preview and caption
+sit on their own untinted, regular AppKit glass surface, independent of the bar's
+glass style. The grid follows the configured appearance and uses system label
+colors. The outer corner radius is the preview radius plus the 7-point inset.
+Reduce Transparency retains the standard material fallback.
+The grid centers each row with 12-point transparent gaps. Cards share a height
+and fit their window proportions, with a 144-point minimum for captions. Only
+the widest cards shrink on overflow. The preview stays uncropped, and vertical
+arrows follow the nearest center. Layout is reused until the screen frame or
+ordered window aspect ratios change, including when thumbnails arrive. A glass
+container batches the backgrounds at zero spacing. Scrolling only updates the
+glass pool when the intersecting rows change. Detach unused surfaces because
+hidden surfaces can still contribute to the composite. The outline follows the
+selected image. A position indicator appears in the right margin on overflow.
+Run `scripts/check_headless.sh --switcher-perf` for optimized AppKit timings
+with synthetic cached previews. These exclude window lookup, capture and
+onscreen compositing.
+
+General preferences expose three `switcher_layout_style` choices. The default
+`overview_grid` is the grid. The original `hero_carousel` value selects the
+horizontal Classic Carousel with aspect-sized previews, centered scrolling
+and 1.07x selection zoom. The `compact_shelf` layout retains its shared
+background. Changing layouts invalidates the panel and prewarm state.
 
 Accessibility APIs are used for permission-gated window focus, close, minimize,
 unminimize, and window adjustment operations. Core Graphics is used for window

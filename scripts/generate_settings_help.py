@@ -50,6 +50,8 @@ TIPS = [
      "Cmd-Tab을 앱이 아니라 모든 윈도우를 보여 주는 LiquidBar 전환기로 바꿉니다. 입력 모니터링 권한이 필요합니다."),
     ("Show window thumbnails in the switcher", "Show a picture of each window in the switcher. Needs Screen Recording.",
      "전환기에 각 윈도우의 미리보기 이미지를 표시합니다. 화면 기록 권한이 필요합니다."),
+    ("Switcher Layout:", "Show a grid, a horizontal carousel that enlarges the selected preview, or a compact row.",
+     "그리드, 선택한 미리보기를 확대하는 가로 캐러셀, 작은 카드 한 줄 중에서 선택합니다."),
     ("Switcher Hotkey:", "The shortcut that opens the switcher. Keep holding the modifier and press the key again to move through windows.",
      "전환기를 여는 단축키입니다. 보조 키를 누른 채 키를 다시 누르면 다음 윈도우로 이동합니다."),
     ("Switcher Windows:", "List windows from every display, or only from the display you are working on.",

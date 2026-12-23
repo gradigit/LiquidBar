@@ -16,13 +16,22 @@ struct ConfigUnknownValueTests {
         return try #require(try JSONSerialization.jsonObject(with: encoder.encode(config)) as? [String: Any])
     }
 
+    /// The grid became the default in v2.1.0. Earlier versions saved the carousel on
+    /// first launch, and updating must not change anyone's switcher.
+    @Test func aSavedCarouselOutlivesTheGridDefault() throws {
+        var object = try encoded(Config())
+        #expect(try decode(object).switcherLayoutStyle == .overviewGrid)
+        object["switcher_layout_style"] = "hero_carousel"
+        #expect(try decode(object).switcherLayoutStyle == .heroCarousel)
+    }
+
     @Test func anUnknownOptionKeepsEveryOtherSetting() throws {
         var config = Config()
         config.showDesktopBadge = true
         config.groupByApp = false
         var object = try encoded(config)
         // Written by a newer build with a switcher style this version lacks.
-        object["switcher_layout_style"] = "overview_grid"
+        object["switcher_layout_style"] = "a_later_layout"
         object["bar_style"] = 42
 
         let loaded = try decode(object)

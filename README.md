@@ -100,11 +100,16 @@ LiquidBar is for users who want:
 
 ### Cmd-Tab, But Window-First
 
-![LiquidBar Cmd-Tab switcher animation](Assets/Screenshots/cmd-tab-switcher.gif)
+Hold Cmd and press Tab to see up to 24 window previews in a grid sized
+to your display. Tab follows recent use, Shift-Tab reverses direction, and
+the arrow keys move between previews. Release Cmd or click to switch.
+The grid scrolls vertically when more windows are open.
 
-LiquidBar turns Cmd-Tab into a window switcher: large thumbnails, MRU
-back-and-forth behavior, Cmd-Shift-Tab reverse traversal, click-to-select, and
-aspect-aware cards for wide, square, and portrait windows.
+In **Preferences > General > Switcher Layout**, choose **Classic Carousel**
+for the original horizontal row with a larger selected preview. Choose
+**Overview Grid** to return to the grid or **Compact Shelf** for small cards.
+
+![The Classic Carousel layout of the LiquidBar Cmd-Tab switcher](Assets/Screenshots/cmd-tab-switcher.gif)
 
 ### A Taskbar That Belongs On macOS
 
@@ -329,7 +334,7 @@ LIQUIDBAR_CREATE_DMG=1 LIQUIDBAR_CREATE_ZIP=0 ./scripts/build_release_app.sh
 open build/release/LiquidBar.app
 ```
 
-The release builder can produce `build/release/LiquidBar-2.0.5.dmg`. Official
+The release builder can produce `build/release/LiquidBar-2.1.0.dmg`. Official
 releases are signed with LiquidBar's own certificate, not an Apple one, so macOS
 Gatekeeper warns about a manual download. See `docs/RELEASE.md`.
 
@@ -406,9 +411,10 @@ codesign --verify --deep --strict -R='identifier "com.gradigit.LiquidBar" and ce
 
 ## Status
 
-The current release is `v2.0.5`, which removes freezes and lets you reorder a
-full bar. See the [v2.0.5 release notes](docs/RELEASE_NOTES_v2.0.5.md). `v2.0.4`
-keeps minimized windows on the bar, dimmed. `v2.0.3`
+The current release is `v2.1.0`, which adds a window grid to Cmd-Tab and a setting
+to choose between it and the carousel. See the
+[v2.1.0 release notes](docs/RELEASE_NOTES_v2.1.0.md). `v2.0.5` removes freezes and
+lets you reorder a full bar. `v2.0.4` keeps minimized windows on the bar, dimmed. `v2.0.3`
 installs updates by itself and keeps your permissions across them. `v2.0.0` added
 LiquidScope, window management (commands, zones and the zone editor, workspaces
 and desktop layouts), bar scaling for dense displays, instant closing animations

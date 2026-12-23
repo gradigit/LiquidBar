@@ -3724,15 +3724,24 @@ final class EventLoop {
         switcherSession.configure(usesReleaseCommit: shortcut.requiresCGEventTap)
 
         if hotkeyMonitor == nil {
-            hotkeyMonitor = HotkeyMonitor(shouldHandleEventTapPress: { [weak self] in
+            hotkeyMonitor = HotkeyMonitor(shouldHandleEventTapPress: { [weak self] isArrow in
                 guard let self else { return false }
                 return MainActor.assumeIsolated {
-                    self.shouldHandleSwitcherHotkeyPressFastPath()
+                    if isArrow {
+                        return self.switcherSession.canCommitOnRelease() && self.switcherPanel?.isVisible == true
+                            && self.switcherPanel?.layoutStyle == .overviewGrid && !self.switcherEntries.isEmpty
+                    }
+                    return self.shouldHandleSwitcherHotkeyPressFastPath()
                 }
             }, onPress: { [weak self] context in
                 guard let self else { return false }
                 return MainActor.assumeIsolated {
-                    self.handleSwitcherHotkeyPressed(direction: context.isReverse ? -1 : 1)
+                    if let arrow = context.arrowKey {
+                        guard self.switcherSession.canCommitOnRelease() else { return false }
+                        self.moveSwitcherSelection(arrow: arrow)
+                        return true
+                    }
+                    return self.handleSwitcherHotkeyPressed(direction: context.isReverse ? -1 : 1)
                 }
             }, onRelease: { [weak self] in
                 guard let self else { return }
@@ -4130,8 +4139,13 @@ final class EventLoop {
         panel.update(
             entries: makeSwitcherPanelEntries(windows: switcherEntries, selectedIndex: switcherSelectedIndex),
             selectedIndex: switcherSelectedIndex,
-            ensureSelectedVisible: false
+            ensureSelectedVisible: false,
+            visibleFrame: targetScreen?.visibleFrame
         )
+        panel.onGridScroll = { [weak self] in
+            guard let self, self.switcherSession.isCurrentToken(sessionToken) else { return }
+            self.scheduleSwitcherThumbnailCapture(sessionToken: sessionToken)
+        }
 
         panel.show(on: targetScreen)
 
@@ -4199,7 +4213,7 @@ final class EventLoop {
 
     private func captureSwitcherThumbnails(sessionToken: UInt64, targetScreen: NSScreen?) {
         let fallbackScale = targetScreen?.backingScaleFactor ?? 2.0
-        let indices = Self.switcherThumbnailIndices(
+        let indices = switcherPanel?.missingGridThumbnails() ?? Self.switcherThumbnailIndices(
             count: switcherEntries.count,
             selectedIndex: switcherSelectedIndex
         )
@@ -4267,7 +4281,8 @@ final class EventLoop {
             guard Self.shouldRunSwitcherThumbnailCapture(
                 sessionIsCurrent: self.switcherSession.isCurrentToken(sessionToken),
                 panelVisible: self.switcherPanel?.isVisible == true,
-                releaseCommitActive: self.switcherSession.canCommitOnRelease()
+                releaseCommitActive: self.switcherSession.canCommitOnRelease(),
+                layout: self.config.switcherLayoutStyle
             ) else {
                 return
             }
@@ -4283,9 +4298,10 @@ final class EventLoop {
     nonisolated static func shouldRunSwitcherThumbnailCapture(
         sessionIsCurrent: Bool,
         panelVisible: Bool,
-        releaseCommitActive: Bool
+        releaseCommitActive: Bool,
+        layout: SwitcherLayoutStyle
     ) -> Bool {
-        sessionIsCurrent && panelVisible && !releaseCommitActive
+        sessionIsCurrent && panelVisible && (!releaseCommitActive || layout == .overviewGrid)
     }
 
     nonisolated static func switcherThumbnailIndices(
@@ -4401,6 +4417,18 @@ final class EventLoop {
         hideSwitcher(commitSelection: true)
     }
 
+    private func moveSwitcherSelection(arrow: UInt16) {
+        let direction = arrow == 123 || arrow == 126 ? -1 : 1
+        if arrow == 125 || arrow == 126,
+           let next = switcherPanel?.verticalNeighbor(of: switcherSelectedIndex, direction: direction) {
+            switcherSelectedIndex = next
+            scheduleSwitcherSelectionVisualUpdate(sessionToken: switcherSession.token)
+        } else {
+            cycleSwitcherSelection(direction: direction)
+        }
+        scheduleSwitcherCommit(primary: switcherSession.shouldSchedulePrimaryCommit)
+    }
+
     private func handleSwitcherLocalEvent(_ event: NSEvent) -> Bool {
         guard !switcherEntries.isEmpty, switcherPanel?.isVisible == true else { return false }
 
@@ -4413,14 +4441,8 @@ final class EventLoop {
                 scheduleSwitcherCommit(primary: switcherSession.shouldSchedulePrimaryCommit)
                 return true
 
-            case 123, 126: // left/up
-                cycleSwitcherSelection(direction: -1)
-                scheduleSwitcherCommit(primary: switcherSession.shouldSchedulePrimaryCommit)
-                return true
-
-            case 124, 125: // right/down
-                cycleSwitcherSelection(direction: 1)
-                scheduleSwitcherCommit(primary: switcherSession.shouldSchedulePrimaryCommit)
+            case 123...126:
+                moveSwitcherSelection(arrow: event.keyCode)
                 return true
 
             case 36, 76, 49: // return/enter/space
@@ -5907,7 +5929,8 @@ final class EventLoop {
         hideSwitcher(commitSelection: false)
         let previousConfig = config
         config = Config.load(fallback: previousConfig)
-        if config.switcherThumbnailsEnabled != previousConfig.switcherThumbnailsEnabled {
+        if config.switcherThumbnailsEnabled != previousConfig.switcherThumbnailsEnabled ||
+            config.switcherLayoutStyle != previousConfig.switcherLayoutStyle {
             switcherPrewarmWorkItem?.cancel()
             switcherPrewarmWorkItem = nil
             switcherPrewarmSignature = ""

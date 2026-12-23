@@ -18,6 +18,7 @@
 "Keep an overlay open while the pointer travels from the bar to it, so a diagonal move does not close it." = "Keep an overlay open while the pointer travels from the bar to it, so a diagonal move does not close it.";
 "Replace Cmd-Tab with LiquidBar's switcher, which lists every window instead of every app. Needs Input Monitoring." = "Replace Cmd-Tab with LiquidBar's switcher, which lists every window instead of every app. Needs Input Monitoring.";
 "Show a picture of each window in the switcher. Needs Screen Recording." = "Show a picture of each window in the switcher. Needs Screen Recording.";
+"Show a grid, a horizontal carousel that enlarges the selected preview, or a compact row." = "Show a grid, a horizontal carousel that enlarges the selected preview, or a compact row.";
 "The shortcut that opens the switcher. Keep holding the modifier and press the key again to move through windows." = "The shortcut that opens the switcher. Keep holding the modifier and press the key again to move through windows.";
 "List windows from every display, or only from the display you are working on." = "List windows from every display, or only from the display you are working on.";
 "What scrolling over the bar does: step through windows, hide or show the bar, change the volume, or nothing." = "What scrolling over the bar does: step through windows, hide or show the bar, change the volume, or nothing.";

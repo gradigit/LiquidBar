@@ -23,6 +23,7 @@ extension SettingsHelp {
         "Enable hover intent guard": "Keep an overlay open while the pointer travels from the bar to it, so a diagonal move does not close it.",
         "Enable keyboard switcher overlay": "Replace Cmd-Tab with LiquidBar's switcher, which lists every window instead of every app. Needs Input Monitoring.",
         "Show window thumbnails in the switcher": "Show a picture of each window in the switcher. Needs Screen Recording.",
+        "Switcher Layout:": "Show a grid, a horizontal carousel that enlarges the selected preview, or a compact row.",
         "Switcher Hotkey:": "The shortcut that opens the switcher. Keep holding the modifier and press the key again to move through windows.",
         "Switcher Windows:": "List windows from every display, or only from the display you are working on.",
         "Scroll Wheel:": "What scrolling over the bar does: step through windows, hide or show the bar, change the volume, or nothing.",

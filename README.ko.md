@@ -103,11 +103,16 @@ LiquidBar는 이런 사용자를 위해 만들어졌습니다.
 
 ### 윈도우 중심 Cmd-Tab
 
-![LiquidBar Cmd-Tab 전환기 애니메이션](Assets/Screenshots/cmd-tab-switcher.gif)
+Cmd를 누른 채 Tab을 누르면 화면 크기에 맞춰 최대 24개의 윈도우 미리보기가
+격자로 표시됩니다. Tab으로 최근 사용 순서대로, Shift-Tab으로 역순으로 이동합니다.
+방향키로 미리보기를 선택할 수도 있습니다. Cmd를 놓거나 미리보기를 클릭하면 해당
+윈도우로 전환됩니다. 윈도우가 더 많으면 세로로 스크롤할 수 있습니다.
 
-LiquidBar는 `Cmd-Tab`을 앱 전환기가 아니라 윈도우 전환기로 바꿉니다. 큰 썸네일,
-최근 사용 순서(MRU) 기반 왕복 전환, `Cmd-Shift-Tab` 역방향 이동, 클릭 선택,
-그리고 가로형, 정사각형, 세로형 윈도우에 맞춰지는 카드 레이아웃을 지원합니다.
+**설정 > 일반 > 전환기 레이아웃**에서 **클래식 캐러셀**을 선택하면 예전처럼
+미리보기가 가로 한 줄로 표시되고 선택한 윈도우가 확대됩니다. **그리드**로
+돌아가거나 작은 카드로 구성된 **컴팩트 선반**을 선택할 수도 있습니다.
+
+![LiquidBar Cmd-Tab 전환기의 클래식 캐러셀 레이아웃](Assets/Screenshots/cmd-tab-switcher.gif)
 
 ### macOS에 어울리는 작업 표시줄
 
@@ -331,7 +336,7 @@ LIQUIDBAR_CREATE_DMG=1 LIQUIDBAR_CREATE_ZIP=0 ./scripts/build_release_app.sh
 open build/release/LiquidBar.app
 ```
 
-릴리스 빌더는 `build/release/LiquidBar-2.0.5.dmg`를 만들 수 있습니다. 공식 릴리스는
+릴리스 빌더는 `build/release/LiquidBar-2.1.0.dmg`를 만들 수 있습니다. 공식 릴리스는
 Apple 인증서가 아닌 LiquidBar 자체 인증서로 서명하므로, 직접 다운로드하면 macOS
 Gatekeeper 경고가 표시됩니다. 자세한 내용은 `docs/RELEASE.md`를 참고하세요.
 
@@ -409,8 +414,9 @@ codesign --verify --deep --strict -R='identifier "com.gradigit.LiquidBar" and ce
 
 ## 상태
 
-현재 릴리스는 `v2.0.5`입니다. 멈칫거림을 없애고, 작업 표시줄이 가득 차도 항목 순서를
-바꿀 수 있습니다. [v2.0.5 릴리스 노트](docs/RELEASE_NOTES_v2.0.5.ko.md)를 참고하세요.
+현재 릴리스는 `v2.1.0`입니다. Cmd-Tab에 윈도우 그리드가 추가되고, 그리드와 캐러셀 중에서
+고를 수 있습니다. [v2.1.0 릴리스 노트](docs/RELEASE_NOTES_v2.1.0.ko.md)를 참고하세요.
+`v2.0.5`부터는 멈칫거림이 줄고, 작업 표시줄이 가득 차도 항목 순서를 바꿀 수 있습니다.
 `v2.0.4`부터는 최소화한 윈도우가 작업 표시줄에 흐리게 남습니다. `v2.0.3`부터는 앱이
 업데이트를 직접 설치하고 권한도 유지합니다. `v2.0.0`은 LiquidScope, 윈도우 관리(명령, 영역과 영역 편집기,
 워크스페이스와 데스크탑 레이아웃), 고밀도 디스플레이용 작업 표시줄 배율, 즉시

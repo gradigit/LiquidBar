@@ -43,9 +43,9 @@ case "$DIRECTION" in
     ;;
 esac
 case "$SWITCHER_LAYOUT" in
-  compact_shelf|hero_carousel) ;;
+  compact_shelf|hero_carousel|overview_grid) ;;
   *)
-    echo "error: LIQUIDBAR_SWITCHER_LAYOUT must be compact_shelf or hero_carousel" >&2
+    echo "error: LIQUIDBAR_SWITCHER_LAYOUT must be compact_shelf, hero_carousel or overview_grid" >&2
     exit 2
     ;;
 esac

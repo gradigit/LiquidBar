@@ -390,6 +390,11 @@ enum HeadlessChecks {
 
     @MainActor static func main() throws {
         precondition(NSApp == nil)
+        if CommandLine.arguments.contains("--switcher-perf") {
+            NSApplication.shared.setActivationPolicy(.prohibited)
+            try checkSwitcherGrid(URL(fileURLWithPath: CommandLine.arguments[1]))
+            return
+        }
         if CommandLine.arguments.contains("--finder-inventory") {
             try checkFinderInventory()
             return
@@ -752,9 +757,312 @@ enum HeadlessChecks {
         print("PASS zone glass reuse, exact placement, dense grid, reduced transparency. Offscreen selection ms", elapsed)
     }
 
+    @MainActor static func checkSwitcherGrid(_ output: URL) throws {
+        let panel = WindowSwitcherPanel(theme: .dark, glassStyle: .publicClear)
+        defer { panel.close() }
+        let area = CGRect(x: 0, y: 0, width: 1710, height: 1074)
+        var entries = (1...53).map { id in
+            WindowSwitcherPanel.Entry(windowId: UInt32(id), title: "Window \(id)", appName: "Example",
+                                      icon: nil, thumbnail: nil, isDimmed: false)
+        }
+        for size in [CGSize(width: 1280, height: 720), area.size, CGSize(width: 1080, height: 1920),
+                     CGSize(width: 3440, height: 1400)] {
+            let screen = CGRect(origin: CGPoint(x: -size.width, y: 120), size: size)
+            for count in [0, 1, 2, 4, 9, 12, 18, 24, 53] {
+                let grid = SwitcherGrid(visibleFrame: screen, aspects: Array(repeating: 1.78, count: count))
+                precondition(screen.contains(grid.panel) && grid.frames.count == count)
+                precondition(grid.panel.width <= size.width * 0.87 && grid.panel.height <= size.height * 0.82)
+                if size == area.size && count == 4 {
+                    precondition(grid.panel.width < area.width * 0.65 && grid.panel.height < area.height * 0.65)
+                    print("Four windows: \(grid.panel.size)")
+                }
+                let page = CGRect(origin: .zero, size: grid.panel.insetBy(dx: SwitcherGrid.inset, dy: SwitcherGrid.inset).size)
+                let visible = grid.frames.filter { page.contains($0) }.count
+                precondition(visible <= 24 && visible >= min(count, 12))
+                for (index, frame) in grid.frames.enumerated() {
+                    precondition(CGRect(origin: .zero, size: grid.documentSize).contains(frame))
+                    precondition(!grid.frames.prefix(index).contains { $0.intersects(frame) })
+                }
+                if count == 53 {
+                    print("Grid \(size): \(visible) visible, \(grid.columns) columns")
+                    // Compare the bounded lookup with a full scan during partial
+                    // scrolling, including subpixel positions and the last page.
+                    let bottom = grid.documentSize.height - page.height
+                    for y in Array(stride(from: CGFloat.zero, through: bottom, by: 3.5)) + [bottom] {
+                        let viewport = page.offsetBy(dx: 0, dy: y)
+                        let expected = grid.frames.indices.filter { viewport.intersects(grid.frames[$0]) }
+                        precondition(grid.visibleIndices(in: viewport).elementsEqual(expected))
+                    }
+                }
+            }
+        }
+        let mixed = SwitcherGrid(visibleFrame: area, aspects: Array(repeating: [CGFloat(0.34), 2.35, 2.35], count: 8).flatMap { $0 })
+        precondition(mixed.frames.first?.width == SwitcherGrid.minimumWidth)
+        for (index, frame) in mixed.frames.enumerated() {
+            precondition(frame.maxX <= mixed.documentSize.width && frame.width >= SwitcherGrid.minimumWidth)
+            if index % mixed.columns != 0 { precondition(frame.minX - mixed.frames[index - 1].maxX == SwitcherGrid.gap) }
+        }
+        let shortcut = HotkeyShortcut.parse("cmd+tab")
+        func down(active: Bool, visible: Bool, flags: CGEventFlags = .maskCommand) -> HotkeyMonitor.EventTapDecision {
+            HotkeyMonitor.eventTapDecision(context: .init(type: .keyDown, keyCode: 125, flags: flags,
+                shortcut: shortcut, sessionActive: active), shouldHandleMatchedPress: true, gridVisible: visible)
+        }
+        precondition(down(active: false, visible: true) == .passThrough)
+        precondition(down(active: true, visible: false) == .passThrough)
+        precondition(down(active: true, visible: true, flags: [.maskCommand, .maskAlternate]) == .passThrough)
+        precondition(down(active: true, visible: true) == .swallowMatchedPress(.init(isReverse: false, arrowKey: 125)))
+        entries[1].icon = NSImage(size: CGSize(width: 32, height: 32))
+        panel.update(entries: entries, selectedIndex: 1, visibleFrame: area)
+        precondition(panel.debugThumbnailImage(windowId: 2) === entries[1].icon)
+        let usesGlass = !SystemAccessibilityPreferences.reduceTransparency &&
+            ProcessInfo.processInfo.environment["LIQUIDBAR_TEST_SOLID_BACKGROUND"] != "1"
+        func checkPills(_ entries: [WindowSwitcherPanel.Entry]) {
+            let visible = panel.debugDocumentVisibleRect()
+            let expected = entries.compactMap { panel.debugEntryFrame(windowId: $0.windowId) }.filter { visible.intersects($0) }
+            let frames = panel.debugPillFrames
+            precondition(frames == expected, "Pill layout: \(frames.prefix(2)), expected \(expected.prefix(2)), counts \(frames.count)/\(expected.count)")
+            precondition(!panel.debugUsesSharedGlassBackground() && panel.backgroundColor.alphaComponent == 0)
+            precondition(!panel.hasShadow && panel.contentView?.layer?.borderWidth == 0)
+            precondition(panel.debugRegularGlassCount == (usesGlass ? frames.count : 0))
+        }
+        let first = panel.debugDocumentVisibleRect()
+        checkPills(entries)
+        print("Panel \(panel.frame), viewport \(first), regular glass cards \(panel.debugRegularGlassCount)")
+        precondition(panel.appearance?.name == .darkAqua)
+        for theme in [Theme.light, .system] {
+            let themed = WindowSwitcherPanel(theme: theme, glassStyle: .publicClear)
+            defer { themed.close() }
+            themed.update(entries: Array(entries.prefix(2)), selectedIndex: 0, visibleFrame: area)
+            precondition(theme == .light ? themed.appearance?.name == .aqua : themed.appearance == nil)
+            precondition(themed.debugRegularGlassCount == (usesGlass ? 2 : 0))
+            precondition(themed.debugGridStyle(windowId: 1)?.hasFill == false)
+            precondition(themed.debugGridStyle(windowId: 2)?.hasFill == false)
+        }
+        print("PASS unpainted grid cards in light, dark and system appearances")
+        precondition(panel.missingGridThumbnails()?.count == 24 && panel.missingGridThumbnails()?.first == 1)
+        precondition(panel.verticalNeighbor(of: 1, direction: 1) == 7)
+        guard let initialThumb = panel.debugScrollIndicator else { throw CocoaError(.coderValueNotFound) }
+        panel.setSelectedIndex(24)
+        precondition(panel.debugScrollIndicator!.minY < initialThumb.minY)
+        panel.setSelectedIndex(52)
+        let last = panel.debugDocumentVisibleRect()
+        checkPills(entries)
+        precondition(panel.debugPillCount == 24)
+        precondition(panel.debugScrollIndicator!.minY == SwitcherGrid.inset)
+        precondition(last.minY > first.minY && last.contains(panel.debugEntryFrame(windowId: 53)!))
+        precondition(panel.missingGridThumbnails()?.first == 52 && !panel.missingGridThumbnails()!.contains(0))
+        panel.setSelectedIndex(0)
+        precondition(panel.debugDocumentVisibleRect() == first && panel.debugScrollIndicator == initialThumb)
+        precondition(EventLoop.shouldRunSwitcherThumbnailCapture(sessionIsCurrent: true, panelVisible: true,
+            releaseCommitActive: true, layout: .overviewGrid))
+        precondition(!EventLoop.shouldRunSwitcherThumbnailCapture(sessionIsCurrent: false, panelVisible: true,
+            releaseCommitActive: true, layout: .overviewGrid))
+
+        entries = Array(entries.prefix(12))
+        for i in entries.indices {
+            let ratio = [1.78, 1.5, 0.72, 2.0, 1.3][i % 5]
+            let size = CGSize(width: 260 * ratio, height: 260)
+            let image = NSImage(size: size)
+            image.lockFocus()
+            NSColor(calibratedHue: CGFloat(i) / 12, saturation: 0.56, brightness: 0.62, alpha: 1).setFill()
+            NSRect(origin: .zero, size: size).fill()
+            NSColor.white.withAlphaComponent(0.5).setFill()
+            for y in 1...5 {
+                NSRect(x: 18, y: 240 - y * 30, width: Int(size.width) - 36, height: 12).fill()
+            }
+            image.unlockFocus()
+            entries[i].thumbnail = image
+            entries[i].icon = NSImage(systemSymbolName: "macwindow", accessibilityDescription: nil)
+            entries[i].aspectRatio = ratio
+        }
+        entries[0].title = "A very long window title to check that the single-line caption truncates inside its cell"
+        let crowded = (0..<37).map { index in
+            var entry = entries[index % entries.count]
+            entry.windowId = UInt32(index + 1)
+            return entry
+        }
+        if CommandLine.arguments.contains("--switcher-perf") {
+            // Time only AppKit preparation. No window enumeration, screen capture,
+            // ordering onscreen or bitmap export in the measured intervals.
+            let screen = NSScreen.main
+            var page = Array(crowded.prefix(24))
+            func measure(_ name: String, prepare: () -> Void = {}, body: (Int) -> Void) {
+                var samples = [Double]()
+                for i in 0..<110 {
+                    prepare()
+                    let start = CACurrentMediaTime()
+                    body(i)
+                    panel.contentView?.layoutSubtreeIfNeeded()
+                    if i >= 10 { samples.append((CACurrentMediaTime() - start) * 1000) }
+                }
+                samples.sort()
+                print(name, String(format: "median %.4f ms, p95 %.4f ms", samples[49], samples[94]))
+            }
+            print("Offscreen, 24 cached images, warm panel, screen", screen?.visibleFrame.size ?? .zero)
+            measure("Reopen", prepare: {
+                panel.releaseRetainedImages()
+                page.swapAt(0, 1)
+            }) { _ in panel.prewarm(entries: page, selectedIndex: 1, on: screen) }
+            panel.update(entries: page, selectedIndex: 0, visibleFrame: area)
+            measure("Refresh") { i in panel.update(entries: page, selectedIndex: i % 24, visibleFrame: area) }
+            measure("Move") { i in panel.setSelectedIndex(i % 24) }
+            panel.update(entries: crowded, selectedIndex: 0, visibleFrame: area)
+            let path = [24, 30, 36, 12, 6, 0]
+            measure("Scroll one row") { i in panel.setSelectedIndex(path[i % path.count]) }
+            precondition(!panel.isVisible)
+            return
+        }
+        func render(_ name: String) throws {
+            guard let view = panel.contentView, let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)
+                else { throw CocoaError(.fileWriteUnknown) }
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            try bitmap.representation(using: .png, properties: [:])?.write(to: output.appendingPathComponent(name + ".png"))
+            if name == "switcher-four" {
+                // After shrinking from 53 windows, no glass may bridge the gap between rows.
+                let maxAlpha = stride(from: 0, to: bitmap.pixelsWide, by: 8).map {
+                    bitmap.colorAt(x: $0, y: bitmap.pixelsHigh / 2)?.alphaComponent ?? 1
+                }.max() ?? 1
+                precondition(maxAlpha < 0.05, "Unexpected glass between rows: \(maxAlpha)")
+                // Corners outside the glass must remain transparent.
+                let scale = CGFloat(bitmap.pixelsWide) / view.bounds.width
+                let inset = Int((SwitcherGrid.inset + 2) * scale)
+                for x in [inset, bitmap.pixelsWide - 1 - inset] {
+                    for y in [inset, bitmap.pixelsHigh - 1 - inset] {
+                        let alpha = bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 1
+                        precondition(alpha < 0.05, "Unexpected opacity outside glass at \(x),\(y): \(alpha)")
+                    }
+                }
+            }
+        }
+        panel.update(entries: Array(entries.prefix(4)), selectedIndex: 2, visibleFrame: area)
+        checkPills(Array(entries.prefix(4)))
+        let four = entries.prefix(4).compactMap { panel.debugEntryFrame(windowId: $0.windowId) }
+        precondition(four.count == 4 && four.allSatisfy { $0.height == four[0].height })
+        precondition(four[2].width < four[1].width && four[1].width < four[0].width && four[0].width < four[3].width)
+        for i in [0, 2] {
+            precondition(four[i].minY == four[i + 1].minY && four[i + 1].minX - four[i].maxX == SwitcherGrid.gap)
+            precondition(abs(four[i].minX + four[i + 1].maxX - panel.debugDocumentVisibleRect().width) <= 1)
+        }
+        print("Uniform height, fitted widths", four.map(\.width))
+        try render("switcher-four")
+        panel.appearance = NSAppearance(named: .aqua)
+        try render("switcher-four-light")
+        panel.setSelectedIndex(0)
+        precondition(entries.prefix(4).compactMap { panel.debugEntryFrame(windowId: $0.windowId) } == four)
+        var resized = Array(entries.prefix(4))
+        resized[0].aspectRatio = 0.5
+        panel.update(entries: resized, selectedIndex: 0, visibleFrame: area)
+        precondition(panel.debugEntryFrame(windowId: resized[0].windowId)!.width == SwitcherGrid.minimumWidth)
+        checkPills(resized)
+        panel.appearance = NSAppearance(named: .darkAqua)
+        precondition(panel.debugScrollIndicator == nil)
+        panel.update(entries: entries, selectedIndex: 6, visibleFrame: area)
+        precondition(panel.missingGridThumbnails()?.isEmpty == true && panel.debugScrollIndicator == nil)
+        checkPills(entries)
+        try render("switcher")
+        for entry in entries {
+            let style = panel.debugGridStyle(windowId: entry.windowId)!
+            precondition(style.singleLine && !style.hasFill, "Unexpected caption or fill: \(style)")
+            precondition(abs(style.image.width / style.image.height - entry.aspectRatio) < 0.02)
+            let cell = panel.debugEntryFrame(windowId: entry.windowId)!
+            precondition(abs(style.image.midX - cell.width / 2) <= 1)
+            precondition(style.image.minX >= SwitcherGrid.previewInset && cell.height - style.image.maxY >= SwitcherGrid.previewInset)
+            precondition(style.outline == style.image.insetBy(dx: -4, dy: -4))
+            let border = panel.debugEntryVisualState(windowId: entry.windowId)!.borderWidth
+            precondition(border == (entry.windowId == 7 ? 2 : 0))
+        }
+        // Exercise the full grid with identical synthetic data across designs.
+        // Offscreen work excludes the live WindowServer backdrop and GPU.
+        let full = Array(crowded.prefix(24))
+        panel.update(entries: full, selectedIndex: 0, visibleFrame: area)
+        guard let root = panel.contentView, let pixels = root.bitmapImageRepForCachingDisplay(in: root.bounds)
+            else { throw CocoaError(.fileWriteUnknown) }
+        var updates = [Double](), draws = [Double](), moves = [Double]()
+        for i in 0..<15 {
+            let start = CACurrentMediaTime()
+            panel.update(entries: full, selectedIndex: i, visibleFrame: area)
+            let updated = CACurrentMediaTime()
+            root.cacheDisplay(in: root.bounds, to: pixels)
+            let drawn = CACurrentMediaTime()
+            for index in 0..<24 { panel.setSelectedIndex(index) }
+            let moved = CACurrentMediaTime()
+            if i >= 2 {
+                updates.append((updated - start) * 1000)
+                draws.append((drawn - updated) * 1000)
+                moves.append((moved - drawn) * 1000 / 24)
+            }
+        }
+        print("24 previews, median offscreen ms: update \(updates.sorted()[6]), bitmap \(draws.sorted()[6]), move \(moves.sorted()[6])")
+        panel.update(entries: crowded, selectedIndex: 10, visibleFrame: area)
+        precondition(panel.debugScrollIndicator != nil)
+        checkPills(crowded)
+        try render("switcher-overflow")
+        panel.setSelectedIndex(36)
+        checkPills(crowded)
+        print("PASS per-window glass, transparent grid, mixed-aspect alignment and reuse over 53 windows")
+        precondition(!panel.isVisible)
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        for style in SwitcherLayoutStyle.allCases {
+            let data = try encoder.encode(Config(switcherLayoutStyle: style))
+            let restored = try decoder.decode(Config.self, from: data)
+            precondition(restored.switcherLayoutStyle == style)
+        }
+        // Load the actual General tab without showing a window or applying any
+        // settings that would affect login items, permissions or the user's profile.
+        let settings = SettingsWindowController(configOverride: Config(switcherEnabled: true, switcherLayoutStyle: .heroCarousel))
+        defer { settings.close() }
+        func layoutPopup(_ view: NSView) -> NSPopUpButton? {
+            if let popup = view as? NSPopUpButton,
+               popup.itemTitles == SwitcherLayoutStyle.allCases.map({ L10n.tr($0.titleKey) }) { return popup }
+            for child in view.subviews {
+                if let result = layoutPopup(child) { return result }
+            }
+            return nil
+        }
+        guard let tabs = settings.window?.contentViewController as? NSTabViewController,
+              let general = tabs.tabViewItems.first?.viewController?.view,
+              let popup = layoutPopup(general) else { throw CocoaError(.coderValueNotFound) }
+        precondition(popup.isEnabled && popup.titleOfSelectedItem == L10n.tr("Classic Carousel"))
+        precondition(popup.action != nil && popup.target === settings && settings.window?.isVisible == false)
+        print("PASS General preferences layout picker, saved selection and action")
+        let carousel = WindowSwitcherPanel(theme: .dark, glassStyle: .publicClear, layoutStyle: .heroCarousel)
+        defer { carousel.close() }
+        carousel.prewarm(entries: entries, selectedIndex: 0, on: NSScreen.main)
+        precondition(carousel.frame.height == 452 && !carousel.debugUsesSharedGlassBackground())
+        precondition(carousel.debugPillCount == 0 && carousel.missingGridThumbnails() == nil)
+        precondition(carousel.debugScale(windowId: 1) == 1.07)
+        precondition(carousel.debugEntryFrame(windowId: 1)!.width > carousel.debugEntryFrame(windowId: 3)!.width)
+        carousel.setSelectedIndex(6)
+        let centered = carousel.debugEntryFrame(windowId: 7)!
+        let viewport = carousel.debugDocumentVisibleRect()
+        precondition(abs(centered.midX - viewport.midX) < 1, "Carousel center: \(centered), viewport \(viewport)")
+        precondition(carousel.debugScale(windowId: 1) == 1 && carousel.debugScale(windowId: 7) == 1.07)
+        if let root = carousel.contentView, let rep = root.bitmapImageRepForCachingDisplay(in: root.bounds) {
+            root.cacheDisplay(in: root.bounds, to: rep)
+            try rep.representation(using: .png, properties: [:])?.write(to: output.appendingPathComponent("carousel.png"))
+        }
+        carousel.setSelectedIndex(entries.count - 1)
+        precondition(carousel.debugDocumentVisibleRect().contains(carousel.debugEntryFrame(windowId: 12)!))
+        carousel.setSelectedIndex(0)
+        precondition(carousel.debugDocumentVisibleRect().minX == 0 && !carousel.isVisible)
+        print("PASS layout config round trips, classic carousel zoom, centering and endpoints")
+        let shelf = WindowSwitcherPanel(theme: .dark, glassStyle: .publicRegular, layoutStyle: .compactShelf)
+        defer { shelf.close() }
+        shelf.update(entries: entries, selectedIndex: 0)
+        shelf.setSelectedIndex(11)
+        precondition(shelf.debugDocumentVisibleRect().contains(shelf.debugEntryFrame(windowId: 12)!))
+        precondition(shelf.missingGridThumbnails() == nil)
+        precondition(shelf.debugUsesSharedGlassBackground() && shelf.debugPillCount == 0)
+        print("PASS offscreen switcher layout, vertical traversal, scrolling, visible capture and thumbnail reuse")
+    }
+
     @MainActor static func checkDrawer(_ output: URL) throws {
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
+        try checkSwitcherGrid(output)
         checkZoneOverlay()
         let renderer = NativeBarRenderer()
         renderer.registerPanel(displayId: 1, barWidth: 300, barHeight: 32, scale: 2)
