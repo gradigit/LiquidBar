@@ -153,8 +153,9 @@ arrows follow the nearest center. Layout is reused until the screen frame or
 ordered window aspect ratios change, including when thumbnails arrive. A glass
 container batches the backgrounds at zero spacing. Scrolling only updates the
 glass pool when the intersecting rows change. Detach unused surfaces because
-hidden surfaces can still contribute to the composite. The outline follows the
-selected image. A position indicator appears in the right margin on overflow.
+hidden surfaces can still contribute to the composite. The accent ring frames
+the selected card. One accent glow sits behind the glass, outside the scroll view
+so edge cards are not clipped, and moves with the selection. A position indicator appears in the right margin on overflow.
 Run `scripts/check_headless.sh --switcher-perf` for optimized AppKit timings
 with synthetic cached previews. These exclude window lookup, capture and
 onscreen compositing.

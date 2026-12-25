@@ -105,8 +105,7 @@ final class EventLoop {
     private var userState: UserState
     var onOpenPreferences: (() -> Void)?
 
-    // Space-key cache (per-space pinned apps). Keep private Spaces calls off hot paths.
-    private var cachedSpaceKeyByDisplay: [CGDirectDisplayID: String] = [:]
+    // Current-Space cache (full-screen handling). Keep Space reads off hot paths.
     private var cachedCurrentSpaceInfoByDisplay: [CGDirectDisplayID: SpacesService.CurrentSpaceInfo] = [:]
 
     // Render state
@@ -119,7 +118,6 @@ final class EventLoop {
     private var lastBarViewDataSnapshotByDisplay: [CGDirectDisplayID: BarViewDataSnapshot] = [:]
     private var lastBarViewIdentityByDisplay: [CGDirectDisplayID: ObjectIdentifier] = [:]
     private var pendingWindowCloses = PendingWindowCloseState()
-    private var didSeedPerSpacePinsFromConfig: Bool = false
     private var loadedPlugins: [PluginManager.LoadedPlugin] = []
     private var pluginCustomItems: [CustomItem] = []
     private var pluginTiles: [PluginManager.LoadedPluginTile] = []
@@ -548,8 +546,7 @@ final class EventLoop {
         panelManager.fullscreenProbes.onConfirmation = { [weak self] in self?.scheduleWorkspaceRefresh(immediate: true) }
         configureWindowCommands()
 
-        // Prime per-display Space keys before first render so per-space pins
-        // don't call private Spaces APIs from inside renderUI().
+        // Prime per-display Space state before the first render.
         refreshSpaceKeyCache(displayIds: panelManager.allDisplayIds)
 
         // Initial poll
@@ -1829,20 +1826,6 @@ final class EventLoop {
             }
         }()
 
-        // One-time migration: if we're switching to per-space pins and the user had
-        // global pins in config.json, seed the active Space with those pins.
-        if config.pinnedAppsScope == .perSpace,
-           !didSeedPerSpacePinsFromConfig,
-           userState.pinnedAppsBySpace.isEmpty,
-           !config.pinnedApps.isEmpty {
-            if let mainDisplayId = NSScreen.main?.displayId ?? displayIds.first,
-               let spaceKey = cachedSpaceKeyByDisplay[mainDisplayId] {
-                userState.pinnedAppsBySpace[spaceKey] = config.pinnedApps
-                userState.save()
-                didSeedPerSpacePinsFromConfig = true
-            }
-        }
-
         var renderConfig = config
         if config.windowTabGroupsEnabled {
             // Tab groups operate on individual windows, so disable app grouping for the render pass.
@@ -1968,16 +1951,7 @@ final class EventLoop {
         pinnedAppsByDisplay.reserveCapacity(displayIds.count)
 
         for displayId in displayIds {
-            switch config.pinnedAppsScope {
-            case .global:
-                pinnedAppsByDisplay[displayId] = config.pinnedApps
-            case .perSpace:
-                guard let spaceKey = cachedSpaceKeyByDisplay[displayId] else {
-                    pinnedAppsByDisplay[displayId] = []
-                    continue
-                }
-                pinnedAppsByDisplay[displayId] = userState.pinnedAppsBySpace[spaceKey] ?? []
-            }
+            pinnedAppsByDisplay[displayId] = config.pinnedApps
         }
 
         let composed = PinnedAppsComposer.compose(
@@ -2823,7 +2797,7 @@ final class EventLoop {
         if !plan.appOrder.isEmpty {
             userState.updateOrder(plan.appOrder)
         }
-        applyPinnedReorder(plan.pinnedOrder, displayId: displayId)
+        applyPinnedReorder(plan.pinnedOrder)
         if config.systemIndicatorPlacement == .free, !plan.itemOrder.isEmpty {
             userState.updateTaskbarItemOrder(plan.itemOrder)
         }
@@ -3030,24 +3004,13 @@ final class EventLoop {
             .map(\.element)
     }
 
-    private func applyPinnedReorder(_ pinnedOrder: [String], displayId: CGDirectDisplayID) {
+    private func applyPinnedReorder(_ pinnedOrder: [String]) {
         guard !pinnedOrder.isEmpty else { return }
 
-        switch config.pinnedAppsScope {
-        case .global:
-            let reordered = Self.preferredStringOrder(current: config.pinnedApps, preferred: pinnedOrder)
-            guard reordered != config.pinnedApps else { return }
-            config.pinnedApps = reordered
-            config.save()
-
-        case .perSpace:
-            guard let spaceKey = cachedSpaceKeyByDisplay[displayId] else { return }
-            let current = userState.pinnedAppsBySpace[spaceKey] ?? []
-            let reordered = Self.preferredStringOrder(current: current, preferred: pinnedOrder)
-            guard reordered != current else { return }
-            userState.pinnedAppsBySpace[spaceKey] = reordered
-            userState.save()
-        }
+        let reordered = Self.preferredStringOrder(current: config.pinnedApps, preferred: pinnedOrder)
+        guard reordered != config.pinnedApps else { return }
+        config.pinnedApps = reordered
+        config.save()
     }
 
     // MARK: - Context Action Handling
@@ -3151,44 +3114,14 @@ final class EventLoop {
                 AccessibilityService.closeWindow(windowId: id.raw)
             }
         case .pin:
-            switch config.pinnedAppsScope {
-            case .global:
-                if !config.pinnedApps.contains(bundleId) {
-                    config.pinnedApps.append(bundleId)
-                }
+            if !config.pinnedApps.contains(bundleId) {
+                config.pinnedApps.append(bundleId)
                 config.save()
-            case .perSpace:
-                if let spaceKey = cachedSpaceKeyByDisplay[displayId] {
-                    userState.pin(bundleId: bundleId, spaceKey: spaceKey)
-                } else {
-                    refreshSpaceKeyCache(displayIds: [displayId]) { [weak self] in
-                        guard let self,
-                              let spaceKey = self.cachedSpaceKeyByDisplay[displayId] else { return }
-                        self.userState.pin(bundleId: bundleId, spaceKey: spaceKey)
-                        self.renderUI()
-                    }
-                    return
-                }
             }
             renderUI()
         case .unpin:
-            switch config.pinnedAppsScope {
-            case .global:
-                config.pinnedApps.removeAll { $0 == bundleId }
-                config.save()
-            case .perSpace:
-                if let spaceKey = cachedSpaceKeyByDisplay[displayId] {
-                    userState.unpin(bundleId: bundleId, spaceKey: spaceKey)
-                } else {
-                    refreshSpaceKeyCache(displayIds: [displayId]) { [weak self] in
-                        guard let self,
-                              let spaceKey = self.cachedSpaceKeyByDisplay[displayId] else { return }
-                        self.userState.unpin(bundleId: bundleId, spaceKey: spaceKey)
-                        self.renderUI()
-                    }
-                    return
-                }
-            }
+            config.pinnedApps.removeAll { $0 == bundleId }
+            config.save()
             renderUI()
         case .blacklist:
             if !config.blacklistedApps.contains(bundleId) {
@@ -6109,10 +6042,8 @@ final class EventLoop {
             for displayId in displayIds {
                 if let info = infoByDisplay[displayId] {
                     self.cachedCurrentSpaceInfoByDisplay[displayId] = info
-                    self.cachedSpaceKeyByDisplay[displayId] = info.key
                 } else {
                     self.cachedCurrentSpaceInfoByDisplay.removeValue(forKey: displayId)
-                    self.cachedSpaceKeyByDisplay.removeValue(forKey: displayId)
                 }
             }
 
@@ -6131,9 +6062,9 @@ final class EventLoop {
                 }
             )
 
-            // Per-space pins depend on Space key state; fullscreen suppression depends on
-            // current space type. Either change needs an immediate UI pass.
-            if desktopsChanged || self.config.pinnedAppsScope == .perSpace || currentSuppressedDisplays != previousSuppressedDisplays {
+            // Fullscreen suppression depends on the current space type. A change
+            // needs an immediate UI pass.
+            if desktopsChanged || currentSuppressedDisplays != previousSuppressedDisplays {
                 self.renderUI()
             }
             completion?()
@@ -6226,8 +6157,8 @@ final class EventLoop {
             }
         }
 
-        // Refresh per-display Space keys after the transition settles. This keeps
-        // per-space pinned apps accurate without doing extra work during swipe.
+        // Refresh per-display Space state after the transition settles, without
+        // doing extra work during the swipe.
         let keyRefreshDelays: [TimeInterval] = [0.25, 0.75]
         for delay in keyRefreshDelays {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
@@ -6478,7 +6409,6 @@ final class EventLoop {
 
     private func pruneDisplayScopedStateToActivePanels() {
         let activeDisplayIds = Set(panelManager.allDisplayIds)
-        cachedSpaceKeyByDisplay = cachedSpaceKeyByDisplay.filter { activeDisplayIds.contains($0.key) }
         cachedCurrentSpaceInfoByDisplay = cachedCurrentSpaceInfoByDisplay.filter { activeDisplayIds.contains($0.key) }
         pinnedBundleIdsByDisplay = pinnedBundleIdsByDisplay.filter { activeDisplayIds.contains($0.key) }
         sidebarRevealUntilByDisplay = sidebarRevealUntilByDisplay.filter { activeDisplayIds.contains($0.key) }
@@ -6705,28 +6635,13 @@ final class EventLoop {
             forName: Notification.Name("com.liquidbar.testcontrol.setSpaceId"),
             object: nil,
             queue: .main
-        ) { [weak self] note in
+        ) { note in
             let key = note.object as? String
             MainActor.assumeIsolated {
                 if let key, !key.isEmpty {
                     SpacesService.testSpaceIdOverride = key
                 } else {
                     SpacesService.testSpaceIdOverride = nil
-                }
-
-                // Keep UI tests deterministic: update the in-memory per-display Space key
-                // cache immediately instead of waiting for async space-key refresh polling.
-                guard let self else { return }
-                let fallbackEnv = ProcessInfo.processInfo.environment["LIQUIDBAR_TEST_SPACE_ID"]
-                let resolved = (key?.isEmpty == false) ? key : fallbackEnv
-                if let resolved, !resolved.isEmpty {
-                    for did in self.panelManager.allDisplayIds {
-                        self.cachedSpaceKeyByDisplay[did] = resolved
-                    }
-                    if self.config.pinnedAppsScope == .perSpace {
-                        self.renderUI()
-                        self.panelManager.resumeAllDisplayLinks()
-                    }
                 }
             }
         })
@@ -6828,7 +6743,6 @@ final class EventLoop {
             fontSize: config.fontSize,
             iconsOnly: config.iconsOnly,
             windowDisplayMode: config.windowDisplayMode.rawValue,
-            pinnedAppsScope: config.pinnedAppsScope.rawValue,
             showHiddenApps: config.showHiddenApps,
             adjustWindowsForTaskbar: config.adjustWindowsForTaskbar,
             tabbedTaskbarEnabled: config.tabbedTaskbarEnabled,

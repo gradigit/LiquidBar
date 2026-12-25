@@ -124,7 +124,7 @@ struct WindowSwitcherPanelTests {
         #expect(retainedThumbnail === thumbnail)
     }
 
-    @Test func smallGridFitsContentAndLeavesOnlyTheSelectedPreviewOutlined() throws {
+    @Test func smallGridFitsContentAndLeavesOnlyTheSelectedCardOutlined() throws {
         let panel = WindowSwitcherPanel(theme: .dark, glassStyle: .publicClear)
         defer { panel.close() }
         let area = CGRect(x: 0, y: 0, width: 1710, height: 1074)
@@ -135,11 +135,31 @@ struct WindowSwitcherPanelTests {
         #expect(panel.debugScrollIndicator == nil)
         let style = try #require(panel.debugGridStyle(windowId: 1))
         #expect(style.singleLine && !style.hasFill)
-        #expect(style.outline == style.image.insetBy(dx: -4, dy: -4))
-        #expect(CGRect(origin: .zero, size: first.size).contains(style.outline))
+        #expect(style.outline == CGRect(origin: .zero, size: first.size))
+        let glow = try #require(panel.debugSelectionGlow)
+        #expect(glow.size == first.size)
         panel.setSelectedIndex(2)
         #expect(panel.debugEntryVisualState(windowId: 1)?.borderWidth == 0)
-        #expect(panel.debugEntryVisualState(windowId: 3)?.borderWidth == 2)
+        #expect(panel.debugEntryVisualState(windowId: 3)?.borderWidth == SwitcherGrid.selectionRing)
+        let moved = try #require(panel.debugSelectionGlow)
+        #expect(moved.minY < glow.minY)
+        #expect(moved.size == panel.debugEntryFrame(windowId: 3)?.size)
+    }
+
+    @Test func glowFollowsTheSelectionThroughScrollingAndClearsWithoutWindows() throws {
+        let panel = WindowSwitcherPanel(theme: .dark, glassStyle: .publicRegular)
+        defer { panel.close() }
+        let area = CGRect(x: 0, y: 0, width: 1710, height: 1074)
+        panel.update(entries: Self.entries(count: 35), selectedIndex: 0, visibleFrame: area)
+        let bounds = CGRect(origin: .zero, size: panel.frame.size)
+        for index in [0, 11, 34, 0] {
+            panel.setSelectedIndex(index)
+            let glow = try #require(panel.debugSelectionGlow)
+            #expect(bounds.contains(glow))
+            #expect(glow.size == panel.debugEntryFrame(windowId: UInt32(index + 1))?.size)
+        }
+        panel.update(entries: [], selectedIndex: 0, visibleFrame: area)
+        #expect(panel.debugSelectionGlow == nil)
     }
 
     @Test func gridFitsTwentyFourPreviewsAndScrollsOnlyOnOverflow() throws {

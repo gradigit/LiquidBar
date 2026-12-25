@@ -918,16 +918,20 @@ enum HeadlessChecks {
             view.cacheDisplay(in: view.bounds, to: bitmap)
             try bitmap.representation(using: .png, properties: [:])?.write(to: output.appendingPathComponent(name + ".png"))
             if name == "switcher-four" {
+                // The selected card's light may reach past its edges. Nothing else may.
+                let scale = CGFloat(bitmap.pixelsWide) / view.bounds.width
+                var glow = panel.debugSelectionGlow!.insetBy(dx: -3 * SwitcherGrid.glowRadius, dy: -3 * SwitcherGrid.glowRadius)
+                glow.origin.y = view.bounds.height - glow.maxY
+                func lit(_ x: Int, _ y: Int) -> Bool { glow.contains(CGPoint(x: CGFloat(x) / scale, y: CGFloat(y) / scale)) }
                 // After shrinking from 53 windows, no glass may bridge the gap between rows.
-                let maxAlpha = stride(from: 0, to: bitmap.pixelsWide, by: 8).map {
+                let maxAlpha = stride(from: 0, to: bitmap.pixelsWide, by: 8).filter { !lit($0, bitmap.pixelsHigh / 2) }.map {
                     bitmap.colorAt(x: $0, y: bitmap.pixelsHigh / 2)?.alphaComponent ?? 1
                 }.max() ?? 1
                 precondition(maxAlpha < 0.05, "Unexpected glass between rows: \(maxAlpha)")
                 // Corners outside the glass must remain transparent.
-                let scale = CGFloat(bitmap.pixelsWide) / view.bounds.width
                 let inset = Int((SwitcherGrid.inset + 2) * scale)
                 for x in [inset, bitmap.pixelsWide - 1 - inset] {
-                    for y in [inset, bitmap.pixelsHigh - 1 - inset] {
+                    for y in [inset, bitmap.pixelsHigh - 1 - inset] where !lit(x, y) {
                         let alpha = bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 1
                         precondition(alpha < 0.05, "Unexpected opacity outside glass at \(x),\(y): \(alpha)")
                     }
@@ -967,9 +971,9 @@ enum HeadlessChecks {
             let cell = panel.debugEntryFrame(windowId: entry.windowId)!
             precondition(abs(style.image.midX - cell.width / 2) <= 1)
             precondition(style.image.minX >= SwitcherGrid.previewInset && cell.height - style.image.maxY >= SwitcherGrid.previewInset)
-            precondition(style.outline == style.image.insetBy(dx: -4, dy: -4))
+            precondition(style.outline == CGRect(origin: .zero, size: cell.size))
             let border = panel.debugEntryVisualState(windowId: entry.windowId)!.borderWidth
-            precondition(border == (entry.windowId == 7 ? 2 : 0))
+            precondition(border == (entry.windowId == 7 ? SwitcherGrid.selectionRing : 0))
         }
         // Exercise the full grid with identical synthetic data across designs.
         // Offscreen work excludes the live WindowServer backdrop and GPU.

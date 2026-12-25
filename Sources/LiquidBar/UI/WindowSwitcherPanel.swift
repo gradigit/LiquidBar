@@ -104,7 +104,8 @@ final class WindowSwitcherPanel: NSPanel {
                 root = self
             }
             if grid {
-                selectionLayer.cornerRadius = SwitcherGrid.previewRadius + 4
+                selectionLayer.cornerRadius = SwitcherGrid.glassRadius
+                selectionLayer.cornerCurve = .continuous
             } else {
                 layer?.shadowColor = NSColor.black.cgColor
                 layer?.shadowOffset = CGSize(width: 0, height: -8)
@@ -207,8 +208,16 @@ final class WindowSwitcherPanel: NSPanel {
                 return
             }
 
+            // The ring frames the whole glass card, so narrow windows and icon
+            // fallbacks are marked as clearly as wide previews.
+            if selectionLayer.frame != bounds {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                selectionLayer.frame = bounds
+                CATransaction.commit()
+            }
+
             // Fit the actual image, including narrow windows and icon fallbacks.
-            // The focus ring follows its edges.
             let size = thumbnailView.image?.size ?? .zero
             let ratio = size.width > 0 && size.height > 0 ? size.width / size.height : aspectRatio
             let iconOnly = needsThumbnail || thumbnailView.image === iconView.image
@@ -220,10 +229,7 @@ final class WindowSwitcherPanel: NSPanel {
             let imageFrame = CGRect(x: round((bounds.width - width) / 2),
                                     y: previewBottom + round((maxHeight - height) / 2),
                                     width: round(width), height: round(height))
-            if thumbnailView.frame != imageFrame {
-                thumbnailView.frame = imageFrame
-                selectionLayer.frame = imageFrame.insetBy(dx: -4, dy: -4)
-            }
+            if thumbnailView.frame != imageFrame { thumbnailView.frame = imageFrame }
 
             let iconWidth: CGFloat = iconView.image == nil ? 0 : 20
             let spacing: CGFloat = iconWidth == 0 ? 0 : 6
@@ -285,7 +291,15 @@ final class WindowSwitcherPanel: NSPanel {
                 subtitleLabel.stringValue = entry.appName
             }
             let alpha: CGFloat = entry.isDimmed ? 0.58 : 1.0
-            if alphaValue != alpha { alphaValue = alpha }
+            if grid {
+                // Dim the content, not the ring: a minimized window is still
+                // clearly marked when selected.
+                for view in [thumbnailView, iconView, titleLabel] where view.alphaValue != alpha {
+                    view.alphaValue = alpha
+                }
+            } else if alphaValue != alpha {
+                alphaValue = alpha
+            }
             if !grid || self.selected != selected {
                 self.selected = selected
                 updateChrome(animated: false)
@@ -318,9 +332,13 @@ final class WindowSwitcherPanel: NSPanel {
 
         private func updateChrome(animated: Bool) {
             if grid {
+                // Selection must track the key press: no implicit fade.
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
                 selectionLayer.borderColor = NSColor.controlAccentColor.cgColor
-                selectionLayer.borderWidth = selected ? 2 : 0
+                selectionLayer.borderWidth = selected ? SwitcherGrid.selectionRing : 0
                 selectionLayer.opacity = selected ? 1 : 0
+                CATransaction.commit()
                 titleLabel.textColor = hovered && !selected ? .controlAccentColor : .labelColor
                 return
             }
@@ -428,6 +446,8 @@ final class WindowSwitcherPanel: NSPanel {
     private let effectContentView = NSView()
     private let scrollView = NSScrollView()
     private let scrollIndicator = NSView()
+    private let glowHost = NSView()
+    private let glowLayer = CALayer()
     private let documentView = Document()
     private var usesSharedGlassBackground = false
     private let pillContainer = NSGlassEffectContainerView()
@@ -585,6 +605,7 @@ final class WindowSwitcherPanel: NSPanel {
         if ensureSelectedVisible {
             ensureSelectedEntryVisible(index: self.selectedIndex, animated: false)
         }
+        if entries.isEmpty { glowLayer.isHidden = true }
     }
 
     func verticalNeighbor(of index: Int, direction: Int) -> Int? {
@@ -606,7 +627,41 @@ final class WindowSwitcherPanel: NSPanel {
     @objc private func gridScrolled() {
         updateVisiblePills()
         updateScrollIndicator()
+        updateSelectionGlow(animated: false)
         if isVisible { onGridScroll?() }
+    }
+
+    // One accent light sits behind the glass and moves to the selected card.
+    // It lives outside the scroll view so the edge cards' glow is not clipped.
+    private func updateSelectionGlow(animated: Bool) {
+        guard let grid, grid.frames.indices.contains(selectedIndex) else {
+            glowLayer.isHidden = true
+            return
+        }
+        let card = grid.frames[selectedIndex].intersection(scrollView.documentVisibleRect)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        glowLayer.isHidden = card.isEmpty
+        guard !card.isEmpty else { return }
+        let frame = glowHost.convert(card, from: documentView)
+        glowLayer.shadowColor = NSColor.controlAccentColor.cgColor
+        guard glowLayer.frame != frame else { return }
+        if glowLayer.bounds.size != frame.size {
+            let radius = min(SwitcherGrid.glassRadius, frame.width / 2, frame.height / 2)
+            glowLayer.shadowPath = CGPath(roundedRect: CGRect(origin: .zero, size: frame.size),
+                                         cornerWidth: radius, cornerHeight: radius, transform: nil)
+        }
+        glowLayer.frame = frame
+        if animated && isVisible && !SystemAccessibilityPreferences.reduceMotion {
+            // A short bloom on arrival. The position itself never lags.
+            let bloom = CABasicAnimation(keyPath: "shadowOpacity")
+            bloom.fromValue = 0.35
+            bloom.toValue = glowLayer.shadowOpacity
+            bloom.duration = 0.16
+            bloom.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            glowLayer.add(bloom, forKey: "liquidbar.switcher.glow")
+        }
     }
 
     // Reuse a batch of backgrounds underneath the interactive entries. Only
@@ -824,6 +879,16 @@ final class WindowSwitcherPanel: NSPanel {
         ])
 
         if layoutStyle == .overviewGrid {
+            glowHost.wantsLayer = true
+            glowHost.frame = effectContentView.bounds
+            glowHost.autoresizingMask = [.width, .height]
+            glowLayer.shadowOffset = .zero
+            glowLayer.shadowRadius = SwitcherGrid.glowRadius
+            glowLayer.shadowOpacity = 1
+            glowLayer.isHidden = true
+            glowHost.layer?.addSublayer(glowLayer)
+            effectContentView.addSubview(glowHost)
+
             // Zero spacing batches drawing without merging neighboring pills.
             pillContainer.spacing = 0
             pillContainer.contentView = pillContent
@@ -918,6 +983,7 @@ final class WindowSwitcherPanel: NSPanel {
                 updateVisiblePills()
                 updateScrollIndicator()
             }
+            updateSelectionGlow(animated: animated)
             return
         }
         let target = view.frame.insetBy(dx: -10, dy: 0)
@@ -1323,6 +1389,9 @@ final class WindowSwitcherPanel: NSPanel {
     func debugGridStyle(windowId: UInt32) -> (image: CGRect, outline: CGRect, hasFill: Bool, singleLine: Bool)? {
         entryViews[windowId]?.debugGridStyle()
     }
+
+    /// The glow's frame in panel coordinates, or nil when it is hidden.
+    var debugSelectionGlow: CGRect? { glowLayer.isHidden ? nil : glowLayer.frame }
 
     var debugScrollIndicator: CGRect? {
         scrollIndicator.isHidden ? nil : scrollIndicator.frame

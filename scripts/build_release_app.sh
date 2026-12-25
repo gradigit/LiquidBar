@@ -4,10 +4,10 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_NAME="${LIQUIDBAR_APP_NAME:-LiquidBar.app}"
 APP_PATH="${LIQUIDBAR_RELEASE_APP_PATH:-${ROOT_DIR}/build/release/${APP_NAME}}"
-ZIP_PATH="${LIQUIDBAR_RELEASE_ZIP_PATH:-${ROOT_DIR}/build/release/LiquidBar-${LIQUIDBAR_RELEASE_VERSION:-2.1.0}.zip}"
-DMG_PATH="${LIQUIDBAR_RELEASE_DMG_PATH:-${ROOT_DIR}/build/release/LiquidBar-${LIQUIDBAR_RELEASE_VERSION:-2.1.0}.dmg}"
+ZIP_PATH="${LIQUIDBAR_RELEASE_ZIP_PATH:-${ROOT_DIR}/build/release/LiquidBar-${LIQUIDBAR_RELEASE_VERSION:-2.1.1}.zip}"
+DMG_PATH="${LIQUIDBAR_RELEASE_DMG_PATH:-${ROOT_DIR}/build/release/LiquidBar-${LIQUIDBAR_RELEASE_VERSION:-2.1.1}.dmg}"
 BUNDLE_ID="${LIQUIDBAR_BUNDLE_ID:-com.gradigit.LiquidBar}"
-VERSION="${LIQUIDBAR_RELEASE_VERSION:-2.1.0}"
+VERSION="${LIQUIDBAR_RELEASE_VERSION:-2.1.1}"
 BUILD="${LIQUIDBAR_RELEASE_BUILD:-$(git -C "$ROOT_DIR" rev-list --count HEAD 2>/dev/null || date +%Y%m%d%H%M)}"
 SIGN_IDENTITY="${LIQUIDBAR_CODESIGN_IDENTITY:-}"
 VOLUME_NAME="${LIQUIDBAR_DMG_VOLUME_NAME:-LiquidBar}"
@@ -100,6 +100,7 @@ plist_set NSSupportsSuddenTermination -bool NO
 plutil -lint "$plist" >/dev/null
 
 cp -f "$BIN_PATH" "${APP_PATH}/Contents/MacOS/LiquidBar"
+strip -S "${APP_PATH}/Contents/MacOS/LiquidBar" # Debug data names local build paths.
 cp -f "${ROOT_DIR}/Assets/AppIcon/LiquidBar.icns" "${APP_PATH}/Contents/Resources/LiquidBar.icns"
 cp -f "${ROOT_DIR}/Assets/MenuBar/liquidbar-menubar-template.png" "${APP_PATH}/Contents/Resources/liquidbar-menubar-template.png"
 cp -f "${ROOT_DIR}/Assets/Brand/liquidbar-brand-bar-transparent.png" "${APP_PATH}/Contents/Resources/liquidbar-brand-bar-transparent.png"
@@ -129,6 +130,13 @@ fi
 bash "$ROOT_DIR/scripts/embed_liquidscope.sh" "$APP_PATH" "$BIN_DIR" "${codesign_args[@]}"
 codesign "${codesign_args[@]}" "$APP_PATH" >/dev/null
 codesign --verify --strict --verbose=2 "$APP_PATH" >/dev/null
+
+# Public builds must not reveal where, or under whose account, they were built.
+if grep -rqaF -e "$ROOT_DIR" -e "$HOME/" "$APP_PATH"; then
+  echo "error: the app contains local build paths:" >&2
+  grep -rlaF -e "$ROOT_DIR" -e "$HOME/" "$APP_PATH" >&2
+  exit 1
+fi
 if [[ "$RELEASE_SIGNED" == "1" ]]; then
   # What the updater checks, so a release it would refuse is never published.
   codesign --verify --deep --strict \

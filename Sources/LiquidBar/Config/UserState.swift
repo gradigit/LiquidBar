@@ -19,8 +19,6 @@ struct UserState: Codable, Sendable, Equatable {
     var taskbarItemOrder: [String] = []
     /// Persistent metric ordering inside the system-indicator cluster.
     var systemIndicatorOrder: [String] = []
-    /// Per-Space pinned apps, keyed by Space `id64` string.
-    var pinnedAppsBySpace: [String: [String]] = [:]
     /// Persistent ordering for group-preview thumbnails (mainly app groups).
     /// Keys match EventLoop preview keys (e.g. `app:com.apple.finder`).
     var groupPreviewOrderByKey: [String: [UInt32]] = [:]
@@ -40,7 +38,6 @@ struct UserState: Codable, Sendable, Equatable {
         case windowOrder
         case taskbarItemOrder
         case systemIndicatorOrder
-        case pinnedAppsBySpace
         case groupPreviewOrderByKey
         case tabGroups
         case windowPresentationOverrides
@@ -54,7 +51,6 @@ struct UserState: Codable, Sendable, Equatable {
         windowOrder = try c.decodeIfPresent([UInt32].self, forKey: .windowOrder) ?? []
         taskbarItemOrder = try c.decodeIfPresent([String].self, forKey: .taskbarItemOrder) ?? []
         systemIndicatorOrder = try c.decodeIfPresent([String].self, forKey: .systemIndicatorOrder) ?? []
-        pinnedAppsBySpace = try c.decodeIfPresent([String: [String]].self, forKey: .pinnedAppsBySpace) ?? [:]
         groupPreviewOrderByKey = try c.decodeIfPresent([String: [UInt32]].self, forKey: .groupPreviewOrderByKey) ?? [:]
         tabGroups = try c.decodeIfPresent([TabGroup].self, forKey: .tabGroups) ?? []
         windowPresentationOverrides = try c.decodeIfPresent([String: WindowPresentationOverride].self, forKey: .windowPresentationOverrides) ?? [:]
@@ -66,7 +62,6 @@ struct UserState: Codable, Sendable, Equatable {
         try c.encode(windowOrder, forKey: .windowOrder)
         try c.encode(taskbarItemOrder, forKey: .taskbarItemOrder)
         try c.encode(systemIndicatorOrder, forKey: .systemIndicatorOrder)
-        try c.encode(pinnedAppsBySpace, forKey: .pinnedAppsBySpace)
         try c.encode(groupPreviewOrderByKey, forKey: .groupPreviewOrderByKey)
         try c.encode(tabGroups, forKey: .tabGroups)
         try c.encode(windowPresentationOverrides, forKey: .windowPresentationOverrides)
@@ -153,33 +148,6 @@ struct UserState: Codable, Sendable, Equatable {
         guard groupPreviewOrderByKey[key] != normalized else { return }
         groupPreviewOrderByKey[key] = normalized
         save()
-    }
-
-    func pinnedApps(for spaceKey: String) -> [String] {
-        pinnedAppsBySpace[spaceKey] ?? []
-    }
-
-    mutating func pin(bundleId: String, spaceKey: String) {
-        var apps = pinnedAppsBySpace[spaceKey] ?? []
-        guard !apps.contains(bundleId) else { return }
-        apps.append(bundleId)
-        pinnedAppsBySpace[spaceKey] = apps
-        save()
-    }
-
-    mutating func unpin(bundleId: String, spaceKey: String) {
-        guard var apps = pinnedAppsBySpace[spaceKey] else { return }
-        apps.removeAll { $0 == bundleId }
-        if apps.isEmpty {
-            pinnedAppsBySpace.removeValue(forKey: spaceKey)
-        } else {
-            pinnedAppsBySpace[spaceKey] = apps
-        }
-        save()
-    }
-
-    func isPinned(bundleId: String, spaceKey: String) -> Bool {
-        pinnedAppsBySpace[spaceKey]?.contains(bundleId) ?? false
     }
 
     // MARK: - Tab Groups

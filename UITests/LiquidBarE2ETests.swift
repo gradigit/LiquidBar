@@ -661,7 +661,6 @@ final class LiquidBarE2ETests: XCTestCase {
         let groupId = "work-group"
         try writeTestState(
             to: runDir,
-            pinnedAppsBySpace: [:],
             tabGroups: [
                 TestTabGroup(
                     id: groupId,
@@ -774,8 +773,7 @@ final class LiquidBarE2ETests: XCTestCase {
 
     func testPinnedAppsAppearWithNoWindows() throws {
         let runDir = makeRunDirectory()
-        try writeTestConfig(to: runDir)
-        try writeTestState(to: runDir, pinnedAppsBySpace: [testSpaceKey: ["com.apple.finder"]])
+        try writeTestConfig(to: runDir, overrides: ["pinned_apps": ["com.apple.finder"]])
 
         let testWindowsPath = runDir.appendingPathComponent("test_windows.json")
         try writeTestWindows(to: testWindowsPath, windows: [])
@@ -805,128 +803,9 @@ final class LiquidBarE2ETests: XCTestCase {
         attachScreenshot(name: "taskbar-pinned-only", element: taskbar)
     }
 
-    func testPinnedAppsArePerSpaceAcrossSpaceSwitch() throws {
-        let runDir = makeRunDirectory()
-        try writeTestConfig(to: runDir)
-
-        let spaceB = "\(testSpaceKey)-b"
-        try writeTestState(to: runDir, pinnedAppsBySpace: [
-            testSpaceKey: ["com.apple.finder"],
-            spaceB: ["com.apple.Safari"],
-        ])
-
-        let testWindowsPath = runDir.appendingPathComponent("test_windows.json")
-        try writeTestWindows(to: testWindowsPath, windows: [])
-
-        let app = XCUIApplication(bundleIdentifier: "com.liquidbar.testhost")
-        app.launchEnvironment["LIQUIDBAR_CONFIG_DIR"] = runDir.path
-        app.launchEnvironment["LIQUIDBAR_TEST_WINDOWS_PATH"] = testWindowsPath.path
-        app.launchEnvironment["LIQUIDBAR_TEST_CONTROL"] = "1"
-        app.launchEnvironment["LIQUIDBAR_TEST_SOLID_BACKGROUND"] = "1"
-        app.launchEnvironment["LIQUIDBAR_TEST_SPACE_ID"] = testSpaceKey
-        app.launchEnvironment["LIQUIDBAR_DISABLE_AX_PROMPT"] = "1"
-        app.launchEnvironment["LIQUIDBAR_DISABLE_MOUSE_TRACKER"] = "1"
-        app.launchEnvironment["LIQUIDBAR_DISABLE_AX_QUERIES"] = "1"
-        app.launch()
-
-        let taskbar = taskbarElement(app)
-        XCTAssertTrue(taskbar.waitForExistence(timeout: 10.0))
-
-        XCTAssertNotNil(waitForPanelItem(
-            runDir: runDir,
-            taskbar: taskbar,
-            accessibilityId: "liquidbar.item.pinned.com.apple.finder",
-            timeout: 5.0
-        ))
-        attachScreenshot(name: "pins-space-a", element: taskbar)
-
-        // Switch Spaces (test hook).
-        switchToSpaceWithFlashBurst(spaceB, element: taskbar, namePrefix: "pins-switch-to-space-b")
-
-        XCTAssertNotNil(waitForPanelItem(
-            runDir: runDir,
-            taskbar: taskbar,
-            accessibilityId: "liquidbar.item.pinned.com.apple.Safari",
-            timeout: 5.0
-        ))
-        attachScreenshot(name: "pins-space-b", element: taskbar)
-
-        // Switch back to Space A by clearing the override.
-        switchToSpaceWithFlashBurst(nil, element: taskbar, namePrefix: "pins-switch-back-space-a")
-        XCTAssertNotNil(waitForPanelItem(
-            runDir: runDir,
-            taskbar: taskbar,
-            accessibilityId: "liquidbar.item.pinned.com.apple.finder",
-            timeout: 5.0
-        ))
-        attachScreenshot(name: "pins-space-a-restored", element: taskbar)
-    }
-
-    func testUnpinOnlyAffectsCurrentSpace() throws {
-        let runDir = makeRunDirectory()
-        try writeTestConfig(to: runDir)
-
-        let spaceB = "\(testSpaceKey)-b"
-        try writeTestState(to: runDir, pinnedAppsBySpace: [
-            testSpaceKey: ["com.apple.finder"],
-            spaceB: ["com.apple.Safari"],
-        ])
-
-        let testWindowsPath = runDir.appendingPathComponent("test_windows.json")
-        try writeTestWindows(to: testWindowsPath, windows: [])
-
-        let app = XCUIApplication(bundleIdentifier: "com.liquidbar.testhost")
-        app.launchEnvironment["LIQUIDBAR_CONFIG_DIR"] = runDir.path
-        app.launchEnvironment["LIQUIDBAR_TEST_WINDOWS_PATH"] = testWindowsPath.path
-        app.launchEnvironment["LIQUIDBAR_TEST_CONTROL"] = "1"
-        app.launchEnvironment["LIQUIDBAR_TEST_SOLID_BACKGROUND"] = "1"
-        app.launchEnvironment["LIQUIDBAR_TEST_SPACE_ID"] = testSpaceKey
-        app.launchEnvironment["LIQUIDBAR_DISABLE_AX_PROMPT"] = "1"
-        app.launchEnvironment["LIQUIDBAR_DISABLE_MOUSE_TRACKER"] = "1"
-        app.launchEnvironment["LIQUIDBAR_DISABLE_AX_QUERIES"] = "1"
-        app.launch()
-
-        let taskbar = taskbarElement(app)
-        XCTAssertTrue(taskbar.waitForExistence(timeout: 10.0))
-
-        XCTAssertNotNil(waitForPanelItem(
-            runDir: runDir,
-            taskbar: taskbar,
-            accessibilityId: "liquidbar.item.pinned.com.apple.finder",
-            timeout: 5.0
-        ))
-
-        // Unpin on Space A.
-        XCTAssertTrue(rightClickItem(
-            runDir: runDir,
-            taskbar: taskbar,
-            accessibilityId: "liquidbar.item.pinned.com.apple.finder",
-            timeout: 2.0
-        ))
-        let unpinItem = app.menuItems["Unpin from Taskbar"]
-        XCTAssertTrue(unpinItem.waitForExistence(timeout: 2.0))
-        unpinItem.click()
-
-        XCTAssertFalse(try readPinnedApps(from: runDir, spaceKey: testSpaceKey).contains("com.apple.finder"))
-        XCTAssertTrue(try readPinnedApps(from: runDir, spaceKey: spaceB).contains("com.apple.Safari"))
-        XCTAssertNotNil(waitForPanelSnapshot(runDir: runDir, taskbar: taskbar, exactCount: 0, timeout: 2.0))
-        attachScreenshot(name: "pins-unpinned-space-a", element: taskbar)
-
-        // Space B should still show its pins.
-        switchToSpaceWithFlashBurst(spaceB, element: taskbar, namePrefix: "pins-unpin-switch-to-space-b")
-        XCTAssertNotNil(waitForPanelItem(
-            runDir: runDir,
-            taskbar: taskbar,
-            accessibilityId: "liquidbar.item.pinned.com.apple.Safari",
-            timeout: 5.0
-        ))
-        attachScreenshot(name: "pins-space-b-still-pinned", element: taskbar)
-    }
-
     func testContextMenuShowsUnpinWhenWindowIsPinned() throws {
         let runDir = makeRunDirectory()
-        try writeTestConfig(to: runDir)
-        try writeTestState(to: runDir, pinnedAppsBySpace: [testSpaceKey: ["com.liquidbar.fixture"]])
+        try writeTestConfig(to: runDir, overrides: ["pinned_apps": ["com.liquidbar.fixture"]])
 
         let testWindowsPath = runDir.appendingPathComponent("test_windows.json")
         try writeTestWindows(
@@ -965,7 +844,7 @@ final class LiquidBarE2ETests: XCTestCase {
         XCTAssertTrue(unpinItem.waitForExistence(timeout: 2.0))
         unpinItem.click()
 
-        XCTAssertFalse(try readPinnedApps(from: runDir).contains("com.liquidbar.fixture"))
+        XCTAssertFalse(try readPinnedAppsFromConfig(from: runDir).contains("com.liquidbar.fixture"))
 
         // Context menu should now show "Pin to Taskbar".
         XCTAssertTrue(rightClickItem(
@@ -982,7 +861,6 @@ final class LiquidBarE2ETests: XCTestCase {
     func testGlobalPinnedAppsPersistAcrossSpaceSwitch() throws {
         let runDir = makeRunDirectory()
         try writeTestConfig(to: runDir, overrides: [
-            "pinned_apps_scope": "global",
             "pinned_apps": ["com.apple.finder"],
         ])
 
@@ -1451,8 +1329,8 @@ final class LiquidBarE2ETests: XCTestCase {
         XCTAssertTrue(pinItem.waitForExistence(timeout: 2.0))
         pinItem.click()
 
-        // Validate state persistence (per-space pins write to state.json).
-        XCTAssertTrue(try readPinnedApps(from: runDir).contains("com.liquidbar.fixture"))
+        // Validate state persistence (pins are saved in config.json).
+        XCTAssertTrue(try readPinnedAppsFromConfig(from: runDir).contains("com.liquidbar.fixture"))
 
         // Remove all windows; pinned app should remain.
         try writeTestWindows(to: testWindowsPath, windows: [])
@@ -1475,7 +1353,7 @@ final class LiquidBarE2ETests: XCTestCase {
         XCTAssertTrue(unpinItem.waitForExistence(timeout: 2.0))
         unpinItem.click()
 
-        XCTAssertFalse(try readPinnedApps(from: runDir).contains("com.liquidbar.fixture"))
+        XCTAssertFalse(try readPinnedAppsFromConfig(from: runDir).contains("com.liquidbar.fixture"))
         XCTAssertNotNil(waitForPanelSnapshot(runDir: runDir, taskbar: taskbar, exactCount: 0, timeout: 2.0))
         attachScreenshot(name: "contextmenu-unpinned", element: taskbar)
     }
@@ -1615,7 +1493,6 @@ final class LiquidBarE2ETests: XCTestCase {
             "window_display_mode": "all_windows",
             "blacklisted_apps": [],
             "pinned_apps": [],
-            "pinned_apps_scope": "per_space",
             "center_items": false,
             "hide_dock": false,
             "hidden_window_mode": "in_place",
@@ -1693,7 +1570,6 @@ final class LiquidBarE2ETests: XCTestCase {
             var fontSize: Int
             var iconsOnly: Bool
             var windowDisplayMode: String
-            var pinnedAppsScope: String
             var showHiddenApps: Bool
             var adjustWindowsForTaskbar: Bool
             var tabbedTaskbarEnabled: Bool
@@ -2054,10 +1930,6 @@ final class LiquidBarE2ETests: XCTestCase {
         return true
     }
 
-    private func writeTestState(to runDir: URL, pinnedAppsBySpace: [String: [String]] = [:]) throws {
-        try writeTestState(to: runDir, pinnedAppsBySpace: pinnedAppsBySpace, tabGroups: [])
-    }
-
     private struct TestTabGroup: Codable {
         var id: String
         var name: String
@@ -2068,35 +1940,20 @@ final class LiquidBarE2ETests: XCTestCase {
 
     private struct TestUserState: Codable {
         var appOrder: [String]
-        var pinnedAppsBySpace: [String: [String]]
         var tabGroups: [TestTabGroup]
     }
 
     private func writeTestState(
         to runDir: URL,
-        pinnedAppsBySpace: [String: [String]],
         tabGroups: [TestTabGroup]
     ) throws {
         let stateURL = runDir.appendingPathComponent("state.json")
-        let state = TestUserState(appOrder: [], pinnedAppsBySpace: pinnedAppsBySpace, tabGroups: tabGroups)
+        let state = TestUserState(appOrder: [], tabGroups: tabGroups)
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase
         encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
         let data = try encoder.encode(state)
         try data.write(to: stateURL, options: .atomic)
-    }
-
-    private func readPinnedApps(from runDir: URL, spaceKey: String) throws -> [String] {
-        let stateURL = runDir.appendingPathComponent("state.json")
-        guard FileManager.default.fileExists(atPath: stateURL.path) else { return [] }
-        let data = try Data(contentsOf: stateURL)
-        let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
-        let bySpace = obj?["pinned_apps_by_space"] as? [String: Any]
-        return (bySpace?[spaceKey] as? [String]) ?? []
-    }
-
-    private func readPinnedApps(from runDir: URL) throws -> [String] {
-        try readPinnedApps(from: runDir, spaceKey: testSpaceKey)
     }
 
     private func readPinnedAppsFromConfig(from runDir: URL) throws -> [String] {

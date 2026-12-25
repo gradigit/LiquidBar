@@ -39,7 +39,6 @@ final class LiquidBarSystemIntegrationTests: XCTestCase {
             "window_display_mode": "all_windows",
             "blacklisted_apps": [],
             "pinned_apps": [],
-            "pinned_apps_scope": "per_space",
             "center_items": false,
             "hide_dock": false,
             "hidden_window_mode": "in_place",

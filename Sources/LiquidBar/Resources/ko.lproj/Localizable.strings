@@ -112,7 +112,6 @@
 "GitHub" = "GitHub";
 "Glass Style:" = "글래스 스타일:";
 "Glass" = "글래스";
-"Global" = "모든 Space 공통";
 "Graph Samples:" = "그래프 샘플 수:";
 "Graph" = "그래프";
 "Gray" = "회색";
@@ -180,7 +179,6 @@
 "Outline panes" = "윤곽선 패널";
 "Overlay Hover Delay:" = "오버레이 유지 시간:";
 "Per Display" = "디스플레이별";
-"Per Space (Experimental)" = "Space별(실험적)";
 "Percent" = "퍼센트";
 "Performance logging" = "성능 로깅";
 "Permissions" = "권한";
@@ -189,7 +187,6 @@
 "Pinned Apps:" = "고정된 앱:";
 "Pinned Left" = "왼쪽 고정";
 "Pinned Right" = "오른쪽 고정";
-"Pinned Scope" = "고정 앱 범위";
 "Pink" = "분홍색";
 "Placement:" = "배치:";
 "Play/Pause" = "재생/일시 정지";
