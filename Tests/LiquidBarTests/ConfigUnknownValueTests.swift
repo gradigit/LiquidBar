@@ -25,6 +25,21 @@ struct ConfigUnknownValueTests {
         #expect(try decode(object).switcherLayoutStyle == .heroCarousel)
     }
 
+    /// Pins per Space could never work in public builds and were removed after
+    /// v2.1.0. A config that still asks for them keeps its pins, shown everywhere.
+    @Test func aSavedPerSpacePinScopeIsIgnoredAndDropped() throws {
+        var config = Config()
+        config.pinnedApps = ["com.example.one", "com.example.two"]
+        config.showDesktopBadge = true
+        var object = try encoded(config)
+        object["pinned_apps_scope"] = "per_space"
+
+        let loaded = try decode(object)
+        #expect(loaded.pinnedApps == config.pinnedApps)
+        #expect(loaded.showDesktopBadge)
+        #expect(try encoded(loaded)["pinned_apps_scope"] == nil)
+    }
+
     @Test func anUnknownOptionKeepsEveryOtherSetting() throws {
         var config = Config()
         config.showDesktopBadge = true

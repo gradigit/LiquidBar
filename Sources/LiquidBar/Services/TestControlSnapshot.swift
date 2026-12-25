@@ -14,7 +14,6 @@ struct LiquidBarDebugSnapshot: Codable {
         var fontSize: Int
         var iconsOnly: Bool
         var windowDisplayMode: String
-        var pinnedAppsScope: String
         var showHiddenApps: Bool
         var adjustWindowsForTaskbar: Bool
         var tabbedTaskbarEnabled: Bool

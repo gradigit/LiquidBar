@@ -105,7 +105,6 @@ data = json.loads(r"""{
   "pinned_apps" : [
 
   ],
-  "pinned_apps_scope" : "global",
   "plugins_enabled" : false,
   "preview_hover_delay_ms" : 0,
   "preview_mode" : "static",

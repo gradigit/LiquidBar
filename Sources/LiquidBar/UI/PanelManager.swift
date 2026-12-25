@@ -285,7 +285,7 @@ final class PanelManager {
             }
         case .allWindows:
             // Always keep windows/groups. Filter display-owned items to the panel's display
-            // so per-space pins and workspace badges differ per display without duplicating.
+            // so workspace badges differ per display without duplicating.
             return allItems.filter { item in
                 if case .customText(let id, _, let sid) = item, id.hasPrefix("workspace.") { return sid == displayId }
                 if case .pinnedApp(_, let sid) = item { return sid == displayId }

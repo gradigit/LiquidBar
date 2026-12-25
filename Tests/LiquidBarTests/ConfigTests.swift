@@ -42,7 +42,6 @@ struct ConfigTests {
         #expect(config.hideOnlyFullscreenMedia == true)
         #expect(config.blacklistedApps.isEmpty)
         #expect(config.pinnedApps.isEmpty)
-        #expect(config.pinnedAppsScope == .global)
         #expect(config.customItems.isEmpty)
         #expect(config.systemIndicatorsEnabled == true)
         #expect(config.systemIndicatorRefreshIntervalMs == 1000)
@@ -129,7 +128,6 @@ struct ConfigTests {
             showBarInFullscreen: true,
             blacklistedApps: ["com.test.blocked"],
             pinnedApps: ["com.test.pinned"],
-            pinnedAppsScope: .global,
             systemIndicatorCpuColorHex: "#AF52DE",
             systemIndicatorGpuColorHex: "#FF9F0A",
             systemIndicatorRamColorHex: "#34C759",
@@ -187,7 +185,6 @@ struct ConfigTests {
         #expect(json.contains("show_bar_in_fullscreen"))
         #expect(json.contains("blacklisted_apps"))
         #expect(json.contains("pinned_apps"))
-        #expect(json.contains("pinned_apps_scope"))
         #expect(json.contains("custom_items"))
         #expect(json.contains("system_indicators_enabled"))
         #expect(json.contains("system_indicator_refresh_interval_ms"))
@@ -251,7 +248,6 @@ struct ConfigTests {
         #expect(config.adjustWindowsForTaskbar == false)
         #expect(config.hoverIntensity == .subtle)
         #expect(config.visualDepth == .balanced)
-        #expect(config.pinnedAppsScope == .global)
         #expect(config.customItems.isEmpty)
         #expect(config.systemIndicatorsEnabled == true)
         #expect(config.systemIndicatorRefreshIntervalMs == 1000)

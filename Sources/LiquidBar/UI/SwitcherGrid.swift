@@ -9,6 +9,8 @@ struct SwitcherGrid {
     static let previewRadius = GlassTokens.previewCornerRadius
     static let glassRadius = previewRadius + previewInset
     static let footer: CGFloat = 44
+    static let selectionRing: CGFloat = 3
+    static let glowRadius: CGFloat = 8 // Fades out within the panel inset.
     static let minimumWidth: CGFloat = 144 // Room for an app icon and a truncated title.
     static let maxVisible = 24 // One bounded foreground thumbnail queue.
 

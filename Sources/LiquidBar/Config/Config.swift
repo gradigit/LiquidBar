@@ -86,13 +86,6 @@ enum HiddenWindowMode: String, Codable, Sendable, CaseIterable {
     case collapsedRight = "collapsed_right"
 }
 
-enum PinnedAppsScope: String, Codable, Sendable, CaseIterable {
-    /// One pinned apps list shared across all Spaces (App Store safe).
-    case global
-    /// Separate pinned apps list per Space (requires private Spaces APIs).
-    case perSpace = "per_space"
-}
-
 enum BarStyle: String, Codable, Sendable, CaseIterable {
     case flush      // Full-width, no margin, no corner radius
     case floating   // 5pt margin, 14pt corner radius
@@ -320,7 +313,6 @@ struct Config: Codable, Sendable, Equatable {
     var displayBarScales: [DisplayBarScale] = []
     var blacklistedApps: [String]
     var pinnedApps: [String]
-    var pinnedAppsScope: PinnedAppsScope
     /// Custom user-defined items (spacers, text, links, folders).
     var customItems: [CustomItem]
     /// Built-in CPU/GPU/RAM labels shown before window items.
@@ -459,7 +451,6 @@ struct Config: Codable, Sendable, Equatable {
         showBarInFullscreen: Bool = true,
         blacklistedApps: [String] = [],
         pinnedApps: [String] = [],
-        pinnedAppsScope: PinnedAppsScope = .global,
         customItems: [CustomItem] = [],
         systemIndicatorsEnabled: Bool = true,
         systemIndicatorRefreshIntervalMs: Int = 1000,
@@ -560,7 +551,6 @@ struct Config: Codable, Sendable, Equatable {
         self.showBarInFullscreen = showBarInFullscreen
         self.blacklistedApps = blacklistedApps
         self.pinnedApps = pinnedApps
-        self.pinnedAppsScope = pinnedAppsScope
         self.customItems = customItems
         self.systemIndicatorsEnabled = systemIndicatorsEnabled
         self.systemIndicatorRefreshIntervalMs = systemIndicatorRefreshIntervalMs
@@ -670,7 +660,6 @@ struct Config: Codable, Sendable, Equatable {
         showBarInFullscreen = c.decodeIgnoringInvalid(Bool.self, forKey: .showBarInFullscreen) ?? false
         blacklistedApps = try c.decode([String].self, forKey: .blacklistedApps)
         pinnedApps = try c.decode([String].self, forKey: .pinnedApps)
-        pinnedAppsScope = c.decodeIgnoringInvalid(PinnedAppsScope.self, forKey: .pinnedAppsScope) ?? .global
         customItems = c.decodeIgnoringInvalid([CustomItem].self, forKey: .customItems) ?? []
         systemIndicatorsEnabled = c.decodeIgnoringInvalid(Bool.self, forKey: .systemIndicatorsEnabled) ?? true
         systemIndicatorRefreshIntervalMs = c.decodeIgnoringInvalid(Int.self, forKey: .systemIndicatorRefreshIntervalMs) ?? 1000

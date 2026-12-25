@@ -219,7 +219,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     // Apps tab controls
     private var blacklistField: NSTextField!
     private var pinnedAppsLabel: NSTextField!
-    private var pinnedAppsScopePopup: NSPopUpButton!
     private var pendingPinnedApps: [String]?
 
     // Advanced tab controls
@@ -1255,8 +1254,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     }
 
     private func buildAppsTab() -> NSView {
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: 540, height: 470))
-        var y: CGFloat = 430
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 540, height: 394))
+        var y: CGFloat = 354
         let labelW: CGFloat = 160
         let controlX: CGFloat = 180
 
@@ -1307,18 +1306,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             action: #selector(clearPinnedAppsClicked(_:))
         )
         view.addSubview(clearPinnedAppsBtn)
-
-        y -= 42
-
-        addSectionHeader(L10n.tr("Pinned Scope"), at: NSPoint(x: 15, y: y), width: 500, to: view)
-        y -= 34
-
-        addLabel(L10n.tr("Pinned Apps:"), at: NSPoint(x: 15, y: y + 2), width: labelW, to: view)
-        pinnedAppsScopePopup = NSPopUpButton(frame: NSRect(x: controlX, y: y - 2, width: 220, height: 26), pullsDown: false)
-        pinnedAppsScopePopup.addItems(withTitles: localizedItems(["Global", "Per Space (Experimental)"]))
-        pinnedAppsScopePopup.target = self
-        pinnedAppsScopePopup.action = #selector(controlChanged(_:))
-        view.addSubview(pinnedAppsScopePopup)
 
         return view
     }
@@ -2140,10 +2127,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         blacklistField.stringValue = Self.uniquePreservingOrder(config.blacklistedApps).joined(separator: ", ")
         pendingPinnedApps = nil
         pinnedAppsLabel.stringValue = config.pinnedApps.isEmpty ? L10n.tr("(none)") : config.pinnedApps.joined(separator: ", ")
-        switch config.pinnedAppsScope {
-        case .global: pinnedAppsScopePopup.selectItem(at: 0)
-        case .perSpace: pinnedAppsScopePopup.selectItem(at: 1)
-        }
 
         previewsEnabledCheckbox.state = config.previewsEnabled ? .on : .off
         previewHoverDelayField.stringValue = "\(config.previewHoverDelayMs)"
@@ -2363,7 +2346,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         case 2:
             config.blacklistedApps = defaults.blacklistedApps
             config.pinnedApps = defaults.pinnedApps
-            config.pinnedAppsScope = defaults.pinnedAppsScope
         case 3:
             config.previewsEnabled = defaults.previewsEnabled
             config.previewMode = defaults.previewMode
@@ -2938,11 +2920,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         config.blacklistedApps = blacklist
         if let pendingPinnedApps {
             config.pinnedApps = pendingPinnedApps
-        }
-        switch pinnedAppsScopePopup.indexOfSelectedItem {
-        case 0: config.pinnedAppsScope = .global
-        case 1: config.pinnedAppsScope = .perSpace
-        default: break
         }
         config.previewsEnabled = previewsEnabledCheckbox.state == .on
         config.previewMode = .staticImage

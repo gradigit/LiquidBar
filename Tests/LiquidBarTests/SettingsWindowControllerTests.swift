@@ -227,7 +227,6 @@ struct SettingsWindowControllerTests {
         let labels = recursiveSubviews(of: contentView).compactMap { ($0 as? NSTextField)?.stringValue }
 
         #expect(labels.contains(L10n.tr("App Rules")))
-        #expect(labels.contains(L10n.tr("Pinned Scope")))
         #expect(labels.contains(L10n.tr("Blacklisted Apps:")))
         #expect(labels.contains(L10n.tr("Pinned Apps:")))
         _ = try findButton(title: L10n.tr("Add App..."), in: contentView)

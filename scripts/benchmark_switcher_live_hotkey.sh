@@ -98,7 +98,6 @@ data = {
     "performance_log_interval_ms": 250,
     "performance_logging_enabled": True,
     "pinned_apps": [],
-    "pinned_apps_scope": "global",
     "plugins_enabled": False,
     "preview_hover_delay_ms": 0,
     "preview_mode": "static",

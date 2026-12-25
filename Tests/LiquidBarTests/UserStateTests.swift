@@ -29,10 +29,6 @@ struct UserStateTests {
         original.windowOrder = [11, 22, 33]
         original.taskbarItemOrder = ["system:all:system.cpu", "window:11"]
         original.systemIndicatorOrder = ["system.ram", "system.cpu"]
-        original.pinnedAppsBySpace = [
-            "111": ["com.apple.finder"],
-            "222": ["com.apple.Safari"],
-        ]
         original.groupPreviewOrderByKey = [
             "app:com.apple.finder": [11, 33, 22]
         ]
@@ -73,28 +69,6 @@ struct UserStateTests {
         state.updateSystemIndicatorOrder(["system.ram", "window:11", "system.cpu", "system.ram"])
 
         #expect(state.systemIndicatorOrder == ["system.ram", "system.cpu"])
-    }
-
-    @Test func testPinUnpinMutations() {
-        // Ensure we don't write to the real Application Support directory.
-        let key = "LIQUIDBAR_CONFIG_DIR"
-        let path = "/tmp/liquidbar-userstate-test-\(UUID().uuidString)"
-        setenv(key, path, 1)
-        defer { unsetenv(key) }
-
-        var state = UserState()
-        #expect(state.isPinned(bundleId: "com.apple.finder", spaceKey: "1") == false)
-
-        state.pin(bundleId: "com.apple.finder", spaceKey: "1")
-        #expect(state.isPinned(bundleId: "com.apple.finder", spaceKey: "1") == true)
-
-        // Idempotent pin.
-        state.pin(bundleId: "com.apple.finder", spaceKey: "1")
-        #expect(state.pinnedAppsBySpace["1"] == ["com.apple.finder"])
-
-        state.unpin(bundleId: "com.apple.finder", spaceKey: "1")
-        #expect(state.isPinned(bundleId: "com.apple.finder", spaceKey: "1") == false)
-        #expect(state.pinnedAppsBySpace["1"] == nil)
     }
 
     @Test func testReorderTabGroupWindows() {

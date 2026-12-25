@@ -211,9 +211,8 @@ the bottom of each tab for an overview of that tab.
   below the menu bar alone does not trigger the full-screen policy.
 - **Custom items:** pinned apps, files, folders, URLs, spacers, launcher items,
   and user-defined tab groups.
-- **Stable pinned apps:** global pinned apps are the v1 default. Per-Space
-  pinned apps remain experimental because macOS does not expose a public,
-  fully reliable Spaces API for this use case.
+- **Stable pinned apps:** pinned apps stay on the bar on every desktop, even when
+  they are not running.
 - **Plugin groundwork:** experimental provider/plugin runtime for future
   extensibility, including media-control style tiles.
 
@@ -334,7 +333,7 @@ LIQUIDBAR_CREATE_DMG=1 LIQUIDBAR_CREATE_ZIP=0 ./scripts/build_release_app.sh
 open build/release/LiquidBar.app
 ```
 
-The release builder can produce `build/release/LiquidBar-2.1.0.dmg`. Official
+The release builder can produce `build/release/LiquidBar-2.1.1.dmg`. Official
 releases are signed with LiquidBar's own certificate, not an Apple one, so macOS
 Gatekeeper warns about a manual download. See `docs/RELEASE.md`.
 
@@ -411,9 +410,10 @@ codesign --verify --deep --strict -R='identifier "com.gradigit.LiquidBar" and ce
 
 ## Status
 
-The current release is `v2.1.0`, which adds a window grid to Cmd-Tab and a setting
-to choose between it and the carousel. See the
-[v2.1.0 release notes](docs/RELEASE_NOTES_v2.1.0.md). `v2.0.5` removes freezes and
+The current release is `v2.1.1`, which makes the selected window easier to see in the
+Cmd-Tab grid and shows pinned apps on every desktop. See the
+[v2.1.1 release notes](docs/RELEASE_NOTES_v2.1.1.md). `v2.1.0` added the window grid
+and a setting to choose between it and the carousel. `v2.0.5` removes freezes and
 lets you reorder a full bar. `v2.0.4` keeps minimized windows on the bar, dimmed. `v2.0.3`
 installs updates by itself and keeps your permissions across them. `v2.0.0` added
 LiquidScope, window management (commands, zones and the zone editor, workspaces
@@ -422,7 +422,7 @@ and live Codex usage, and made the labeled full-width bar with window commands
 the default. See the [v2.0.0 release notes](docs/RELEASE_NOTES_v2.0.0.md).
 
 Binaries are self-signed and not notarized by Apple. Sidebar mode, provider
-plugins, per-Space pinning, and window layout memory remain experimental.
+plugins, and window layout memory remain experimental.
 
 ## License
 

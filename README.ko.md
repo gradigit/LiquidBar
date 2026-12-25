@@ -215,9 +215,8 @@ v1의 동작 대부분은 JSON을 직접 편집하지 않고도 조정할 수 �
   적용되지 않습니다.
 - **사용자 항목:** 고정 앱, 파일, 폴더, URL, 스페이서, 런처 항목, 사용자 정의
   탭 그룹을 지원합니다.
-- **안정적인 고정 앱:** v1 기본값은 전역 고정 앱입니다. macOS가 이 용도에 맞는
-  완전히 신뢰할 수 있는 공개 Spaces API를 제공하지 않기 때문에 Space별 고정 앱은
-  아직 실험적 기능입니다.
+- **안정적인 고정 앱:** 고정한 앱은 실행 중이 아니어도 모든 데스크탑의 바에
+  남아 있습니다.
 - **플러그인 기반:** 미디어 컨트롤 스타일 타일을 포함한 향후 확장을 위해
   실험적인 제공자 및 플러그인 런타임이 포함되어 있습니다.
 
@@ -336,7 +335,7 @@ LIQUIDBAR_CREATE_DMG=1 LIQUIDBAR_CREATE_ZIP=0 ./scripts/build_release_app.sh
 open build/release/LiquidBar.app
 ```
 
-릴리스 빌더는 `build/release/LiquidBar-2.1.0.dmg`를 만들 수 있습니다. 공식 릴리스는
+릴리스 빌더는 `build/release/LiquidBar-2.1.1.dmg`를 만들 수 있습니다. 공식 릴리스는
 Apple 인증서가 아닌 LiquidBar 자체 인증서로 서명하므로, 직접 다운로드하면 macOS
 Gatekeeper 경고가 표시됩니다. 자세한 내용은 `docs/RELEASE.md`를 참고하세요.
 
@@ -414,8 +413,10 @@ codesign --verify --deep --strict -R='identifier "com.gradigit.LiquidBar" and ce
 
 ## 상태
 
-현재 릴리스는 `v2.1.0`입니다. Cmd-Tab에 윈도우 그리드가 추가되고, 그리드와 캐러셀 중에서
-고를 수 있습니다. [v2.1.0 릴리스 노트](docs/RELEASE_NOTES_v2.1.0.ko.md)를 참고하세요.
+현재 릴리스는 `v2.1.1`입니다. Cmd-Tab 그리드에서 선택한 윈도우가 더 잘 보이고, 고정한
+앱이 모든 데스크탑에 표시됩니다. [v2.1.1 릴리스 노트](docs/RELEASE_NOTES_v2.1.1.ko.md)를
+참고하세요. `v2.1.0`에서는 Cmd-Tab에 윈도우 그리드가 추가되고, 그리드와 캐러셀 중에서
+고를 수 있게 되었습니다.
 `v2.0.5`부터는 멈칫거림이 줄고, 작업 표시줄이 가득 차도 항목 순서를 바꿀 수 있습니다.
 `v2.0.4`부터는 최소화한 윈도우가 작업 표시줄에 흐리게 남습니다. `v2.0.3`부터는 앱이
 업데이트를 직접 설치하고 권한도 유지합니다. `v2.0.0`은 LiquidScope, 윈도우 관리(명령, 영역과 영역 편집기,
@@ -425,8 +426,7 @@ codesign --verify --deep --strict -R='identifier "com.gradigit.LiquidBar" and ce
 [v2.0.0 릴리스 노트](docs/RELEASE_NOTES_v2.0.0.ko.md)를 참고하세요.
 
 바이너리는 자체 서명되어 있으며 Apple의 공증은 받지 않았습니다. 사이드바 모드, 제공자
-플러그인, Space별
-고정, 윈도우 배치 기억 기능은 아직 실험적입니다.
+플러그인, 윈도우 배치 기억 기능은 아직 실험적입니다.
 
 ## 라이선스
 
