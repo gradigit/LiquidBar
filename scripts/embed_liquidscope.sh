@@ -6,6 +6,7 @@ shift 2
 app="$host/Helpers/LiquidScope.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin" "$app/Contents/MacOS/LiquidScope"
+strip -S "$app/Contents/MacOS/LiquidScope" # Debug data names local build paths.
 cp "$host/Resources/LiquidBar.icns" "$app/Contents/Resources/LiquidBar.icns"
 plist="$app/Contents/Info.plist"
 plutil -create xml1 "$plist"

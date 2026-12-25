@@ -100,6 +100,7 @@ plist_set NSSupportsSuddenTermination -bool NO
 plutil -lint "$plist" >/dev/null
 
 cp -f "$BIN_PATH" "${APP_PATH}/Contents/MacOS/LiquidBar"
+strip -S "${APP_PATH}/Contents/MacOS/LiquidBar" # Debug data names local build paths.
 cp -f "${ROOT_DIR}/Assets/AppIcon/LiquidBar.icns" "${APP_PATH}/Contents/Resources/LiquidBar.icns"
 cp -f "${ROOT_DIR}/Assets/MenuBar/liquidbar-menubar-template.png" "${APP_PATH}/Contents/Resources/liquidbar-menubar-template.png"
 cp -f "${ROOT_DIR}/Assets/Brand/liquidbar-brand-bar-transparent.png" "${APP_PATH}/Contents/Resources/liquidbar-brand-bar-transparent.png"
@@ -129,6 +130,13 @@ fi
 bash "$ROOT_DIR/scripts/embed_liquidscope.sh" "$APP_PATH" "$BIN_DIR" "${codesign_args[@]}"
 codesign "${codesign_args[@]}" "$APP_PATH" >/dev/null
 codesign --verify --strict --verbose=2 "$APP_PATH" >/dev/null
+
+# Public builds must not reveal where, or under whose account, they were built.
+if grep -rqaF -e "$ROOT_DIR" -e "$HOME/" "$APP_PATH"; then
+  echo "error: the app contains local build paths:" >&2
+  grep -rlaF -e "$ROOT_DIR" -e "$HOME/" "$APP_PATH" >&2
+  exit 1
+fi
 if [[ "$RELEASE_SIGNED" == "1" ]]; then
   # What the updater checks, so a release it would refuse is never published.
   codesign --verify --deep --strict \
