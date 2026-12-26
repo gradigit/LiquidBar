@@ -208,6 +208,19 @@ enum WindowCommandGeometry {
         return (newMin, newLength)
     }
 
+    /// A new origin for a window that ended up larger than `target` (apps have minimum
+    /// sizes) and now sticks out of `area`, or nil when it is fine where it is.
+    static func originKeepingOversized(_ achieved: CGRect, target: CGRect, inside area: CGRect) -> CGPoint? {
+        var origin = achieved.origin
+        if achieved.width > target.width + 1, achieved.maxX > area.maxX + 1 {
+            origin.x = max(area.minX, area.maxX - achieved.width)
+        }
+        if achieved.height > target.height + 1, achieved.maxY > area.maxY + 1 {
+            origin.y = max(area.minY, area.maxY - achieved.height)
+        }
+        return origin == achieved.origin ? nil : origin
+    }
+
     /// Whether two frames are the same for repeat detection. AX reports whole points, but
     /// allow one point of slack for apps that round differently.
     static func framesMatch(_ lhs: CGRect, _ rhs: CGRect) -> Bool {

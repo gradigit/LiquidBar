@@ -18,12 +18,23 @@ final class WindowCommandService {
 
     /// What the last command did, for repeat-press cycling. A press counts as a repeat when
     /// it is the same command on the same window and the window still has the exact frame
-    /// read back after the last command (Rectangle's rule).
+    /// read back after the last command (Rectangle's rule), or the frame that was asked for:
+    /// some apps resize after answering, so the read-back can be stale.
     struct LastAction {
         let command: WindowCommand
         let element: AXUIElement
         let frame: CGRect
+        let target: CGRect
         let repeatIndex: Int
+    }
+
+    /// Called with the window ID after a command places a window, so a layout restore
+    /// still in progress does not move it again.
+    var onPlaced: ((UInt32) -> Void)?
+
+    private func notePlaced(_ element: AXUIElement) {
+        guard let onPlaced, let id = AccessibilityService.axWindowId(element) else { return }
+        onPlaced(id)
     }
 
     private let placementBoundsProvider: () -> [CGDirectDisplayID: CGRect]
@@ -39,7 +50,8 @@ final class WindowCommandService {
     private(set) lazy var zones = ZoneDragController(bounds: placementBoundsProvider) { [weak self] element, pid, before, target in
         guard let self else { return }
         self.lastAction = nil
-        if let actual = AccessibilityService.setAXFrameForCommand(element, pid: pid, frame: target),
+        if let actual = AccessibilityService.setAXFrameForCommand(
+            element, pid: pid, frame: target, within: self.placementArea(containing: target)),
            !WindowCommandGeometry.framesMatch(before, actual) {
             self.remember(.window(element, pid, before))
         }
@@ -75,6 +87,7 @@ final class WindowCommandService {
                       Self.isRestorable(frame, on: DisplayNumbering.currentDisplays().map(\.frame)) else { continue }
                 guard let actual = AccessibilityService.setAXFrameForCommand(element, pid: pid, frame: frame)
                 else { remember(change); return .failed }
+                notePlaced(element)
                 return .moved(actual)
             case let .workspace(slots):
                 let result = WorkspaceSlot.restore(slots, placement: placementBoundsProvider(), exactOnly: true)
@@ -156,6 +169,7 @@ final class WindowCommandService {
         guard let sourceBounds = bounds(for: source.displayId, placement: placement) else { return .noDisplay }
 
         let target: CGRect
+        var area = sourceBounds
         var repeatIndex = 0
         if let direction = command.sendDirection {
             let config = configProvider()
@@ -172,6 +186,7 @@ final class WindowCommandService {
             ), let targetBounds = bounds(for: targetId, placement: placement) else {
                 return .noTargetDisplay
             }
+            area = targetBounds
             target = WindowCommandGeometry.transferredFrame(current, from: sourceBounds, to: targetBounds)
         } else {
             repeatIndex = Self.repeatIndex(
@@ -195,8 +210,10 @@ final class WindowCommandService {
         guard let achieved = AccessibilityService.setAXFrameForCommand(
             focused.element,
             pid: focused.pid,
-            frame: target
+            frame: target,
+            within: area
         ) else { return .failed }
+        notePlaced(focused.element)
         if !WindowCommandGeometry.framesMatch(achieved, current) {
             remember(.window(focused.element, focused.pid, current))
         }
@@ -204,6 +221,7 @@ final class WindowCommandService {
             command: command,
             element: focused.element,
             frame: achieved,
+            target: target,
             repeatIndex: repeatIndex
         )
         return .moved(achieved)
@@ -219,10 +237,16 @@ final class WindowCommandService {
               let lastAction,
               lastAction.command == command,
               CFEqual(lastAction.element, element),
-              WindowCommandGeometry.framesMatch(lastAction.frame, currentFrame) else {
+              WindowCommandGeometry.framesMatch(lastAction.frame, currentFrame)
+                || WindowCommandGeometry.framesMatch(lastAction.target, currentFrame) else {
             return 0
         }
         return lastAction.repeatIndex + 1
+    }
+
+    private func placementArea(containing frame: CGRect) -> CGRect? {
+        DisplayNumbering.displayContaining(frame, displays: DisplayNumbering.currentDisplays())
+            .flatMap { bounds(for: $0.displayId, placement: placementBoundsProvider()) }
     }
 
     private func bounds(

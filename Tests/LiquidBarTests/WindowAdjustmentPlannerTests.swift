@@ -57,7 +57,7 @@ struct WindowAdjustmentPlannerTests {
         #expect(plan?.needsResize == true)
     }
 
-    @Test func rightBarClampsTinyOverlapToMinimumWidth() {
+    @Test func rightBarMovesASmallWindowWithoutGrowingIt() {
         let panel = makePanel(frame: NSRect(x: 900, y: 0, width: 100, height: 800), position: .right)
 
         let plan = planner.plan(
@@ -68,9 +68,47 @@ struct WindowAdjustmentPlannerTests {
         )
 
         #expect(plan?.usableFrame == CGRect(x: 0, y: 0, width: 900, height: 800))
-        #expect(plan?.targetFrame == CGRect(x: 800, y: 100, width: 100, height: 300))
+        #expect(plan?.targetFrame == CGRect(x: 820, y: 100, width: 80, height: 300))
         #expect(plan?.needsMove == true)
-        #expect(plan?.needsResize == true)
+        #expect(plan?.needsResize == false)
+    }
+
+    private func bottomPlan(_ frame: CGRect, menuBar: CGFloat = 25) -> CGRect? {
+        planner.plan(
+            forWindowFrame: frame,
+            panel: makePanel(frame: NSRect(x: 0, y: 0, width: 1000, height: 40), position: .bottom),
+            screenCGBounds: screenCG, screenNSFrame: screenNS, menuBarInset: menuBar
+        )?.targetFrame
+    }
+
+    @Test func windowHangingOffTheSideIsLeftAlone() {
+        #expect(bottomPlan(CGRect(x: 700, y: 100, width: 600, height: 400)) == nil)
+        #expect(bottomPlan(CGRect(x: -300, y: 100, width: 600, height: 400)) == nil)
+        #expect(bottomPlan(CGRect(x: 100, y: -20, width: 600, height: 400)) == nil)
+        // Under the bar as well: only the bar's edge changes.
+        #expect(bottomPlan(CGRect(x: 700, y: 400, width: 600, height: 400))
+            == CGRect(x: 700, y: 400, width: 600, height: 360))
+    }
+
+    @Test func windowDraggedPastTheBottomKeepsItsSize() {
+        #expect(bottomPlan(CGRect(x: 100, y: 500, width: 600, height: 400))
+            == CGRect(x: 100, y: 360, width: 600, height: 400))
+        // Too tall to fit: fill the space between the menu bar and the bar.
+        #expect(bottomPlan(CGRect(x: 100, y: 25, width: 600, height: 900))
+            == CGRect(x: 100, y: 25, width: 600, height: 735))
+    }
+
+    @Test func parkedWindowIsLeftAlone() {
+        #expect(bottomPlan(CGRect(x: 999, y: 799, width: 600, height: 400)) == nil)
+    }
+
+    @Test func adjustedWindowNeedsNoSecondAdjustment() {
+        for frame in [CGRect(x: 0, y: 25, width: 1000, height: 775), CGRect(x: 100, y: 500, width: 600, height: 400),
+                      CGRect(x: 100, y: 25, width: 600, height: 900), CGRect(x: 50, y: 730, width: 300, height: 60)] {
+            let once = bottomPlan(frame)
+            #expect(once != nil)
+            #expect(once.flatMap { bottomPlan($0) } == nil)
+        }
     }
 
     @Test func windowInsideUsableFrameHasNoPlan() {
