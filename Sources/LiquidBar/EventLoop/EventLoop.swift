@@ -3629,6 +3629,12 @@ final class EventLoop {
                 configProvider: { [weak self] in self?.config ?? Config() }
             )
         }
+        windowCommandService?.onPlaced = { [weak self] id in
+            guard let self, self.isWindowLayoutMemoryRestoreActive else { return }
+            if self.windowLayoutMemoryService.noteUserPlacement(windowId: id) {
+                self.cancelWindowLayoutMemoryRestoreWorkItems()
+            }
+        }
         windowCommandService?.zones.onChange = { [weak self] in self?.renderUI() }
         windowCommandService?.configure(with: config)
         if config.windowCommandsEnabled, !AXIsProcessTrusted() {
@@ -6921,7 +6927,8 @@ final class EventLoop {
             panels: taskbarPanelInfosForWindowPlacement(),
             windowList: onScreenWindowList
         )
-        // A pass cut short to keep the bar responsive picks up on the next poll.
+        // A pass cut short to keep the bar responsive, or that met a window still
+        // animating, picks up on the next poll.
         if !finished { pendingAXWindowAdjustmentCheck = true }
     }
 

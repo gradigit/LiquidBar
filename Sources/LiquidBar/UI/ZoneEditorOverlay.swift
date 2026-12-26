@@ -155,6 +155,8 @@ final class ZoneEditorSession: NSObject, NSWindowDelegate {
         panel.makeFirstResponder(view)
         showPalette(above: frame)
         view.reload(animated: false)
+        NotificationCenter.default.addObserver(self, selector: #selector(screensChanged),
+                                               name: NSApplication.didChangeScreenParametersNotification, object: nil)
     }
 
     private func showPalette(above frame: CGRect) {
@@ -253,10 +255,12 @@ final class ZoneEditorSession: NSObject, NSWindowDelegate {
             guard windows[i].placed.map({ !AccessibilityService.framesAreClose($0, goal, tolerance: 1) }) ?? true else { continue }
             if windows[i].element == nil {
                 let current = ZoneDragController.windowBounds(windows[i].windowId) ?? windows[i].original
-                windows[i].element = AccessibilityService.windowElement(pid: windows[i].pid, matching: current)
+                windows[i].element = AccessibilityService.windowElement(pid: windows[i].pid, windowId: windows[i].windowId,
+                                                                              matching: current)
             }
             guard let element = windows[i].element else { continue }
-            windows[i].placed = AccessibilityService.setAXFrameForCommand(element, pid: windows[i].pid, frame: goal) ?? goal
+            windows[i].placed = AccessibilityService.setAXFrameForCommand(element, pid: windows[i].pid, frame: goal,
+                                                                           within: region) ?? goal
         }
     }
 
@@ -291,7 +295,19 @@ final class ZoneEditorSession: NSObject, NSWindowDelegate {
         close()
     }
 
+    /// The display was unplugged or rearranged. Close without moving windows back to
+    /// where that display used to be.
+    @objc private func screensChanged() {
+        guard panel != nil, !Self.isOnDisplay(region, displays: DisplayNumbering.currentDisplays().map(\.frame)) else { return }
+        close()
+    }
+
+    nonisolated static func isOnDisplay(_ region: CGRect, displays: [CGRect]) -> Bool {
+        displays.contains { $0.insetBy(dx: -1, dy: -1).contains(region) }
+    }
+
     private func close() {
+        NotificationCenter.default.removeObserver(self, name: NSApplication.didChangeScreenParametersNotification, object: nil)
         if let palette { panel?.removeChildWindow(palette); palette.orderOut(nil) }
         panel?.orderOut(nil)
         palette = nil

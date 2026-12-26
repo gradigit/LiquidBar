@@ -23,6 +23,10 @@ final class AccessibilityService {
         let appliedAt: CFAbsoluteTime
     }
     private static var recentAdjustments: [AdjustmentKey: AdjustmentRecord] = [:]
+    /// Consecutive passes that found a window mid-animation. Bounded, so a window whose
+    /// two frames never agree falls back to the slow periodic check.
+    private static var unsettledPasses: [AdjustmentKey: Int] = [:]
+    private static let maxUnsettledPasses = 5
     private static let adjustTolerance: CGFloat = 1.0
     private static let adjustCooldown: CFTimeInterval = 0.40
     /// The longest one app may take to answer while windows are adjusted. macOS's
@@ -379,11 +383,16 @@ final class AccessibilityService {
             self.minimumSize = minimumSize
         }
 
+        /// Where a window under the bar should go, or nil to leave it alone. Only the bar's
+        /// own edge counts: a window hanging off another edge of the screen was put there.
+        /// A window inside the display gives up the strip under the bar. One dragged past the
+        /// display's edge moves back instead, so it keeps its size.
         func plan(
             forWindowFrame windowFrame: CGRect,
             panel: PanelInfo,
             screenCGBounds: CGRect,
-            screenNSFrame: NSRect
+            screenNSFrame: NSRect,
+            menuBarInset: CGFloat = 0
         ) -> WindowAdjustmentPlan? {
             guard let usableFrame = usableFrame(
                 panel: panel,
@@ -392,54 +401,34 @@ final class AccessibilityService {
             ) else {
                 return nil
             }
+            // Window managers park hidden windows with only a sliver on screen.
+            let visible = windowFrame.intersection(screenCGBounds)
+            guard !visible.isNull, visible.width >= 10, visible.height >= 10 else { return nil }
 
-            let overlapsLeft = windowFrame.minX < (usableFrame.minX - tolerance)
-            let overlapsRight = windowFrame.maxX > (usableFrame.maxX + tolerance)
-            let overlapsTop = windowFrame.minY < (usableFrame.minY - tolerance)
-            let overlapsBottom = windowFrame.maxY > (usableFrame.maxY + tolerance)
-            let tooWide = windowFrame.width > (usableFrame.width + tolerance)
-            let tooTall = windowFrame.height > (usableFrame.height + tolerance)
-            guard overlapsLeft || overlapsRight || overlapsTop || overlapsBottom || tooWide || tooTall else {
-                return nil
+            var targetFrame = windowFrame
+            switch panel.position {
+            case .bottom:
+                guard let y = farSpan(windowFrame.minY, windowFrame.height,
+                                      near: usableFrame.minY + menuBarInset, limit: usableFrame.maxY,
+                                      displayEnd: screenCGBounds.maxY) else { return nil }
+                targetFrame.origin.y = y.start
+                targetFrame.size.height = y.length
+            case .right:
+                guard let x = farSpan(windowFrame.minX, windowFrame.width,
+                                      near: usableFrame.minX, limit: usableFrame.maxX,
+                                      displayEnd: screenCGBounds.maxX) else { return nil }
+                targetFrame.origin.x = x.start
+                targetFrame.size.width = x.length
+            case .top:
+                guard windowFrame.minY < usableFrame.minY - tolerance else { return nil }
+                targetFrame.origin.y = usableFrame.minY
+                targetFrame.size.height = min(windowFrame.height, usableFrame.height)
+            case .left:
+                guard windowFrame.minX < usableFrame.minX - tolerance else { return nil }
+                targetFrame.origin.x = usableFrame.minX
+                targetFrame.size.width = min(windowFrame.width, usableFrame.width)
             }
 
-            var newX = windowFrame.origin.x
-            var newY = windowFrame.origin.y
-            var newW = windowFrame.width
-            var newH = windowFrame.height
-
-            if newX < usableFrame.minX { newX = usableFrame.minX }
-            if newY < usableFrame.minY { newY = usableFrame.minY }
-
-            let maxWidthAtX = usableFrame.maxX - newX
-            let maxHeightAtY = usableFrame.maxY - newY
-            if newW > maxWidthAtX { newW = maxWidthAtX }
-            if newH > maxHeightAtY { newH = maxHeightAtY }
-
-            if newW < minimumSize {
-                newW = min(max(minimumSize, newW), usableFrame.width)
-                newX = max(usableFrame.minX, usableFrame.maxX - newW)
-            }
-            if newH < minimumSize {
-                newH = min(max(minimumSize, newH), usableFrame.height)
-                newY = max(usableFrame.minY, usableFrame.maxY - newH)
-            }
-
-            if newX + newW > usableFrame.maxX { newX = usableFrame.maxX - newW }
-            if newY + newH > usableFrame.maxY { newY = usableFrame.maxY - newH }
-
-            if newX < usableFrame.minX {
-                newX = usableFrame.minX
-                newW = min(newW, usableFrame.width)
-            }
-            if newY < usableFrame.minY {
-                newY = usableFrame.minY
-                newH = min(newH, usableFrame.height)
-            }
-
-            guard newW >= minimumSize, newH >= minimumSize else { return nil }
-
-            let targetFrame = CGRect(x: newX, y: newY, width: newW, height: newH)
             let needsMove = abs(targetFrame.origin.x - windowFrame.origin.x) > tolerance
                 || abs(targetFrame.origin.y - windowFrame.origin.y) > tolerance
             let needsResize = abs(targetFrame.width - windowFrame.width) > tolerance
@@ -453,6 +442,18 @@ final class AccessibilityService {
                 needsMove: needsMove,
                 needsResize: needsResize
             )
+        }
+
+        /// One axis of `plan` for a bar on the bottom or right edge.
+        private func farSpan(
+            _ start: CGFloat, _ length: CGFloat, near: CGFloat, limit: CGFloat, displayEnd: CGFloat
+        ) -> (start: CGFloat, length: CGFloat)? {
+            guard start + length > limit + tolerance else { return nil }
+            if start + length <= displayEnd + tolerance, limit - start >= minimumSize {
+                return (start, limit - start)
+            }
+            let kept = min(length, limit - near)
+            return (max(near, limit - kept), kept)
         }
 
         func usableFrame(
@@ -566,6 +567,12 @@ final class AccessibilityService {
             excludingPid: ProcessInfo.processInfo.processIdentifier
         )
 
+        if !unsettledPasses.isEmpty {
+            let listed = Set(candidates.map { AdjustmentKey(pid: $0.pid, windowId: $0.windowId) })
+            unsettledPasses = unsettledPasses.filter { listed.contains($0.key) }
+        }
+        var retrySoon = false
+
         for candidate in candidates {
             guard !DisplayReconfigurationGate.shared.isSuppressed() else { return true }
             guard CFAbsoluteTimeGetCurrent() - passStart < adjustTimeBudget else { return false }
@@ -593,7 +600,8 @@ final class AccessibilityService {
                 forWindowFrame: wr,
                 panel: panel,
                 screenCGBounds: screenCG,
-                screenNSFrame: screenNS.frame
+                screenNSFrame: screenNS.frame,
+                menuBarInset: max(0, screenNS.frame.maxY - screenNS.visibleFrame.maxY)
             ) else {
                 continue
             }
@@ -635,8 +643,24 @@ final class AccessibilityService {
                 targetTitle: candidate.title
             ) {
                 guard !DisplayReconfigurationGate.shared.isSuppressed() else { return true }
-                // Apply size first, then position to keep the final rect deterministic.
                 AXUIElementSetMessagingTimeout(axWin, adjustMessagingTimeout)
+                // The plan came from WindowServer's frame. While a window is being minimized
+                // or restored that is the animated shape near the Dock, and writing it back
+                // would leave the real window small and out of place.
+                guard isSettledForAdjustment(
+                    windowServerFrame: wr,
+                    accessibilityPosition: getAXPosition(axWin),
+                    accessibilitySize: getAXSize(axWin),
+                    minimized: getAXBool(axWin, attribute: kAXMinimizedAttribute as CFString) ?? false
+                ) else {
+                    let passes = (unsettledPasses[key] ?? 0) + 1
+                    unsettledPasses[key] = passes
+                    if passes <= maxUnsettledPasses { retrySoon = true }
+                    Log.ax.info("Window adjustment waits for id=\(windowId) pass=\(passes)")
+                    continue
+                }
+                unsettledPasses[key] = nil
+                // Apply size first, then position to keep the final rect deterministic.
                 if needsResize {
                     setAXSize(axWin, size: CGSize(width: newW, height: newH))
                 }
@@ -644,7 +668,7 @@ final class AccessibilityService {
                     setAXPosition(axWin, point: CGPoint(x: newX, y: newY))
                 }
                 recentAdjustments[key] = AdjustmentRecord(targetX: newX, targetY: newY, targetWidth: newW, targetHeight: newH, appliedAt: now)
-                Log.ax.debug(
+                Log.ax.info(
                     "Adjusted window id=\(windowId) pid=\(pid) display=\(displayId) x:\(wr.minX, format: .fixed(precision: 1))->\(newX, format: .fixed(precision: 1)) y:\(wr.minY, format: .fixed(precision: 1))->\(newY, format: .fixed(precision: 1)) w:\(wr.width, format: .fixed(precision: 1))->\(newW, format: .fixed(precision: 1)) h:\(wr.height, format: .fixed(precision: 1))->\(newH, format: .fixed(precision: 1))"
                 )
                 continue
@@ -661,7 +685,13 @@ final class AccessibilityService {
 
                 if abs(axPos.x - wr.origin.x) < 5,
                    abs(axPos.y - wr.origin.y) < 5,
-                   isPlausibleAXSurfaceMatch(targetBounds: wr, axBounds: axRect) {
+                   isPlausibleAXSurfaceMatch(targetBounds: wr, axBounds: axRect),
+                   isSettledForAdjustment(
+                       windowServerFrame: wr,
+                       accessibilityPosition: axPos,
+                       accessibilitySize: axSize,
+                       minimized: getAXBool(axWin, attribute: kAXMinimizedAttribute as CFString) ?? false
+                   ) {
                     guard !DisplayReconfigurationGate.shared.isSuppressed() else { return true }
                     if needsResize {
                         setAXSize(axWin, size: CGSize(width: newW, height: newH))
@@ -670,14 +700,28 @@ final class AccessibilityService {
                         setAXPosition(axWin, point: CGPoint(x: newX, y: newY))
                     }
                     recentAdjustments[key] = AdjustmentRecord(targetX: newX, targetY: newY, targetWidth: newW, targetHeight: newH, appliedAt: now)
-                    Log.ax.debug(
+                    Log.ax.info(
                         "Adjusted window(fallback) id=\(windowId) pid=\(pid) display=\(displayId) x:\(wr.minX, format: .fixed(precision: 1))->\(newX, format: .fixed(precision: 1)) y:\(wr.minY, format: .fixed(precision: 1))->\(newY, format: .fixed(precision: 1)) w:\(wr.width, format: .fixed(precision: 1))->\(newW, format: .fixed(precision: 1)) h:\(wr.height, format: .fixed(precision: 1))->\(newH, format: .fixed(precision: 1))"
                     )
                     break
                 }
             }
         }
-        return true
+        return !retrySoon
+    }
+
+    /// Whether WindowServer and the app agree on where the window is, so a plan made from
+    /// WindowServer's frame can safely be written to the app's window.
+    nonisolated static func isSettledForAdjustment(
+        windowServerFrame: CGRect,
+        accessibilityPosition: CGPoint?,
+        accessibilitySize: CGSize?,
+        minimized: Bool
+    ) -> Bool {
+        guard !minimized, let position = accessibilityPosition, let size = accessibilitySize else { return false }
+        return !isTransientFrame(windowServerSize: windowServerFrame.size, accessibilitySize: size)
+            && abs(position.x - windowServerFrame.minX) < 5
+            && abs(position.y - windowServerFrame.minY) < 5
     }
 
     /// Where windows may be placed on each display: the display minus LiquidBar's panel and
@@ -1997,14 +2041,16 @@ extension AccessibilityService {
         return frames
     }
 
-    /// The app window whose frame matches a WindowServer frame. Tries the focused
-    /// window first, which is the dragged window in nearly every title-bar move.
-    static func windowElement(pid: pid_t, matching frame: CGRect) -> AXUIElement? {
+    /// The app's window with this WindowServer ID. Tries the focused window first, which is
+    /// the dragged window in nearly every title-bar move. Falls back to the frame only for
+    /// windows that do not report an ID, so a lookalike in the same place is never picked.
+    static func windowElement(pid: pid_t, windowId: UInt32, matching frame: CGRect) -> AXUIElement? {
         guard AXIsProcessTrusted() else { return nil }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.25)
         func matches(_ element: AXUIElement) -> Bool {
             AXUIElementSetMessagingTimeout(element, 0.25)
+            if let id = axWindowId(element) { return id == windowId }
             return axFrame(of: element).map { framesAreClose($0, frame, tolerance: 6) } ?? false
         }
         var value: CFTypeRef?
@@ -2024,9 +2070,11 @@ extension AccessibilityService {
 
     /// Writes `frame` as size → position → size with the app's `AXEnhancedUserInterface`
     /// turned off, as Rectangle, AeroSpace and yabai do: with it on, some apps animate or
-    /// drop frame writes. Returns the frame read back afterwards.
+    /// drop frame writes. Returns the frame read back afterwards. An app that refuses to
+    /// get as small as asked is moved so it stays inside `area`.
     @discardableResult
-    static func setAXFrameForCommand(_ element: AXUIElement, pid: pid_t, frame: CGRect) -> CGRect? {
+    static func setAXFrameForCommand(_ element: AXUIElement, pid: pid_t, frame: CGRect,
+                                     within area: CGRect? = nil) -> CGRect? {
         let appElement = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(appElement, 0.5)
         // Undo history and the zone editor keep elements; never let one block for 6 s.
@@ -2043,10 +2091,16 @@ extension AccessibilityService {
             setSize: { setAXSize(element, size: $0) },
             setPosition: { setAXPosition(element, point: $0) }
         )
+        var achieved = axFrame(of: element)
+        if let area, let result = achieved,
+           let origin = WindowCommandGeometry.originKeepingOversized(result, target: frame, inside: area),
+           setAXPosition(element, point: origin) {
+            achieved = axFrame(of: element)
+        }
         if enhancedWasOn {
             AXUIElementSetAttributeValue(appElement, enhancedKey, kCFBooleanTrue)
         }
-        return axFrame(of: element)
+        return achieved
     }
 
     /// A display's visible frame (menu bar and Dock excluded) in global top-left

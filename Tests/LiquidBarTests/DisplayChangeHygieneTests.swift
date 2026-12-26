@@ -91,6 +91,37 @@ struct DisplayChangeHygieneTests {
         ))
     }
 
+    /// Regression: minimizing a window slid its animated shape under the bar, and the
+    /// taskbar adjustment wrote that shape to the real window, which came back misplaced.
+    @Test func taskbarAdjustmentIgnoresAWindowThatIsMinimizingOrMoving() {
+        let real = CGRect(x: 200, y: 80, width: 1280, height: 900)
+        func settled(_ shown: CGRect, minimized: Bool = false, position: CGPoint? = real.origin) -> Bool {
+            AccessibilityService.isSettledForAdjustment(windowServerFrame: shown, accessibilityPosition: position,
+                                                        accessibilitySize: real.size, minimized: minimized)
+        }
+        let animating = CGRect(x: 900, y: 1010, width: 420, height: 180)
+        let screen = CGRect(x: 0, y: 0, width: 1710, height: 1112)
+        let panel = AccessibilityService.PanelInfo(displayId: 1, frame: CGRect(x: 0, y: 0, width: 1710, height: 32),
+                                                   position: .bottom)
+        // The animated shape does overlap the bar, so only the guard stops the write.
+        #expect(AccessibilityService.WindowAdjustmentPlanner().plan(
+            forWindowFrame: animating, panel: panel, screenCGBounds: screen, screenNSFrame: screen) != nil)
+        #expect(!settled(animating))
+        #expect(!settled(real, minimized: true))
+        #expect(!settled(real.offsetBy(dx: 0, dy: 60)))
+        #expect(!settled(real, position: nil))
+        #expect(settled(real))
+        #expect(settled(real.offsetBy(dx: 1, dy: -1)))
+    }
+
+    @Test func zoneEditorNoticesThatItsDisplayIsGone() {
+        let laptop = CGRect(x: 0, y: 0, width: 1710, height: 1112)
+        let external = CGRect(x: 0, y: -1692, width: 3008, height: 1692)
+        let region = CGRect(x: 0, y: -1662, width: 3008, height: 1622)
+        #expect(ZoneEditorSession.isOnDisplay(region, displays: [laptop, external]))
+        #expect(!ZoneEditorSession.isOnDisplay(region, displays: [laptop]))
+    }
+
     @Test func midAnimationFrameIsReplacedByThePreviousSnapshotOrDropped() {
         func snapshot(_ id: UInt32, _ frame: CGRect, pid: pid_t = 1) -> AccessibilityService.RestorableWindowSnapshot {
             AccessibilityService.RestorableWindowSnapshot(

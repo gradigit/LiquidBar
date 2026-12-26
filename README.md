@@ -333,7 +333,7 @@ LIQUIDBAR_CREATE_DMG=1 LIQUIDBAR_CREATE_ZIP=0 ./scripts/build_release_app.sh
 open build/release/LiquidBar.app
 ```
 
-The release builder can produce `build/release/LiquidBar-2.1.1.dmg`. Official
+The release builder can produce `build/release/LiquidBar-2.1.2.dmg`. Official
 releases are signed with LiquidBar's own certificate, not an Apple one, so macOS
 Gatekeeper warns about a manual download. See `docs/RELEASE.md`.
 
@@ -410,9 +410,10 @@ codesign --verify --deep --strict -R='identifier "com.gradigit.LiquidBar" and ce
 
 ## Status
 
-The current release is `v2.1.1`, which makes the selected window easier to see in the
-Cmd-Tab grid and shows pinned apps on every desktop. See the
-[v2.1.1 release notes](docs/RELEASE_NOTES_v2.1.1.md). `v2.1.0` added the window grid
+The current release is `v2.1.2`, which fixes windows that moved or shrank by
+themselves, and several window command and zone problems. See the
+[v2.1.2 release notes](docs/RELEASE_NOTES_v2.1.2.md). `v2.1.1` made the selected
+window easier to see in the Cmd-Tab grid and shows pinned apps on every desktop. `v2.1.0` added the window grid
 and a setting to choose between it and the carousel. `v2.0.5` removes freezes and
 lets you reorder a full bar. `v2.0.4` keeps minimized windows on the bar, dimmed. `v2.0.3`
 installs updates by itself and keeps your permissions across them. `v2.0.0` added

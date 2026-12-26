@@ -111,7 +111,9 @@ final class ZoneDragController: NSObject, NSWindowDelegate {
     // Injectable for headless replays.
     var windowAt: (CGPoint) -> (id: CGWindowID, pid: pid_t, frame: CGRect)? = { ZoneDragController.windowUnder($0) }
     var boundsOf: (CGWindowID) -> CGRect? = { ZoneDragController.windowBounds($0) }
-    var resolveElement: (pid_t, CGRect) -> AXUIElement? = { AccessibilityService.windowElement(pid: $0, matching: $1) }
+    var resolveElement: (pid_t, CGWindowID, CGRect) -> AXUIElement? = {
+        AccessibilityService.windowElement(pid: $0, windowId: $1, matching: $2)
+    }
 
     init(bounds: @escaping () -> [CGDirectDisplayID: CGRect], snap: @escaping Snap) {
         self.bounds = bounds
@@ -209,7 +211,16 @@ final class ZoneDragController: NSObject, NSWindowDelegate {
             guard now >= nextBoundsCheck else { return }
             nextBoundsCheck = now + 0.008
             // Text selection or a resize keeps the window still or changes its size.
-            guard let current = boundsOf(candidate.windowId), Self.moved(candidate.seen, current) else { return }
+            guard let current = boundsOf(candidate.windowId) else { return }
+            guard Self.moved(candidate.seen, current) else {
+                // A window macOS had tiled returns to its old size as the drag starts. Watch
+                // from the new size: a resize keeps changing it, so it is never confirmed.
+                if abs(candidate.seen.width - current.width) > 2 || abs(candidate.seen.height - current.height) > 2 {
+                    self.candidate = Candidate(windowId: candidate.windowId, pid: candidate.pid,
+                                               original: candidate.original, seen: current)
+                }
+                return
+            }
             confirmed = true
             regions = placementRegions()
         }
@@ -243,7 +254,7 @@ final class ZoneDragController: NSObject, NSWindowDelegate {
         guard shift, wasConfirmed, let session,
               let target = ZoneGeometry.union(selection, frames: frames),
               let current = boundsOf(session.windowId) ?? Optional(session.seen),
-              let element = resolveElement(session.pid, current) else { return }
+              let element = resolveElement(session.pid, session.windowId, current) else { return }
         snap(element, session.pid, session.original, target)
     }
 

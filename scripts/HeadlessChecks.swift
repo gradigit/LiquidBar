@@ -46,7 +46,7 @@ enum HeadlessChecks {
         controller.presentsOverlay = false
         controller.testRegion = area
         controller.useLibrary(library)
-        controller.resolveElement = { _, _ in AXUIElementCreateApplication(getpid()) }
+        controller.resolveElement = { _, _, _ in AXUIElementCreateApplication(getpid()) }
         func replay(window: CGRect, moves: [(CGPoint, NSEvent.ModifierFlags)], movesWindow: Bool = true,
                     resizes: Bool = false) {
             var current = window
@@ -76,6 +76,21 @@ enum HeadlessChecks {
         replay(window: original, moves: path(zone2, .shift), movesWindow: false) // text selection
         replay(window: original, moves: path(zone2, .shift), resizes: true)      // edge resize
         precondition(drops.count == 1)
+        // A tiled window returns to its own size as the drag starts, then moves as usual.
+        var tiled = original.insetBy(dx: -120, dy: -60)
+        let grab = CGPoint(x: original.midX, y: original.minY + 10)
+        controller.windowAt = { _ in (42, 7, tiled) }
+        controller.boundsOf = { _ in tiled }
+        controller.handle(.down, at: grab, flags: .shift)
+        for (point, flags) in path(zone2, .shift) {
+            controller.handle(.dragged, at: point, flags: flags)
+            tiled = original.offsetBy(dx: point.x - grab.x, dy: point.y - grab.y)
+            RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+        }
+        controller.handle(.dragged, at: zone2, flags: .shift)
+        controller.handle(.up, at: zone2, flags: .shift)
+        precondition(drops.count == 2 && drops[1].1 == frames[2], "untiled drop \(drops)")
+        drops.removeLast()
         // Shift pressed only after the drag began still snaps.
         replay(window: original, moves: [(CGPoint(x: start.x + 30, y: start.y), []),
                                          (CGPoint(x: start.x + 60, y: start.y + 20), .shift),

@@ -502,6 +502,15 @@ struct WindowLayoutMemoryServiceTests {
         #expect(tracker.baselineWindows == [first, second, third])
         #expect(tracker.recoveryPending)
 
+        // A window command during the restore: that window is left where it was put.
+        var commanded = WindowLayoutMemoryService.RestoreTracker(baselineWindows: [first, second, third], recoveryPending: true)
+        commanded.skip(windowId: second.windowId)
+        #expect(commanded.pendingWindows == [first, third])
+        #expect(commanded.recoveryPending)
+        commanded.complete([first])
+        commanded.skip(windowId: third.windowId)
+        #expect(!commanded.recoveryPending) // The caller cancels the remaining passes.
+
         tracker.finishRecovery()
         #expect(tracker.pendingWindows == [first, second, third])
         #expect(!tracker.recoveryPending)
