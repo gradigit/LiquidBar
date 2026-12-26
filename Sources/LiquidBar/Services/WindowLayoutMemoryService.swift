@@ -93,6 +93,11 @@ final class WindowLayoutMemoryService {
             }
         }
 
+        /// Drops a window from this recovery only.
+        mutating func skip(windowId: UInt32) {
+            complete(pendingWindows.filter { $0.windowId == windowId })
+        }
+
         mutating func finishRecovery() {
             pendingWindows = baselineWindows
             recoveryPending = false
@@ -485,6 +490,21 @@ final class WindowLayoutMemoryService {
         }
         clear()
         return true
+    }
+
+    /// A window command placed this window while a restore may still be running. Leave it
+    /// there. With displays still missing the snapshot is for the next reconnect, so keep it.
+    /// - Returns: true when no window is left to restore. The caller must then cancel the
+    ///   remaining passes, which would otherwise start over from the whole snapshot.
+    func noteUserPlacement(windowId: UInt32) -> Bool {
+        guard var batch = snapshotBatch, batch.tracker.recoveryPending,
+              Self.shouldClearSnapshotAfterUserDrag(
+                  snapshotTopology: batch.topology,
+                  currentTopology: Self.currentDisplayContext().topology
+              ) else { return false }
+        batch.tracker.skip(windowId: windowId)
+        snapshotBatch = batch
+        return !batch.tracker.recoveryPending
     }
 
     nonisolated static func shouldClearSnapshotAfterUserDrag(

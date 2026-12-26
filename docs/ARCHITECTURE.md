@@ -207,6 +207,13 @@ waits only about 0.25 seconds for it. Forty seconds after a display change,
 when taskbar adjustment or layout memory is on, windows whose centre is on no
 display are moved onto the nearest display, inside the area above the panel.
 
+Taskbar adjustment writes a window only when WindowServer and Accessibility
+agree on its frame and it is not minimized, because WindowServer reports the
+animated shape while a window minimizes. It considers only the panel's own edge.
+A window inside the display gives up the strip under the panel; one dragged past
+that edge moves back at its full size. Windows with only a sliver on screen are
+left alone, since window managers park them there.
+
 The baseline is not written to disk. It cannot survive a LiquidBar relaunch,
 recreate closed windows, or restore a window whose original display is still
 missing. Diagnostic events record aggregate snapshot identifiers, ages,

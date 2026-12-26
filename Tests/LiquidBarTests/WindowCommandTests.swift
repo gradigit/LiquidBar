@@ -57,7 +57,7 @@ struct WindowCommandTests {
         let window = AXUIElementCreateApplication(1)
         let other = AXUIElementCreateApplication(2)
         let frame = CGRect(x: 0, y: 25, width: 1280, height: 1383)
-        let last = WindowCommandService.LastAction(command: .leftHalf, element: window, frame: frame, repeatIndex: 0)
+        let last = WindowCommandService.LastAction(command: .leftHalf, element: window, frame: frame, target: frame, repeatIndex: 0)
 
         #expect(WindowCommandService.repeatIndex(for: .leftHalf, element: window, currentFrame: frame, lastAction: last) == 1)
         // The window was moved or resized since: start over.
@@ -68,6 +68,29 @@ struct WindowCommandTests {
         #expect(WindowCommandService.repeatIndex(for: .rightHalf, element: window, currentFrame: frame, lastAction: last) == 0)
         #expect(WindowCommandService.repeatIndex(for: .leftHalf, element: other, currentFrame: frame, lastAction: last) == 0)
         #expect(WindowCommandService.repeatIndex(for: .leftHalf, element: window, currentFrame: frame, lastAction: nil) == 0)
+    }
+
+    @Test func repeatCountsWhenAnAppResizesAfterAnswering() {
+        let window = AXUIElementCreateApplication(1)
+        let before = CGRect(x: 300, y: 100, width: 900, height: 700)
+        let target = CGRect(x: 0, y: 25, width: 1280, height: 1383)
+        // The app still reported its old frame right after the first press.
+        let last = WindowCommandService.LastAction(command: .leftHalf, element: window, frame: before, target: target, repeatIndex: 0)
+        #expect(WindowCommandService.repeatIndex(for: .leftHalf, element: window, currentFrame: target, lastAction: last) == 1)
+    }
+
+    @Test func oversizedWindowStaysOnItsDisplay() {
+        let area = CGRect(x: 0, y: 25, width: 1000, height: 735)
+        let right = CGRect(x: 667, y: 25, width: 333, height: 735)
+        // The app refuses to be narrower than 500 pt.
+        #expect(WindowCommandGeometry.originKeepingOversized(
+            CGRect(x: 667, y: 25, width: 500, height: 735), target: right, inside: area) == CGPoint(x: 500, y: 25))
+        #expect(WindowCommandGeometry.originKeepingOversized(right, target: right, inside: area) == nil)
+        // Oversized but still inside, or wider than the whole area.
+        #expect(WindowCommandGeometry.originKeepingOversized(
+            CGRect(x: 0, y: 25, width: 500, height: 735), target: CGRect(x: 0, y: 25, width: 333, height: 735), inside: area) == nil)
+        #expect(WindowCommandGeometry.originKeepingOversized(
+            CGRect(x: 667, y: 25, width: 1200, height: 735), target: right, inside: area) == CGPoint(x: 0, y: 25))
     }
 
     // MARK: Moving between displays
