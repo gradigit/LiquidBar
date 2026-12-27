@@ -123,7 +123,6 @@ final class NativeBarView: NSView {
     private var nearResourcePucks = false
     private var hoverToolTipWorkItem: DispatchWorkItem?
     private var detailTask: Task<Void, Never>?
-    private var detailText = ""
     private var pendingToolTipIndex: Int?
     private var visibleToolTipIndex: Int?
     private var visibleToolTipKey: String?
@@ -438,24 +437,20 @@ final class NativeBarView: NSView {
               case .customText(let id, _, _) = items[index],
               let metric = SystemIndicatorMetric.allCases.first(where: { $0.id == id }),
               [.cpu, .ram, .codex].contains(metric) else { return }
+        if metric == .codex {
+            // The rows are already showing. A newer reading redraws them through the visuals.
+            NotificationCenter.default.post(name: AIUsageIndicatorProvider.codexHoverNotification, object: nil)
+            return
+        }
         let key = visibleToolTipKey
         detailTask = Task { [weak self] in
-            if metric == .codex {
-                do { try await Task.sleep(for: .milliseconds(110)) } catch { return }
-            }
             repeat {
                 guard self?.window?.isVisible == true else { self?.hideHoverToolTip(); return }
-                if metric == .cpu || metric == .ram {
-                    await PuckLeaders.shared.refresh()?.value
-                } else {
-                    let profiles = await UsageProfiles.shared.details(for: metric)
-                    guard !Task.isCancelled else { return }
-                    self?.detailText = profiles
-                }
+                await PuckLeaders.shared.refresh()?.value
                 guard !Task.isCancelled, self?.visibleToolTipKey == key else { return }
                 guard self?.window?.isVisible == true else { self?.hideHoverToolTip(); return }
                 self?.drawHoverToolTip(for: index)
-                try? await Task.sleep(for: .seconds(metric == .cpu || metric == .ram ? 3 : 30))
+                try? await Task.sleep(for: .seconds(3))
             } while !Task.isCancelled
         }
     }
@@ -472,7 +467,7 @@ final class NativeBarView: NSView {
         var dashboard: MetricDrawerContent?
         if let visual = visual(at: index) {
             dashboard = MetricDrawerContent(visual, visuals: metricVisuals,
-                                           leaders: PuckLeaders.shared.cached(visual.metric), profiles: detailText)
+                                           leaders: PuckLeaders.shared.cached(visual.metric))
             panel = metricPanel ?? TaskbarToolTipPanel(theme: toolTipTheme, glassStyle: toolTipGlassStyle, dashboard: true)
             metricPanel = panel
         } else if let existing = hoverToolTipPanel {
@@ -510,7 +505,6 @@ final class NativeBarView: NSView {
     private func hideHoverToolTip() {
         detailTask?.cancel()
         detailTask = nil
-        detailText = ""
         hoverToolTipWorkItem?.cancel()
         hoverToolTipWorkItem = nil
         pendingToolTipIndex = nil

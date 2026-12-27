@@ -16,7 +16,8 @@ struct MetricDrawerContent: Equatable {
             let reading = account.reading
             let windows = [reading?.weekly, reading?.fiveHour, reading?.other].compactMap { $0 }
                 .filter { $0.resetsAt.map { $0 > now } ?? true }
-            return AccountRow(name: account.name, windows: windows, fetchedAt: reading?.fetchedAt)
+            return AccountRow(name: account.name, windows: windows, fetchedAt: reading?.fetchedAt,
+                              signedOut: account.signedOut)
         }
         let hardware: [SystemIndicatorMetric] = [.cpu, .ram, .gpu, .thermal]
         others = hardware.filter { $0 != focus.metric }.compactMap { visuals[$0.id] }
@@ -32,6 +33,10 @@ struct MetricDrawerContent: Equatable {
         let name: String
         let windows: [AIUsageWindow]
         let fetchedAt: Date?
+        var signedOut = false
+        var status: String? {
+            windows.isEmpty ? L10n.tr(signedOut ? "Signed out" : "Usage unavailable") : nil
+        }
         var height: CGFloat { windows.isEmpty ? 38 : 11 + 56 * CGFloat(windows.count) }
 
         func period(_ window: AIUsageWindow) -> String {
@@ -118,7 +123,7 @@ final class MetricDrawer: NSView {
         var descriptions = [next.accounts.isEmpty ? next.focus.toolTipText : next.title + " " + next.subtitle]
         descriptions += next.breakdown.map { $0.0 + " " + $0.1 }
         for row in next.accounts {
-            descriptions.append(row.name)
+            descriptions.append([row.name, row.status].compactMap { $0 }.joined(separator: " "))
             for window in row.windows {
                 descriptions.append("\(row.period(window)) \(Int(window.remainingPercent.rounded()))% \(row.timing(window))")
             }
@@ -207,8 +212,8 @@ final class MetricDrawer: NSView {
             for row in data.accounts {
                 if top > 56 { fill(NSRect(x: 24, y: top - 7, width: 312, height: 0.5), 0, .separatorColor) }
                 label(row.name, 24, top, 180, 14, .semibold)
-                if row.windows.isEmpty {
-                    label(L10n.tr("Usage unavailable"), 204, top, 132, 12, .medium, .secondaryLabelColor, right: true)
+                if let status = row.status {
+                    label(status, 204, top, 132, 12, .medium, .secondaryLabelColor, right: true)
                 }
                 for (index, window) in row.windows.enumerated() {
                     let y = top + CGFloat(index) * 56

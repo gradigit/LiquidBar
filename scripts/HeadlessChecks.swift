@@ -1425,6 +1425,15 @@ enum HeadlessChecks {
         primary.fiveHour = .init(usedPercent: 18, durationMinutes: 300, resetsAt: Date().addingTimeInterval(3600))
         claude.accounts[0] = .init(name: "Personal", reading: primary, named: true)
         try render("account-windows", MetricDrawerContent(claude, visuals: visuals), dark: false)
+        var codex = visuals["system.codex"] ?? claude
+        codex.metric = .codex
+        codex.label = "Codex"
+        codex.accounts = [.init(name: "Codex", reading: secondary, named: true),
+                          .init(name: "old", reading: nil, named: true, signedOut: true),
+                          .init(name: "work", reading: primary, named: true)]
+        let codexRows = MetricDrawerContent(codex, visuals: visuals)
+        precondition(codexRows.accounts.map(\.status) == [nil, L10n.tr("Signed out"), nil])
+        try render("codex-accounts", codexRows)
         cpu.valueText = "--"
         cpu.valuePercent = nil
         try render("missing", MetricDrawerContent(cpu, visuals: [:]))

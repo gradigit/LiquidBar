@@ -56,6 +56,57 @@ enum ClaudeUsageProfile {
         return nil
     }
 
+    private struct Activity: Decodable {
+        struct Cost: Decodable { let total_api_duration_ms: Double? }
+        let cost: Cost?
+    }
+
+    private struct Reply: Codable {
+        let apiDuration: Double
+        let date: Date
+    }
+
+    /// When this session last heard from Claude. The status line also runs while a session
+    /// is idle and then repeats the usage from that reply, so the current time says nothing
+    /// about how old the numbers are. API time only grows when a reply arrives. The first
+    /// time a session is seen, its transcript's modification date stands in.
+    static func replyDate(input: Data, settings: URL, directory: URL, now: Date) -> Date {
+        guard let session = try? JSONDecoder().decode(Session.self, from: input), let id = session.session_id else { return now }
+        var lastWrite = now
+        if let path = session.transcript_path {
+            let projects = settings.appendingPathComponent("projects").resolvingSymlinksInPath().standardizedFileURL
+            let file = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL
+            if file.path.hasPrefix(projects.path + "/"),
+               let date = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.modificationDate] as? Date {
+                lastWrite = min(now, date)
+            }
+        }
+        guard let duration = (try? JSONDecoder().decode(Activity.self, from: input))?.cost?.total_api_duration_ms else {
+            return lastWrite
+        }
+        let folder = directory.appendingPathComponent("sessions", isDirectory: true)
+        let record = folder.appendingPathComponent(key(id.uuidString) + ".json")
+        let previous = (try? Data(contentsOf: record)).flatMap { try? JSONDecoder().decode(Reply.self, from: $0) }
+        if let previous, previous.apiDuration == duration { return min(now, previous.date) }
+        let date = previous.map { duration > $0.apiDuration } == true ? now : lastWrite
+        if previous == nil { removeOldReplies(in: folder, now: now) }
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        if let data = try? JSONEncoder().encode(Reply(apiDuration: duration, date: date)) {
+            try? data.write(to: record, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: record.path)
+        }
+        return date
+    }
+
+    private static func removeOldReplies(in folder: URL, now: Date) {
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        for file in files where file.pathExtension == "json" {
+            guard let date = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+                  now.timeIntervalSince(date) > AIUsageSnapshot.maximumAge else { continue }
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
     struct Profile {
         let directory: URL
         let label: String
@@ -84,33 +135,31 @@ enum ClaudeUsageProfile {
 
 actor UsageProfiles {
     static let shared = UsageProfiles()
-    private var codexResult: (date: Date, text: String)?
-    private var codexRefresh: Task<String, Never>?
+    private var codexResult: (date: Date, accounts: [Account])?
+    private var codexRefresh: Task<[Account], Never>?
 
-    func details(for metric: SystemIndicatorMetric) async -> String {
-        if metric == .claude {
-            let folder = Config.configDirectory.appendingPathComponent("usage-profiles/claude")
-            return Self.claudeDetails(in: folder)
-        }
-        if let cached = codexResult, Date().timeIntervalSince(cached.date) < 300 { return cached.text }
+    /// Codex homes besides ~/.codex, each with its own sign-in. Results are reused for five
+    /// minutes, or for `maxAge` when a turn could not be matched to an account.
+    func codexAccounts(maxAge: TimeInterval = 300) async -> [Account] {
+        if let cached = codexResult, Date().timeIntervalSince(cached.date) < maxAge { return cached.accounts }
         if let codexRefresh { return await codexRefresh.value }
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        let dirs = Self.codexHomes(in: home)
+        let dirs = Self.codexHomes(in: FileManager.default.homeDirectoryForCurrentUser)
         let task = Task {
-            var lines: [String] = []
+            var accounts: [Account] = []
             let client = CodexAppServerClient(timeout: 4)
             for directory in dirs {
-                let label = String(directory.lastPathComponent.dropFirst(7))
+                let name = String(directory.lastPathComponent.dropFirst(7))
                 do {
-                    let snapshot = try await client.readUsage(home: directory)
-                    lines.append(Self.summary(label: label, snapshot: snapshot))
+                    var reading = try await client.readUsage(home: directory)
+                    reading.profileLabel = name
+                    accounts.append(Account(name: name, reading: reading, named: true))
                 } catch CodexAppServerError.notAuthenticated {
-                    lines.append(label + "  " + L10n.tr("Signed out"))
+                    accounts.append(Account(name: name, reading: nil, named: true, signedOut: true))
                 } catch {
-                    lines.append(label + "  " + L10n.tr("Usage unavailable"))
+                    accounts.append(Account(name: name, reading: nil, named: true))
                 }
             }
-            return lines.joined(separator: "\n")
+            return accounts
         }
         codexRefresh = task
         let result = await task.value
@@ -132,6 +181,7 @@ actor UsageProfiles {
         let name: String
         let reading: AIUsageSnapshot?
         let named: Bool
+        var signedOut = false
     }
 
     nonisolated static func accounts(in folder: URL) -> [Account] {

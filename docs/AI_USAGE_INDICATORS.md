@@ -26,6 +26,16 @@ replies or paths. Records written before the last Codex sign-in change are
 ignored, so a different account's numbers never appear. The app-server query
 remains the fallback and covers usage from other machines.
 
+### Several accounts
+
+If you keep other Codex accounts in folders named `~/.codex-<name>`, hovering
+the tile lists `~/.codex` and each named folder with its own usage, or
+**Signed out**. The tile follows the account whose turn finished last. These
+folders may share one `sessions` folder: LiquidBar matches a turn to its account
+by the quota window's reset time, and asks Codex when nothing matches. The named
+accounts are read when LiquidBar starts and on hover, at most every five
+minutes, or when a turn matches no account.
+
 ### Reset times
 
 When a quota window passes its reset time, the tile shows full
@@ -39,8 +49,14 @@ Readings older than 14 days are not shown.
 Anthropic exposes plan usage to local tools through Claude Code's status-line
 JSON. LiquidBar accepts only the `rate_limits` object and stores a small,
 sanitized snapshot. It does not read Claude OAuth credentials, Keychain items,
-transcripts, workspace paths, or browser cookies, and it does not poll while
-idle.
+conversation text, workspace paths, or browser cookies, and it does not poll
+while idle.
+
+Claude Code also refreshes the status line of idle sessions, which repeats the
+usage from that session's last reply. LiquidBar keeps the numbers from the most
+recent reply. To date a reply it uses the session's reported API time and the
+transcript file's modification date, and it stores only that time and date under
+a hashed session name.
 
 ### Connect from Preferences
 

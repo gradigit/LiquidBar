@@ -96,17 +96,16 @@ enum CLI {
             throw CocoaError(.fileReadTooLarge)
         }
         guard let snapshot = try ClaudeStatusLineUsageParser.parse(data, now: now) else { return (nil, false) }
-        return try storeClaudeUsage(snapshot, directory: directory)
+        return try storeClaudeUsage(snapshot, directory: directory, now: now)
     }
 
-    private static func storeClaudeUsage(_ snapshot: AIUsageSnapshot, directory: URL) throws -> (snapshot: AIUsageSnapshot?, changed: Bool) {
-        let now = snapshot.fetchedAt
-        if let cached = AIUsageCache.read(service: .claude, directory: directory, now: now),
-           AIUsageSnapshot.sameUsage(cached, snapshot) {
-            let age = now.timeIntervalSince(cached.fetchedAt)
-            if age >= 0, age < claudeCacheRewriteInterval {
-                return (cached, false)
-            }
+    private static func storeClaudeUsage(_ snapshot: AIUsageSnapshot, directory: URL,
+                                         now: Date) throws -> (snapshot: AIUsageSnapshot?, changed: Bool) {
+        if let cached = AIUsageCache.read(service: .claude, directory: directory, now: now) {
+            let age = snapshot.fetchedAt.timeIntervalSince(cached.fetchedAt)
+            // An idle session keeps repeating the usage from its own last reply.
+            if age < 0 { return (cached, false) }
+            if age < claudeCacheRewriteInterval, AIUsageSnapshot.sameUsage(cached, snapshot) { return (cached, false) }
         }
         try AIUsageCache.write(snapshot, directory: directory)
         return (snapshot, true)
@@ -126,16 +125,19 @@ enum CLI {
 
     static func ingestLiveClaudeUsage(_ input: Data, base: URL = Config.configDirectory,
                                       settings: URL = ClaudeUsageProfile.settingsDirectory,
-                                      label: String? = ProcessInfo.processInfo.environment["LIQUIDBAR_USAGE_PROFILE"]) throws
+                                      label: String? = ProcessInfo.processInfo.environment["LIQUIDBAR_USAGE_PROFILE"],
+                                      now: Date = Date()) throws
         -> (snapshot: AIUsageSnapshot?, changed: Bool) {
         guard input.count <= 128 * 1024 else { throw CocoaError(.fileReadTooLarge) }
-        guard var snapshot = try ClaudeStatusLineUsageParser.parse(input) else { return (nil, false) }
+        guard var snapshot = try ClaudeStatusLineUsageParser.parse(input, now: now) else { return (nil, false) }
         let profile = ClaudeUsageProfile.profile(input: input, settings: settings, label: label, base: base)
         snapshot.profileLabel = profile.label
-        let result = try storeClaudeUsage(snapshot, directory: profile.directory)
+        snapshot.fetchedAt = ClaudeUsageProfile.replyDate(input: input, settings: settings,
+                                                          directory: profile.directory, now: now)
+        let result = try storeClaudeUsage(snapshot, directory: profile.directory, now: now)
         // Alternating heartbeats from two unchanged accounts must not continually rewrite the shared tile.
-        if result.changed || AIUsageCache.read(service: .claude, directory: base) == nil {
-            _ = try storeClaudeUsage(snapshot, directory: base)
+        if result.changed || AIUsageCache.read(service: .claude, directory: base, now: now) == nil {
+            _ = try storeClaudeUsage(snapshot, directory: base, now: now)
             return (snapshot, true)
         }
         return result
