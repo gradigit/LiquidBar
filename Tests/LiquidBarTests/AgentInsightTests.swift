@@ -52,6 +52,67 @@ struct AgentInsightTests {
         #expect(AIUsageCache.read(service: .claude, directory: profile.directory)?.weekly?.usedPercent == 12)
     }
 
+    @Test func idleClaudeSessionsCannotReplaceNewerUsage() throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let folder = base.appendingPathComponent("projects/sample")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let now = Date(), reset = Int(now.timeIntervalSince1970) + 200_000
+        func session(age: TimeInterval) throws -> (UUID, URL) {
+            let id = UUID(), file = folder.appendingPathComponent(id.uuidString + ".jsonl")
+            try Data("{}\n".utf8).write(to: file)
+            try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-age)], ofItemAtPath: file.path)
+            return (id, file)
+        }
+        func send(_ session: (UUID, URL), used: Int, api: Int, at offset: TimeInterval) throws -> Double? {
+            let input = Data("""
+            {"session_id":"\(session.0.uuidString)","transcript_path":"\(session.1.path)","cost":{"total_api_duration_ms":\(api)},
+             "rate_limits":{"seven_day":{"used_percentage":\(used),"resets_at":\(reset)}}}
+            """.utf8)
+            _ = try CLI.ingestLiveClaudeUsage(input, base: base, settings: base, label: "Personal",
+                                              now: now.addingTimeInterval(offset))
+            return AIUsageCache.read(service: .claude, directory: base, now: now.addingTimeInterval(offset))?.weekly?.usedPercent
+        }
+        let idle = try session(age: 200_000), live = try session(age: 5)
+        #expect(try send(idle, used: 58, api: 900, at: 0) == 58)
+        #expect(try send(live, used: 90, api: 100, at: 1) == 90)
+        #expect(try send(idle, used: 58, api: 900, at: 120) == 90)
+        // Typing in the idle session touches its transcript before any reply arrives.
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(130)], ofItemAtPath: idle.1.path)
+        #expect(try send(idle, used: 58, api: 900, at: 131) == 90)
+        #expect(try send(idle, used: 91, api: 950, at: 140) == 91)
+        #expect(try send(live, used: 90, api: 100, at: 150) == 91)
+        // A real drop inside the same window is accepted.
+        #expect(try send(live, used: 40, api: 120, at: 160) == 40)
+    }
+
+    @MainActor @Test func codexTurnsStayWithTheirAccount() {
+        let now = Date()
+        func reading(_ used: Double, _ reset: TimeInterval, age: TimeInterval = 0) -> AIUsageSnapshot {
+            .init(service: .codex, fiveHour: nil,
+                  weekly: .init(usedPercent: used, durationMinutes: 10_080, resetsAt: now.addingTimeInterval(reset)),
+                  fetchedAt: now.addingTimeInterval(-age))
+        }
+        let main = reading(100, 100_000), work = reading(19, 300_000)
+        let profiles: [UsageProfiles.Account] = [.init(name: "old", reading: nil, named: true, signedOut: true),
+                                                 .init(name: "work", reading: work, named: true)]
+        typealias Provider = AIUsageIndicatorProvider
+        #expect(Provider.codexOwner(of: reading(20, 300_001), main: main, profiles: profiles) == .profile("work"))
+        #expect(Provider.codexOwner(of: reading(99, 100_000), main: main, profiles: profiles) == .main)
+        #expect(Provider.codexOwner(of: reading(1, 500_000), main: main, profiles: profiles) == nil)
+        #expect(Provider.codexOwner(of: reading(1, 100_000), main: main,
+                                    profiles: [.init(name: "same", reading: main, named: true)]) == nil)
+        let shown = Provider.codexDisplay(main: main, profiles: profiles, active: .profile("work"), mainSignedOut: false)
+        #expect(shown.tile?.weekly?.usedPercent == 19)
+        #expect(shown.accounts.map(\.name) == ["Codex", "old", "work"])
+        #expect(shown.accounts[1].signedOut)
+        #expect(Provider.codexDisplay(main: main, profiles: profiles, active: .main, mainSignedOut: false).tile?.weekly?.usedPercent == 100)
+        #expect(Provider.codexDisplay(main: main, profiles: [], active: .main, mainSignedOut: false).accounts.isEmpty)
+        // A failed query keeps the last reading; a sign-out clears it.
+        #expect(Provider.mergeCodexProfiles(profiles, [.init(name: "work", reading: nil, named: true)]).first?.reading == work)
+        #expect(Provider.mergeCodexProfiles(profiles, [.init(name: "work", reading: nil, named: true, signedOut: true)]).first?.reading == nil)
+    }
+
     @Test func verifiedOwnerLinksAliasesOnlyInsideMatchingSession() throws {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: base) }
@@ -140,11 +201,10 @@ struct AgentInsightTests {
         let namedTabs = tabs.filter { !$0.title.isEmpty }.count
         print("Ghostty: \(windows.count) visible windows, \(tabs.count) tabs, \(namedTabs) named")
         let homes = UsageProfiles.codexHomes(in: FileManager.default.homeDirectoryForCurrentUser)
-        let details = await UsageProfiles.shared.details(for: .codex)
-        let lines = details.split(separator: "\n")
-        #expect(lines.count == homes.count)
-        let usable = lines.filter { $0.contains("%") }.count
-        let signedOut = lines.filter { $0.hasSuffix(L10n.tr("Signed out")) }.count
+        let accounts = await UsageProfiles.shared.codexAccounts()
+        #expect(accounts.count == homes.count)
+        let usable = accounts.filter { $0.reading != nil }.count
+        let signedOut = accounts.filter(\.signedOut).count
         print("Codex: \(homes.count) named profiles, \(usable) usable rate-limit responses, \(signedOut) signed out")
     }
 }

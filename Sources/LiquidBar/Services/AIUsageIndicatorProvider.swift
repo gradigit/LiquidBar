@@ -464,6 +464,16 @@ final class AIUsageIndicatorProvider {
     private let codexClient: CodexAppServerClient
     private var snapshots: [AIUsageService: AIUsageSnapshot] = [:]
     private var claudeProfiles: [UsageProfiles.Account] = []
+    /// Accounts in Codex homes besides ~/.codex. These homes can share one sessions folder.
+    private var codexProfiles: [UsageProfiles.Account] = []
+    private var codexHasProfiles = false
+    /// The account whose turn finished last. The tile follows it, like the Claude tile.
+    private var codexActive = CodexOwner.main
+    private var codexLatestTurn: AIUsageSnapshot?
+    private var codexUnmatchedAt = Date.distantPast
+    private var codexProfileTask: Task<Void, Never>?
+    private var codexHoverObserver: NSObjectProtocol?
+    nonisolated static let codexHoverNotification = Notification.Name("com.gradigit.LiquidBar.codexHover")
     private var codexRefreshTask: Task<Void, Never>?
     private var codexImmediateRefreshTask: Task<Void, Never>?
     private var codexAuthFileWatcher: CodexAuthFileWatcher?
@@ -496,11 +506,22 @@ final class AIUsageIndicatorProvider {
                 }
             }
         }
+        if codexHoverObserver == nil {
+            codexHoverObserver = NotificationCenter.default.addObserver(
+                forName: Self.codexHoverNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated { self?.refreshCodexProfiles() }
+            }
+        }
         apply(config: config)
     }
 
     func stop() {
         codexEnabled = false
+        codexProfileTask?.cancel()
+        codexProfileTask = nil
+        if let codexHoverObserver { NotificationCenter.default.removeObserver(codexHoverObserver) }
+        codexHoverObserver = nil
         codexRefreshTask?.cancel()
         codexRefreshTask = nil
         codexImmediateRefreshTask?.cancel()
@@ -523,6 +544,8 @@ final class AIUsageIndicatorProvider {
         codexEnabled = config.systemIndicatorCodexEnabled
         if config.systemIndicatorCodexEnabled {
             reloadCachedSnapshot(for: .codex, notify: false)
+            codexHasProfiles = !UsageProfiles.codexHomes(in: FileManager.default.homeDirectoryForCurrentUser).isEmpty
+            refreshCodexProfiles()
             startCodexAuthFileWatcherIfNeeded()
             startCodexRolloutWatcherIfNeeded()
             startCodexRefreshLoopIfNeeded()
@@ -536,6 +559,11 @@ final class AIUsageIndicatorProvider {
             codexAuthFileWatcher?.stop()
             codexAuthFileWatcher = nil
             codexRefreshRequested = false
+            codexProfileTask?.cancel()
+            codexProfileTask = nil
+            codexProfiles = []
+            codexActive = .main
+            codexLatestTurn = nil
             snapshots.removeValue(forKey: .codex)
         }
 
@@ -556,8 +584,92 @@ final class AIUsageIndicatorProvider {
         watcher.start()
     }
 
-    /// Keep whichever reading is newest: a finished Codex turn or an app-server poll.
+    enum CodexOwner: Equatable {
+        case main
+        case profile(String)
+    }
+
+    /// Which account a finished turn belongs to. Turns do not name their account, but each
+    /// account's quota window resets at its own moment. Nil when no known window matches.
+    static func codexOwner(of turn: AIUsageSnapshot, main: AIUsageSnapshot?,
+                           profiles: [UsageProfiles.Account]) -> CodexOwner? {
+        guard let window = turn.displayWindow, let reset = window.resetsAt else { return nil }
+        let known: [(CodexOwner, AIUsageSnapshot?)] = [(.main, main)] + profiles.map { (.profile($0.name), $0.reading) }
+        let distances = known.compactMap { owner, reading -> (CodexOwner, TimeInterval)? in
+            guard let other = reading?.displayWindow, other.durationMinutes == window.durationMinutes,
+                  let date = other.resetsAt else { return nil }
+            return (owner, abs(date.timeIntervalSince(reset)))
+        }.filter { $0.1 <= 120 }.sorted { $0.1 < $1.1 }
+        guard let best = distances.first, distances.count == 1 || distances[1].1 > best.1 else { return nil }
+        return best.0
+    }
+
     func acceptRolloutSnapshot(_ snapshot: AIUsageSnapshot) {
+        guard codexHasProfiles else { acceptMainTurn(snapshot); return }
+        guard codexEnabled, snapshot.isUsable(at: Date()),
+              snapshot.fetchedAt > codexLatestTurn?.fetchedAt ?? .distantPast else { return }
+        codexLatestTurn = snapshot
+        if !applyLatestCodexTurn() {
+            // A new window or a new sign-in. Ask the accounts instead of guessing.
+            let now = Date()
+            guard now.timeIntervalSince(codexUnmatchedAt) >= 60 else { return }
+            codexUnmatchedAt = now
+            refreshCodexProfiles(maxAge: 60)
+            scheduleImmediateCodexRefresh()
+        }
+    }
+
+    /// True when the newest turn was matched to an account.
+    @discardableResult private func applyLatestCodexTurn() -> Bool {
+        guard let turn = codexLatestTurn,
+              let owner = Self.codexOwner(of: turn, main: snapshots[.codex], profiles: codexProfiles) else { return false }
+        let moved = owner != codexActive
+        codexActive = owner
+        switch owner {
+        case .main:
+            acceptMainTurn(turn)
+        case .profile(let name):
+            if let index = codexProfiles.firstIndex(where: { $0.name == name }),
+               turn.fetchedAt > codexProfiles[index].reading?.fetchedAt ?? .distantPast {
+                var reading = turn
+                reading.profileLabel = name
+                let changed = !AIUsageSnapshot.sameUsage(codexProfiles[index].reading, reading)
+                codexProfiles[index] = .init(name: name, reading: reading, named: true)
+                if changed, !moved { onChange?() }
+                scheduleResetRefresh()
+            }
+        }
+        if moved { onChange?() }
+        return true
+    }
+
+    private func refreshCodexProfiles(maxAge: TimeInterval = 300) {
+        guard codexEnabled, codexHasProfiles, codexProfileTask == nil else { return }
+        codexProfileTask = Task { [weak self] in
+            let accounts = await UsageProfiles.shared.codexAccounts(maxAge: maxAge)
+            guard !Task.isCancelled, let self else { return }
+            self.codexProfileTask = nil
+            let merged = Self.mergeCodexProfiles(self.codexProfiles, accounts)
+            guard merged != self.codexProfiles else { return }
+            self.codexProfiles = merged
+            self.applyLatestCodexTurn()
+            self.onChange?()
+            self.scheduleResetRefresh()
+        }
+    }
+
+    /// Keeps a newer finished turn, and the last reading when a query failed.
+    static func mergeCodexProfiles(_ old: [UsageProfiles.Account],
+                                   _ new: [UsageProfiles.Account]) -> [UsageProfiles.Account] {
+        new.map { account in
+            guard !account.signedOut, let kept = old.first(where: { $0.name == account.name }), let reading = kept.reading,
+                  reading.fetchedAt > account.reading?.fetchedAt ?? .distantPast else { return account }
+            return kept
+        }
+    }
+
+    /// Keep whichever reading is newest: a finished Codex turn or an app-server poll.
+    private func acceptMainTurn(_ snapshot: AIUsageSnapshot) {
         guard codexEnabled, snapshot.fetchedAt > codexAuthChangedAt,
               snapshot.fetchedAt > snapshots[.codex]?.fetchedAt ?? .distantPast,
               snapshot.isUsable(at: Date()) else { return }
@@ -573,7 +685,7 @@ final class AIUsageIndicatorProvider {
         resetTimer?.invalidate()
         resetTimer = nil
         let now = Date()
-        let readings = Array(snapshots.values) + claudeProfiles.compactMap(\.reading)
+        let readings = Array(snapshots.values) + (claudeProfiles + codexProfiles).compactMap(\.reading)
         guard let next = readings.compactMap({ $0.nextReset(after: now) }).min() else { return }
         let timer = Timer(fire: next.addingTimeInterval(1), interval: 0, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -589,9 +701,34 @@ final class AIUsageIndicatorProvider {
     }
 
     func payload(config: Config, screenId: UInt32?) -> SystemIndicatorPayload {
-        var result = Self.makePayload(config: config, snapshots: snapshots, screenId: screenId)
+        let codex = Self.codexDisplay(main: snapshots[.codex], profiles: codexProfiles, active: codexActive,
+                                      mainSignedOut: codexLastFailureWasSignedOut)
+        var shown = snapshots
+        shown[.codex] = codex.tile
+        var result = Self.makePayload(config: config, snapshots: shown, screenId: screenId)
+        result.visuals[SystemIndicatorMetric.codex.id]?.accounts = codex.accounts
         result.visuals[SystemIndicatorMetric.claude.id]?.accounts = claudeProfiles
         return result
+    }
+
+    /// The tile's reading and the hover rows. Without extra homes there are no rows and the
+    /// plain single-account hover stays.
+    static func codexDisplay(main: AIUsageSnapshot?, profiles: [UsageProfiles.Account], active: CodexOwner,
+                             mainSignedOut: Bool, now: Date = Date())
+        -> (tile: AIUsageSnapshot?, accounts: [UsageProfiles.Account]) {
+        guard !profiles.isEmpty else { return (main, []) }
+        let first = UsageProfiles.Account(name: AIUsageService.codex.displayName, reading: main, named: true,
+                                          signedOut: main == nil && mainSignedOut)
+        let accounts = ([first] + profiles).map { account in
+            UsageProfiles.Account(name: account.name,
+                                  reading: account.reading.flatMap { $0.isUsable(at: now) ? $0.current(at: now) : nil },
+                                  named: true, signedOut: account.signedOut)
+        }
+        var tile = accounts[0].reading
+        if case .profile(let name) = active, let reading = accounts.dropFirst().first(where: { $0.name == name })?.reading {
+            tile = reading
+        }
+        return (tile ?? accounts.compactMap(\.reading).max { $0.fetchedAt < $1.fetchedAt }, accounts)
     }
 
     static func makePayload(
@@ -722,6 +859,7 @@ final class AIUsageIndicatorProvider {
             if snapshot.fetchedAt >= snapshots[.codex]?.fetchedAt ?? .distantPast {
                 snapshots[.codex] = snapshot
                 try? AIUsageCache.write(snapshot)
+                applyLatestCodexTurn()
                 onChange?()
                 scheduleResetRefresh()
             }

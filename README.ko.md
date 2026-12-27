@@ -335,7 +335,7 @@ LIQUIDBAR_CREATE_DMG=1 LIQUIDBAR_CREATE_ZIP=0 ./scripts/build_release_app.sh
 open build/release/LiquidBar.app
 ```
 
-릴리스 빌더는 `build/release/LiquidBar-2.1.2.dmg`를 만들 수 있습니다. 공식 릴리스는
+릴리스 빌더는 `build/release/LiquidBar-2.1.3.dmg`를 만들 수 있습니다. 공식 릴리스는
 Apple 인증서가 아닌 LiquidBar 자체 인증서로 서명하므로, 직접 다운로드하면 macOS
 Gatekeeper 경고가 표시됩니다. 자세한 내용은 `docs/RELEASE.md`를 참고하세요.
 
@@ -413,9 +413,10 @@ codesign --verify --deep --strict -R='identifier "com.gradigit.LiquidBar" and ce
 
 ## 상태
 
-현재 릴리스는 `v2.1.2`입니다. 윈도우가 저절로 움직이거나 작아지던 문제와 윈도우 명령,
-영역의 여러 문제를 고쳤습니다. [v2.1.2 릴리스 노트](docs/RELEASE_NOTES_v2.1.2.ko.md)를
-참고하세요. `v2.1.1`부터는 Cmd-Tab 그리드에서 선택한 윈도우가 더 잘 보이고, 고정한 앱이
+현재 릴리스는 `v2.1.3`입니다. Claude와 Codex의 사용량이 잘못 표시되던 문제를 고쳤고,
+Codex 타일에 마우스를 올리면 모든 계정이 나타납니다.
+[v2.1.3 릴리스 노트](docs/RELEASE_NOTES_v2.1.3.ko.md)를 참고하세요. `v2.1.2`에서는 윈도우가
+저절로 움직이거나 작아지던 문제와 윈도우 명령, 영역의 여러 문제를 고쳤습니다. `v2.1.1`부터는 Cmd-Tab 그리드에서 선택한 윈도우가 더 잘 보이고, 고정한 앱이
 모든 데스크탑에 표시됩니다. `v2.1.0`에서는 Cmd-Tab에 윈도우 그리드가 추가되고, 그리드와 캐러셀 중에서
 고를 수 있게 되었습니다.
 `v2.0.5`부터는 멈칫거림이 줄고, 작업 표시줄이 가득 차도 항목 순서를 바꿀 수 있습니다.
