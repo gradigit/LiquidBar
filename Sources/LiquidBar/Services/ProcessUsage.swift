@@ -19,18 +19,39 @@ enum ProcessUsage {
     }
 
     static func parse(_ output: String, compact: Bool = false) -> [Int32: Row] {
+        var output = output
+        return output.withUTF8 { bytes in
+            parse(bytes, compact: compact)
+        }
+    }
+
+    private static func parse(_ bytes: UnsafeBufferPointer<UInt8>, compact: Bool) -> [Int32: Row] {
         var rows: [Int32: Row] = [:]
         rows.reserveCapacity(1024)
         var buffer = [UInt8](repeating: 0, count: Int(MAXPATHLEN) * 4)
         // LC_ALL=C gives us ASCII field separators. Never split inside a
         // multibyte executable name, or build Characters for the numeric columns.
-        for line in output.utf8.split(separator: 10) {
-            let fields = line.split(maxSplits: 5, whereSeparator: { $0 == 32 || $0 == 9 })
-            guard fields.count == 6 else { continue }
-            func field(_ i: Int) -> String { String(decoding: fields[i], as: UTF8.self) }
-            guard let pid = Int32(field(0)), let parent = Int32(field(1)),
-                  let cpu = Double(field(2)), let rss = Int64(field(3)), cpu.isFinite, rss >= 0 else { continue }
-            var path = field(5)
+        var cursor = 0
+        while cursor < bytes.count {
+            let start = cursor
+            while cursor < bytes.count && bytes[cursor] != 10 { cursor += 1 }
+            let end = cursor
+            cursor += 1
+            var pos = start
+            func field() -> String {
+                while pos < end && (bytes[pos] == 32 || bytes[pos] == 9) { pos += 1 }
+                let lower = pos
+                while pos < end && bytes[pos] != 32 && bytes[pos] != 9 { pos += 1 }
+                return String(decoding: bytes[lower..<pos], as: UTF8.self)
+            }
+            guard let pid = Int32(field()), let parent = Int32(field()),
+                  let cpu = Double(field()), let rss = Int64(field()), cpu.isFinite, rss >= 0 else { continue }
+            let tty = field()
+            // Like split(maxSplits: 5), consume only the last field separator.
+            // Further spaces or tabs belong to the executable name.
+            guard pos + 1 < end else { continue }
+            pos += 1
+            var path = String(decoding: bytes[pos..<end], as: UTF8.self)
             if compact {
                 while path.last == " " { path.removeLast() }
                 // ucomm is short. Resolve potential truncation and versioned
@@ -40,8 +61,14 @@ enum ProcessUsage {
                     if length > 0 { path = String(decoding: buffer.prefix(Int(length)).prefix { $0 != 0 }, as: UTF8.self) }
                 }
             }
-            let name = path.contains("/claude/versions/") ? "claude" :
-                (path.lastIndex(of: "/").map { String(path[path.index(after: $0)...]) } ?? path)
+            let name: String
+            // Most ucomm values have no path. The byte check avoids a
+            // backwards grapheme traversal for those names.
+            if path.utf8.contains(UInt8(ascii: "/")), let slash = path.lastIndex(of: "/") {
+                name = path.contains("/claude/versions/") ? "claude" : String(path[path.index(after: slash)...])
+            } else {
+                name = path
+            }
             let agent: String?
             switch name.lowercased() {
             case "claude", "oclaude": agent = "Claude"
@@ -49,7 +76,7 @@ enum ProcessUsage {
             default: agent = nil
             }
             rows[pid] = Row(pid: pid, parent: parent, cpu: cpu, rssKiB: rss,
-                            tty: field(4), name: name, agent: agent)
+                            tty: tty, name: name, agent: agent)
         }
         return rows
     }
@@ -85,33 +112,33 @@ enum ProcessUsage {
         return ([heading] + result.flatMap { ["\($0.amount)  \($0.name) \($0.context)"] + $0.programs }).joined(separator: "\n")
     }
 
-    static func leaders(rows: [Int32: Row], metric: SystemIndicatorMetric,
-                        sessions: [Int32: AgentProcessSession] = [:], project: (Int32) -> String?) -> [Leader] {
-        enum Owner: Hashable {
-            case process(Int32)
-            case session(UUID)
-        }
-        struct Total {
-            var cpu = 0.0
-            var rss: Int64 = 0
-            var count = 0
+    private enum Owner: Hashable {
+        case process(Int32)
+        case session(UUID)
+    }
+    private struct Total {
+        var cpu = 0.0
+        var rss: Int64 = 0
+        var count = 0
 
-            mutating func add(_ row: Row) {
-                cpu += row.cpu
-                rss += row.rssKiB
-                count += 1
-            }
+        mutating func add(_ row: Row) {
+            cpu += row.cpu
+            rss += row.rssKiB
+            count += 1
         }
-        func amount(_ total: Total) -> String {
-            metric == .cpu ? cpuText(total.cpu)
-                : ByteCountFormatter.string(fromByteCount: total.rss * 1024, countStyle: .memory)
+    }
+    private struct Group {
+        let root: Row
+        var total = Total()
+        var programs: [String: Total] = [:]
+
+        mutating func add(_ row: Row, includeProgram: Bool) {
+            total.add(row)
+            if includeProgram { programs[row.name, default: Total()].add(row) }
         }
-        func score(_ total: Total) -> Double { metric == .cpu ? total.cpu : Double(total.rss) }
-        struct Group {
-            let root: Row
-            var total = Total()
-            var programs: [String: Total] = [:]
-        }
+    }
+
+    private static func grouped(_ rows: [Int32: Row], sessions: [Int32: AgentProcessSession]) -> [Owner: Group] {
         var groups: [Owner: Group] = [:]
         var owners: [Int32: Int32] = [:]
         groups.reserveCapacity(rows.count)
@@ -121,22 +148,47 @@ enum ProcessUsage {
             var pid = row.pid
             visited.removeAll(keepingCapacity: true)
             var owner: Int32 = 0
-            while let current = rows[pid], !visited.contains(pid) {
+            while let current = rows[pid] {
                 if let known = owners[pid] { owner = known; break }
+                // A repeated PID on this walk is a cycle with no agent.
+                // Mark it now so long chains need no linear visited search.
+                owners[pid] = 0
                 visited.append(pid)
                 if sessions[pid] != nil || current.agent != nil { owner = pid; break }
                 pid = current.parent
             }
-            for ancestor in visited { owners[ancestor] = owner }
+            if owner != 0 {
+                for ancestor in visited { owners[ancestor] = owner }
+            }
             let root = owner == 0 ? row : (rows[owner] ?? row)
             let key = sessions[root.pid].map { Owner.session($0.id) } ?? .process(root.pid)
-            var group = groups[key] ?? Group(root: root)
-            group.total.add(row)
-            if row.pid != root.pid || sessions[root.pid] != nil {
-                group.programs[row.name, default: Total()].add(row)
-            }
-            groups[key] = group
+            groups[key, default: Group(root: root)].add(
+                row, includeProgram: row.pid != root.pid || sessions[root.pid] != nil)
         }
+        return groups
+    }
+
+    // Both metrics have identical ownership, session attribution and totals.
+    // Walk each process tree once, then select the two different top fives.
+    static func rankings(rows: [Int32: Row], sessions: [Int32: AgentProcessSession],
+                         project: (Int32) -> String?) -> [SystemIndicatorMetric: [Leader]] {
+        let groups = grouped(rows, sessions: sessions)
+        return [.cpu: leaders(groups: groups, metric: .cpu, sessions: sessions, project: project),
+                .ram: leaders(groups: groups, metric: .ram, sessions: sessions, project: project)]
+    }
+
+    static func leaders(rows: [Int32: Row], metric: SystemIndicatorMetric,
+                        sessions: [Int32: AgentProcessSession] = [:], project: (Int32) -> String?) -> [Leader] {
+        leaders(groups: grouped(rows, sessions: sessions), metric: metric, sessions: sessions, project: project)
+    }
+
+    private static func leaders(groups: [Owner: Group], metric: SystemIndicatorMetric,
+                                sessions: [Int32: AgentProcessSession], project: (Int32) -> String?) -> [Leader] {
+        func amount(_ total: Total) -> String {
+            metric == .cpu ? cpuText(total.cpu)
+                : ByteCountFormatter.string(fromByteCount: total.rss * 1024, countStyle: .memory)
+        }
+        func score(_ total: Total) -> Double { metric == .cpu ? total.cpu : Double(total.rss) }
         func higher(_ lhs: Group, _ rhs: Group) -> Bool {
             if score(lhs.total) != score(rhs.total) { return score(lhs.total) > score(rhs.total) }
             return lhs.root.pid < rhs.root.pid
@@ -198,8 +250,7 @@ enum ProcessUsage {
                 return path.isEmpty ? nil : String(URL(fileURLWithPath: path).lastPathComponent.prefix(32))
             }
         }
-        return [.cpu: leaders(rows: rows, metric: .cpu, sessions: sessions, project: project),
-                .ram: leaders(rows: rows, metric: .ram, sessions: sessions, project: project)]
+        return rankings(rows: rows, sessions: sessions, project: project)
     }
 }
 

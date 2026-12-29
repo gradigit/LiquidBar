@@ -14,6 +14,9 @@ struct UserState: Codable, Sendable, Equatable {
     /// Persistent ordering of taskbar windows/items by window id.
     /// Used to restore drag-reordered positions across LiquidBar restarts.
     var windowOrder: [UInt32] = []
+    /// The windows in view when the order was last saved. A tab switched while LiquidBar is
+    /// closed can then still take the place of the one it covers.
+    var shownWindowIds: [UInt32] = []
     /// Persistent ordering of visible taskbar item identities for free-placement
     /// surfaces such as movable system indicators.
     var taskbarItemOrder: [String] = []
@@ -36,6 +39,7 @@ struct UserState: Codable, Sendable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case appOrder
         case windowOrder
+        case shownWindowIds
         case taskbarItemOrder
         case systemIndicatorOrder
         case groupPreviewOrderByKey
@@ -49,6 +53,7 @@ struct UserState: Codable, Sendable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         appOrder = try c.decodeIfPresent([String].self, forKey: .appOrder) ?? []
         windowOrder = try c.decodeIfPresent([UInt32].self, forKey: .windowOrder) ?? []
+        shownWindowIds = (try? c.decodeIfPresent([UInt32].self, forKey: .shownWindowIds)) ?? []
         taskbarItemOrder = try c.decodeIfPresent([String].self, forKey: .taskbarItemOrder) ?? []
         systemIndicatorOrder = try c.decodeIfPresent([String].self, forKey: .systemIndicatorOrder) ?? []
         groupPreviewOrderByKey = try c.decodeIfPresent([String: [UInt32]].self, forKey: .groupPreviewOrderByKey) ?? [:]
@@ -60,6 +65,7 @@ struct UserState: Codable, Sendable, Equatable {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(appOrder, forKey: .appOrder)
         try c.encode(windowOrder, forKey: .windowOrder)
+        try c.encode(shownWindowIds, forKey: .shownWindowIds)
         try c.encode(taskbarItemOrder, forKey: .taskbarItemOrder)
         try c.encode(systemIndicatorOrder, forKey: .systemIndicatorOrder)
         try c.encode(groupPreviewOrderByKey, forKey: .groupPreviewOrderByKey)
@@ -105,12 +111,14 @@ struct UserState: Codable, Sendable, Equatable {
         save()
     }
 
-    mutating func updateWindowOrder(_ order: [UInt32]) {
+    mutating func updateWindowOrder(_ order: [UInt32], shown: [UInt32]? = nil) {
         // Keep deterministic + deduped.
         var seen = Set<UInt32>()
         let normalized = order.filter { seen.insert($0).inserted }
-        guard windowOrder != normalized else { return }
+        let shown = shown?.sorted() ?? shownWindowIds
+        guard windowOrder != normalized || shownWindowIds != shown else { return }
         windowOrder = normalized
+        shownWindowIds = shown
         save()
     }
 

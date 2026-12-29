@@ -1,5 +1,6 @@
 import CoreServices
 import Foundation
+import Synchronization
 
 /// Codex records the account's current rate limits in each session's rollout file
 /// on every turn. Reading the newest record keeps the indicator current without
@@ -135,17 +136,32 @@ final class CodexRolloutWatcher: @unchecked Sendable {
         let payload: Payload
     }
 
+    // ISO8601DateFormatter builds its parser lazily. Keep one configured
+    // instance, including when more than one watcher reads concurrently.
+    private static let timestamps = Mutex({
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }())
+
     /// Newest complete `token_count` record with rate limits in a chunk of JSON lines.
     static func latestSnapshot(inTail data: Data) -> AIUsageSnapshot? {
         let marker = Data("\"rate_limits\"".utf8)
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
-        let timestamps = ISO8601DateFormatter()
-        timestamps.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        for line in data.split(separator: 10).reversed() where line.range(of: marker) != nil {
-            guard let record = try? decoder.decode(Record.self, from: Data(line)),
+        // Find candidates backwards, instead of splitting every line of a
+        // 256 KiB tail. The marker can also occur in unrelated JSON or
+        // an incomplete write. Validate the entire line, then skip it.
+        let newline = Data([10])
+        var end = data.endIndex
+        while let markerRange = data.range(of: marker, options: .backwards, in: data.startIndex..<end) {
+            let start = data.range(of: newline, options: .backwards,
+                                   in: data.startIndex..<markerRange.lowerBound)?.upperBound ?? data.startIndex
+            let stop = data.range(of: newline, in: markerRange.upperBound..<end)?.lowerBound ?? end
+            end = start
+            guard let record = try? decoder.decode(Record.self, from: data[start..<stop]),
                   record.payload.type == "token_count", let limits = record.payload.rateLimits,
-                  let fetchedAt = timestamps.date(from: record.timestamp) else { continue }
+                  let fetchedAt = timestamps.withLock({ $0.date(from: record.timestamp) }) else { continue }
             let windows = [limits.primary, limits.secondary].compactMap { $0 }.compactMap { window -> AIUsageWindow? in
                 guard window.usedPercent.isFinite, window.windowMinutes > 0 else { return nil }
                 let reset = window.resetsAt.flatMap { $0.isFinite && $0 > 0 ? Date(timeIntervalSince1970: $0) : nil }

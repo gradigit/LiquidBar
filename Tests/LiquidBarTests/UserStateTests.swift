@@ -25,6 +25,7 @@ struct UserStateTests {
 
     @Test func testJSONRoundtrip() throws {
         var original = UserState()
+        original.shownWindowIds = [7, 9]
         original.appOrder = ["com.app.a", "com.app.b"]
         original.windowOrder = [11, 22, 33]
         original.taskbarItemOrder = ["system:all:system.cpu", "window:11"]

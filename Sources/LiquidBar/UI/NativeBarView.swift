@@ -144,7 +144,7 @@ final class NativeBarView: NSView {
     private var itemToolTipKeyByIndex: [Int: String] = [:]
     private var itemToolTipTextByKey: [String: String] = [:]
     private var systemIndicatorToolTipKeys: Set<String> = []
-    private var systemIndicatorToolTipTextByMetricId: [String: String] = [:]
+    private(set) var systemIndicatorToolTipTextByMetricId: [String: String] = [:]
     private var hoverToolTipPanel: TaskbarToolTipPanel?
     /// Items with a hover preview show no label while this returns true.
     var previewsEnabled: () -> Bool = { false }
@@ -290,7 +290,8 @@ final class NativeBarView: NSView {
         _ snapshot: NativeBarSnapshot,
         fontSize: CGFloat,
         barHeight: CGFloat,
-        systemIndicatorVisuals: [String: SystemIndicatorVisual] = [:]
+        systemIndicatorVisuals: [String: SystemIndicatorVisual] = [:],
+        sharedIndicatorToolTips: [String: String]? = nil
     ) {
         let backingScale = currentBackingScale()
         synchronizeLayerScale(backingScale)
@@ -301,7 +302,8 @@ final class NativeBarView: NSView {
         items = snapshot.items.map(\.item)
         updateItemToolTips(
             snapshot: snapshot,
-            visuals: systemIndicatorVisuals
+            visuals: systemIndicatorVisuals,
+            sharedIndicatorToolTips: sharedIndicatorToolTips
         )
 
         CATransaction.begin()
@@ -363,7 +365,8 @@ final class NativeBarView: NSView {
 
     private func updateItemToolTips(
         snapshot: NativeBarSnapshot,
-        visuals: [String: SystemIndicatorVisual]
+        visuals: [String: SystemIndicatorVisual],
+        sharedIndicatorToolTips: [String: String]?
     ) {
         var textByMetricId: [String: String] = [:]
         var textByKey: [String: String] = [:]
@@ -375,7 +378,7 @@ final class NativeBarView: NSView {
             let text: String
             if case .customText(let id, _, _) = presentation.item,
                let visual = visuals[id] {
-                text = visual.toolTipText
+                text = sharedIndicatorToolTips?[id] ?? visual.toolTipText
                 textByMetricId[id] = text
                 systemKeys.insert(key)
             } else {

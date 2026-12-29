@@ -321,12 +321,11 @@ final class ZoneDragController: NSObject, NSWindowDelegate {
 
     /// Frontmost ordinary window under a point, from the WindowServer list.
     nonisolated static func windowUnder(_ point: CGPoint) -> (id: CGWindowID, pid: pid_t, frame: CGRect)? {
-        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-            as? [[CFString: Any]] else { return nil }
+        guard let list = WindowServerSurface.rows([.optionOnScreenOnly, .excludeDesktopElements]) else { return nil }
         return windowUnder(point, in: list, ownPid: getpid())
     }
 
-    nonisolated static func windowUnder(_ point: CGPoint, in list: [[CFString: Any]], ownPid: pid_t)
+    nonisolated static func windowUnder(_ point: CGPoint, in list: [WindowServerRow], ownPid: pid_t)
         -> (id: CGWindowID, pid: pid_t, frame: CGRect)? {
         for dict in list {
             guard let surface = WindowServerSurface.normalLayer(dict), surface.pid != ownPid,
@@ -339,9 +338,9 @@ final class ZoneDragController: NSObject, NSWindowDelegate {
     /// One window's current frame from the WindowServer list. No app IPC.
     nonisolated static func windowBounds(_ id: CGWindowID) -> CGRect? {
         guard id != kCGNullWindowID,
-              let list = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[CFString: Any]],
-              let entry = list.first(where: { ($0[kCGWindowNumber as CFString] as? NSNumber)?.uint32Value == id }),
-              let bounds = entry[kCGWindowBounds as CFString] as? NSDictionary else { return nil }
+              let list = WindowServerSurface.rows(.optionIncludingWindow, relativeTo: id),
+              let entry = list.first(where: { ($0.object(forKey: kCGWindowNumber) as? NSNumber)?.uint32Value == id }),
+              let bounds = entry.object(forKey: kCGWindowBounds) as? NSDictionary else { return nil }
         return CGRect(dictionaryRepresentation: bounds as CFDictionary)
     }
 
@@ -444,8 +443,7 @@ final class ZoneDragController: NSObject, NSWindowDelegate {
 
     /// Ordinary windows whose center is on the region, front to back.
     nonisolated static func windows(in region: CGRect) -> [(id: CGWindowID, pid: pid_t, frame: CGRect)] {
-        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-            as? [[CFString: Any]] else { return [] }
+        guard let list = WindowServerSurface.rows([.optionOnScreenOnly, .excludeDesktopElements]) else { return [] }
         let own = getpid()
         return list.compactMap { dict in
             guard let surface = WindowServerSurface.normalLayer(dict), surface.pid != own,

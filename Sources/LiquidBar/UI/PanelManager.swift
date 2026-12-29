@@ -1069,6 +1069,9 @@ final class PanelManager {
         lastSystemIndicatorVisuals = systemIndicatorVisuals
         var renderedItemsByDisplay: [CGDirectDisplayID: [TaskbarItem]] = [:]
         renderedItemsByDisplay.reserveCapacity(panels.count)
+        // Each panel receives the same visuals during this synchronous update.
+        // Share only text formatted in this pass, never a prior reading or language.
+        var indicatorToolTips: [String: String]?
         for (displayId, panel) in panels {
             let sourceItems = Self.items(allItems, for: displayId, mode: config.windowDisplayMode)
 
@@ -1132,8 +1135,12 @@ final class PanelManager {
                     nativeSnapshot,
                     fontSize: CGFloat(config.fontSize),
                     barHeight: min(panel.barView.bounds.width, panel.barView.bounds.height),
-                    systemIndicatorVisuals: systemIndicatorVisuals
+                    systemIndicatorVisuals: systemIndicatorVisuals,
+                    sharedIndicatorToolTips: indicatorToolTips
                 )
+                if panels.count > 1, !systemIndicatorVisuals.isEmpty {
+                    indicatorToolTips = panel.barView.systemIndicatorToolTipTextByMetricId
+                }
                 renderer.markLayerSynced(displayId: displayId)
             }
             lastViewSyncSnapshotByDisplay[displayId] = snapshot
@@ -1213,7 +1220,7 @@ final class PanelManager {
     @discardableResult
     func reconcileFullscreenWindowSuppression(
         windows: [WindowInfo],
-        windowServerSnapshot: [[CFString: Any]]? = nil,
+        windowServerSnapshot: [WindowServerRow]? = nil,
         config: Config,
         renderer: NativeBarRenderer
     ) -> FullscreenDisplayObservation {
@@ -1361,14 +1368,14 @@ final class PanelManager {
 
     private static func rawFullscreenCoverCandidates(
         displayBoundsById: [CGDirectDisplayID: CGRect],
-        windowListSnapshot: [[CFString: Any]]?
+        windowListSnapshot: [WindowServerRow]?
     ) -> [FullscreenCoverCandidate] {
-        let windowList: [[CFString: Any]]
+        let windowList: [WindowServerRow]
         if let windowListSnapshot {
             windowList = windowListSnapshot
         } else {
             let options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
-            windowList = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[CFString: Any]] ?? []
+            windowList = WindowServerSurface.rows(options) ?? []
         }
         var candidates: [FullscreenCoverCandidate] = []
         candidates.reserveCapacity(windowList.count)
@@ -1443,7 +1450,7 @@ final class PanelManager {
     }
 
     private static func fullscreenCoverCandidate(
-        from dict: [CFString: Any],
+        from dict: WindowServerRow,
         surface: WindowServerSurface,
         activationPolicyRawValue: Int
     ) -> FullscreenCoverCandidate {
@@ -1454,7 +1461,7 @@ final class PanelManager {
             title: surface.title,
             layer: surface.layer,
             bounds: surface.bounds,
-            alpha: (dict[kCGWindowAlpha as CFString] as? NSNumber)?.doubleValue ?? 1.0,
+            alpha: (dict.object(forKey: kCGWindowAlpha) as? NSNumber)?.doubleValue ?? 1.0,
             activationPolicyRawValue: activationPolicyRawValue
         )
     }

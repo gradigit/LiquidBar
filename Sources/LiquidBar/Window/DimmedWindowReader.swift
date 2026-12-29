@@ -23,7 +23,7 @@ enum DimmedWindowReader {
 
     static func read(excluding pid: pid_t = getpid()) -> Reading? {
         let options: CGWindowListOption = [.optionAll, .excludeDesktopElements]
-        guard let rows = CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[CFString: Any]],
+        guard let rows = WindowServerSurface.rows(options),
               !rows.isEmpty else { return nil }
         let surfaces = rows.compactMap(WindowServerSurface.normalLayer).filter {
             !$0.isOnscreen && $0.pid != pid && mayBeWindow($0)

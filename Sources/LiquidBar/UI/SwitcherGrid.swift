@@ -104,6 +104,19 @@ struct SwitcherGrid {
                        width: w + margin, height: h + margin)
     }
 
+    /// The height in pixels each preview needs to look sharp on whichever screen the grid opens.
+    static func previewPixelHeights(aspects: [CGFloat], screens: [(visibleFrame: CGRect, scale: CGFloat)]) -> [CGFloat] {
+        var heights = [CGFloat](repeating: 0, count: aspects.count)
+        for screen in screens {
+            let grid = SwitcherGrid(visibleFrame: screen.visibleFrame, aspects: aspects)
+            for (index, frame) in grid.frames.enumerated() {
+                let height = min(frame.height - footer, (frame.width - 2 * previewInset) / aspects[index])
+                heights[index] = max(heights[index], ceil(height * screen.scale))
+            }
+        }
+        return heights
+    }
+
     /// The grid scrolls vertically only. Include partial rows, accounting for
     /// pixel rounding and the transparent gap at the bottom of each row.
     func visibleIndices(in viewport: CGRect) -> Range<Int> {

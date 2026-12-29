@@ -405,6 +405,10 @@ enum HeadlessChecks {
 
     @MainActor static func main() throws {
         precondition(NSApp == nil)
+        let windowless = CommandLine.arguments.contains("--windowless")
+        if windowless && !Set(CommandLine.arguments.dropFirst(2)).isSubset(of: ["--windowless", "--impact"]) {
+            throw CocoaError(.featureUnsupported)
+        }
         if CommandLine.arguments.contains("--switcher-perf") {
             NSApplication.shared.setActivationPolicy(.prohibited)
             try checkSwitcherGrid(URL(fileURLWithPath: CommandLine.arguments[1]))
@@ -412,6 +416,10 @@ enum HeadlessChecks {
         }
         if CommandLine.arguments.contains("--finder-inventory") {
             try checkFinderInventory()
+            return
+        }
+        if CommandLine.arguments.contains("--capture-latency") {
+            try captureLatency()
             return
         }
         if CommandLine.arguments.contains("--capture-bar") {
@@ -444,6 +452,8 @@ enum HeadlessChecks {
         if CommandLine.arguments.contains("--impact") { measureImpact() }
         precondition(NSApp == nil)
         print("PASS: inventory, focus, thumbnail scheduling, delivery and idle cleanup")
+        // End before the optional checks which construct panels and render images.
+        if windowless { return }
         if let directory = CommandLine.arguments.dropFirst().first {
             let output = URL(fileURLWithPath: directory)
             try checkClaude(output)
@@ -499,6 +509,48 @@ enum HeadlessChecks {
         }
         print("Real captures", times.count, "first ms", times[0], "median ms", times.sorted()[times.count / 2],
               "large hits after hover", hits, "of 10")
+    }
+
+    // Same limits as captureBar. A new service has no window list, as after 12 idle seconds.
+    @MainActor static func captureLatency() throws {
+        guard CGPreflightScreenCaptureAccess(),
+              let bar = NSRunningApplication.runningApplications(withBundleIdentifier: "com.gradigit.LiquidBar").first,
+              let rows = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], 0) as? [[String: Any]] else { throw CocoaError(.fileReadNoPermission) }
+        _ = NSScreen.screens.count
+        func own(_ visible: Bool) -> UInt32? {
+            rows.first { row in
+                guard row[kCGWindowOwnerPID as String] as? Int32 == bar.processIdentifier,
+                      (row[kCGWindowIsOnscreen as String] as? Bool ?? false) == visible,
+                      let bounds = row[kCGWindowBounds as String] as? [String: NSNumber] else { return false }
+                return !visible || (bounds["Width"]!.intValue > 500 && bounds["Height"]!.intValue < 100)
+            }?[kCGWindowNumber as String] as? UInt32
+        }
+        guard let id = own(true) else { throw CocoaError(.fileReadUnknown) }
+        let size = CGSize(width: 320, height: 180)
+        func fetch(_ service: Service, _ id: UInt32) -> (Double, NSImage?) {
+            let before = service.cachedThumbnail(windowId: id, targetSizePoints: size)
+            let start = CACurrentMediaTime()
+            var result: NSImage?, done = false
+            service.captureWindowThumbnail(windowId: id, targetSizePoints: size, screenScale: 2, producer: .interactive) {
+                if $0 == nil || $0 !== before { result = $0; done = true }
+            }
+            while !done && CACurrentMediaTime() - start < 15 { RunLoop.current.run(until: Date().addingTimeInterval(0.002)) }
+            precondition(done, "No answer")
+            return (1000 * (CACurrentMediaTime() - start), result)
+        }
+        let service = Service()
+        service.pruneToLiveWindowIds([id])
+        let (cold, first) = fetch(service, id)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.8))
+        let (warm, second) = fetch(service, id)
+        guard let first, let second else { throw CocoaError(.fileReadUnknown) }
+        print("latency", cold, warm, first.size.width, first.size.height, second.size.width, second.size.height)
+        if CommandLine.arguments.contains("--hidden"), let hidden = own(false) {
+            let other = Service()
+            other.pruneToLiveWindowIds([hidden])
+            let (time, image) = fetch(other, hidden)
+            print("hidden", time, image.map { "\($0.size.width)x\($0.size.height)" } ?? "none")
+        }
     }
 
     @MainActor static func measureImpact() {
@@ -1730,7 +1782,7 @@ enum HeadlessChecks {
     }
 
     @MainActor static func checkSnapshots() {
-        var inventory: [[CFString: Any]]? = [[kCGWindowNumber: NSNumber(value: 1)]]
+        var inventory: [WindowServerRow]? = [[kCGWindowNumber: NSNumber(value: 1)]]
         let manager = WindowManager(allWindowListProvider: { inventory })
         precondition(manager.existingWindowIds(in: [1, 2]) == [1])
         inventory = [[kCGWindowNumber: NSNumber(value: 2)]]
@@ -1778,7 +1830,7 @@ enum HeadlessChecks {
     }
 
     static func checkFocus() {
-        var rows: [[CFString: Any]] = [[kCGWindowNumber: 3]]
+        var rows: [WindowServerRow] = [[kCGWindowNumber: 3]]
         for i in 1...100 {
             rows.append([kCGWindowNumber: i, kCGWindowOwnerPID: i < 5 ? 42 : 43,
                          kCGWindowLayer: i == 1 ? 2 : 0,

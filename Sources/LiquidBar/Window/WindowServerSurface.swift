@@ -2,6 +2,10 @@ import CoreGraphics
 import Darwin
 import Foundation
 
+// Keep the dictionaries returned by Core Graphics intact. Bridging to
+// [[CFString: Any]] eagerly copies every key, even for ID-only lookups.
+typealias WindowServerRow = NSDictionary
+
 struct WindowServerSurface: Equatable, Sendable {
     let pid: pid_t
     let windowId: UInt32
@@ -29,29 +33,33 @@ struct WindowServerSurface: Equatable, Sendable {
         self.isOnscreen = isOnscreen
     }
 
-    static func normalLayer(_ dict: [CFString: Any]) -> Self? {
-        guard (parseInt(dict[kCGWindowLayer as CFString]) ?? 0) == 0 else { return nil }
+    static func rows(_ options: CGWindowListOption, relativeTo id: CGWindowID = kCGNullWindowID) -> [WindowServerRow]? {
+        CGWindowListCopyWindowInfo(options, id) as? [WindowServerRow]
+    }
+
+    static func normalLayer(_ dict: WindowServerRow) -> Self? {
+        guard (parseInt(dict.object(forKey: kCGWindowLayer)) ?? 0) == 0 else { return nil }
         return Self(dict, layer: 0)
     }
 
-    init?(_ dict: [CFString: Any]) {
-        self.init(dict, layer: Self.parseInt(dict[kCGWindowLayer as CFString]) ?? 0)
+    init?(_ dict: WindowServerRow) {
+        self.init(dict, layer: Self.parseInt(dict.object(forKey: kCGWindowLayer)) ?? 0)
     }
 
-    private init?(_ dict: [CFString: Any], layer: Int) {
-        guard let pid = Self.parsePid(dict[kCGWindowOwnerPID as CFString]),
-              let windowId = WindowNumber.parse(dict[kCGWindowNumber as CFString]),
-              let frame = Self.parseFrame(dict[kCGWindowBounds as CFString]) else {
+    private init?(_ dict: WindowServerRow, layer: Int) {
+        guard let pid = Self.parsePid(dict.object(forKey: kCGWindowOwnerPID)),
+              let windowId = WindowNumber.parse(dict.object(forKey: kCGWindowNumber)),
+              let frame = Self.parseFrame(dict.object(forKey: kCGWindowBounds)) else {
             return nil
         }
 
         self.pid = pid
         self.windowId = windowId
-        ownerName = dict[kCGWindowOwnerName as CFString] as? String ?? ""
-        title = dict[kCGWindowName as CFString] as? String ?? ""
+        ownerName = dict.object(forKey: kCGWindowOwnerName) as? String ?? ""
+        title = dict.object(forKey: kCGWindowName) as? String ?? ""
         self.layer = layer
         self.frame = frame
-        isOnscreen = Self.parseBool(dict[kCGWindowIsOnscreen as CFString]) ?? false
+        isOnscreen = Self.parseBool(dict.object(forKey: kCGWindowIsOnscreen)) ?? false
     }
 
     var bounds: WindowBounds {
@@ -63,11 +71,11 @@ struct WindowServerSurface: Equatable, Sendable {
         )
     }
 
-    static func surfaces(from windowList: [[CFString: Any]]) -> [WindowServerSurface] {
+    static func surfaces(from windowList: [WindowServerRow]) -> [WindowServerSurface] {
         windowList.compactMap(Self.init)
     }
 
-    static func firstNormalWindow(in rows: [[CFString: Any]], ownPid: pid_t,
+    static func firstNormalWindow(in rows: [WindowServerRow], ownPid: pid_t,
                                   ownWindows: () -> Set<UInt32>) -> Self? {
         var allowed: Set<UInt32>?
         for row in rows {
@@ -81,15 +89,17 @@ struct WindowServerSurface: Equatable, Sendable {
         return nil
     }
 
-    static func find(_ id: UInt32, in rows: [[CFString: Any]]) -> Self? {
-        for row in rows where WindowNumber.parse(row[kCGWindowNumber]) == id {
+    static func find(_ id: UInt32, in rows: [WindowServerRow]) -> Self? {
+        for row in rows where WindowNumber.parse(row.object(forKey: kCGWindowNumber)) == id {
             if let surface = Self(row) { return surface }
         }
         return nil
     }
 
     static func parsePid(_ value: Any?) -> pid_t? {
-        if let pid = value as? pid_t { return pid }
+        // The normal WindowServer value is already boxed. Keep the signed
+        // clamping and unsigned fallback for out-of-range inputs.
+        if let number = value as? NSNumber, let pid = pid_t(exactly: number.intValue) { return pid }
         if let pid = value as? Int { return pid_t(clamping: pid) }
         if let pid = value as? Int64 { return pid_t(clamping: pid) }
         if let pid = value as? NSNumber { return pid.int32Value }
@@ -97,11 +107,7 @@ struct WindowServerSurface: Equatable, Sendable {
     }
 
     static func parseInt(_ value: Any?) -> Int? {
-        if let v = value as? Int { return v }
-        if let v = value as? Int32 { return Int(v) }
-        if let v = value as? Int64 { return Int(clamping: v) }
-        if let v = value as? NSNumber { return v.intValue }
-        return nil
+        (value as? NSNumber)?.intValue
     }
 
     static func parseBool(_ value: Any?) -> Bool? {

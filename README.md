@@ -339,7 +339,7 @@ LIQUIDBAR_CREATE_DMG=1 LIQUIDBAR_CREATE_ZIP=0 ./scripts/build_release_app.sh
 open build/release/LiquidBar.app
 ```
 
-The release builder can produce `build/release/LiquidBar-2.2.1.dmg`. Official
+The release builder can produce `build/release/LiquidBar-2.2.2.dmg`. Official
 releases are signed with LiquidBar's own certificate, not an Apple one, so macOS
 Gatekeeper warns about a manual download. See `docs/RELEASE.md`.
 
@@ -416,8 +416,10 @@ codesign --verify --deep --strict -R='identifier "com.gradigit.LiquidBar" and ce
 
 ## Status
 
-The current release is `v2.2.1`, which shows unread badges on pinned apps. See the
-[v2.2.1 release notes](docs/RELEASE_NOTES_v2.2.1.md). `v2.2.0` gave pinned apps their
+The current release is `v2.2.2`, which uses less CPU, shows window previews sooner and
+keeps tabbed windows in place across a restart. See the
+[v2.2.2 release notes](docs/RELEASE_NOTES_v2.2.2.md). `v2.2.1` added unread badges to
+pinned apps. `v2.2.0` gave pinned apps their
 own end of the bar and keeps items in place when you switch tabs. `v2.1.3` fixed wrong Claude and
 Codex usage numbers and lists every Codex account on hover. `v2.1.2` fixed windows that
 moved or shrank by themselves, and several window command and zone problems. `v2.1.1` made the selected

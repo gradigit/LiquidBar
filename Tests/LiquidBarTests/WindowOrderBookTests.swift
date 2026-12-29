@@ -49,6 +49,43 @@ struct WindowOrderBookTests {
         #expect(Set(book.order) == [1, 2, 3, 50, 60, 99] && book.order.count == 6)
     }
 
+    @Test func aTabSwitchedWhileClosedTakesTheSlot() {
+        let other = tab(50, "a", x: 9)
+        // 1 was in front when LiquidBar quit. 3 is in front at launch.
+        var book = WindowOrderBook(order: [1, 2, 50, 3])
+        let switches = book.followTabsSwitchedWhileClosed(live: [tab(3), other], shownBefore: [1, 50], covered: [tab(1)])
+        #expect(switches == [.init(shown: 3, hidden: 1, sharesSlot: true)])
+        book.reconcile(live: [tab(3), other], existence: [1, 2], now: 0)
+        #expect(book.order == [3, 1, 2, 50])
+        // A tab opened while closed has no slot yet.
+        book = WindowOrderBook(order: [1, 50, 60])
+        _ = book.followTabsSwitchedWhileClosed(live: [tab(9), other], shownBefore: [1, 50], covered: [tab(1)])
+        #expect(book.order == [9, 1, 50, 60])
+    }
+
+    @Test func twoStackedWindowsBothSwitchedKeepBothSlots() {
+        let other = tab(50, "a", x: 9)
+        var book = WindowOrderBook(order: [1, 50, 2, 60, 3, 4])
+        _ = book.followTabsSwitchedWhileClosed(live: [tab(4), tab(3), other], shownBefore: [1, 2, 50], covered: [tab(2), tab(1)])
+        #expect(book.order == [3, 1, 50, 4, 2, 60])
+    }
+
+    @Test func otherChangesWhileClosedKeepTheirSlots() {
+        let other = tab(50, "a", x: 9), order: [UInt32] = [1, 50, 2, 3]
+        func result(_ live: [WindowInfo], _ before: Set<UInt32>, _ covered: [WindowInfo]) -> [UInt32] {
+            var book = WindowOrderBook(order: order)
+            _ = book.followTabsSwitchedWhileClosed(live: live, shownBefore: before, covered: covered)
+            return book.order
+        }
+        #expect(result([tab(3)], [1, 50], [tab(1), other]) == order, "another desktop")
+        #expect(result([tab(3), other], [1, 50], []) == order, "the old window closed")
+        #expect(result([tab(3), other], [1, 50], [tab(1, x: 700)]) == order, "another place")
+        #expect(result([tab(3), other], [1, 50], [tab(1, "b")]) == order, "another app")
+        #expect(result([tab(3), other], [1, 2, 50], [tab(1), tab(2)]) == order, "either could be the one covered")
+        #expect(result([tab(2), tab(3), other], [1, 50], [tab(1)]) == order, "either could be the new tab")
+        #expect(result([tab(3), other], [], []) == order, "nothing saved, as after an update")
+    }
+
     @Test func tabsSeenInSeparatePollsStillShareTheSlot() {
         var book = WindowOrderBook(order: [1, 50, 2])
         let other = tab(50, "a", x: 9)

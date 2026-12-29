@@ -5,7 +5,7 @@ import ApplicationServices
 @MainActor
 final class WindowManager {
     private(set) var lastFrontmostWindowId: UInt32?
-    private var fullscreenWindowListSnapshot: [[CFString: Any]]?
+    private var fullscreenWindowListSnapshot: [WindowServerRow]?
 
     struct AXWindowSnapshot: Sendable {
         var title: String
@@ -52,13 +52,13 @@ final class WindowManager {
     private let appInfoCacheTTL: CFAbsoluteTime = 10.00
     private var existingWindowIdsCache: (owners: [UInt32: pid_t], capturedAt: CFAbsoluteTime)?
     private let existingWindowIdsCacheTTL: CFAbsoluteTime = 5.0
-    private let allWindowListProvider: () -> [[CFString: Any]]?
+    private let allWindowListProvider: () -> [WindowServerRow]?
     private let isAXQueriesDisabledByEnv: Bool = ProcessInfo.processInfo.environment["LIQUIDBAR_DISABLE_AX_QUERIES"] == "1"
 
     init(
-        allWindowListProvider: @escaping () -> [[CFString: Any]]? = {
+        allWindowListProvider: @escaping () -> [WindowServerRow]? = {
             let options: CGWindowListOption = [.optionAll, .excludeDesktopElements]
-            return CGWindowListCopyWindowInfo(options, kCGNullWindowID) as? [[CFString: Any]]
+            return WindowServerSurface.rows(options)
         }
     ) {
         self.allWindowListProvider = allWindowListProvider
@@ -138,7 +138,7 @@ final class WindowManager {
         // transiently return an empty list. If that happens, fall back to `.optionAll`
         // and filter on-screen ourselves.
         let onScreenOptions: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements]
-        let onScreenList = CGWindowListCopyWindowInfo(onScreenOptions, kCGNullWindowID) as? [[CFString: Any]] ?? []
+        let onScreenList = WindowServerSurface.rows(onScreenOptions) ?? []
         if !onScreenList.isEmpty {
             fullscreenWindowListSnapshot = onScreenList
             lastOnScreenWindowIds = Self.windowIds(in: onScreenList)
@@ -318,7 +318,7 @@ final class WindowManager {
     /// Owner and frame of each listed window at the last enumeration.
     private(set) var lastOnScreenOwners: [UInt32: (pid: pid_t, frame: CGRect)] = [:]
 
-    func takeFullscreenWindowListSnapshot() -> [[CFString: Any]]? {
+    func takeFullscreenWindowListSnapshot() -> [WindowServerRow]? {
         defer { fullscreenWindowListSnapshot = nil }
         return fullscreenWindowListSnapshot
     }
@@ -353,10 +353,22 @@ final class WindowManager {
         cacheAllWindowIds(from: rows, capturedAt: CFAbsoluteTimeGetCurrent())
         let screens = getScreenFrames()
         return rows.compactMap { row in
-            guard let id = (row[kCGWindowNumber as CFString] as? NSNumber)?.stringValue,
+            guard let id = (row.object(forKey: kCGWindowNumber) as? NSNumber)?.stringValue,
                   let owner = owners[id], let parsed = parseWindowDict(row, screens: screens),
                   parsed.info.bundleId.raw == owner, parsed.info.monitorId.raw == display,
                   shouldInclude(parsed.info) else { return nil }
+            return parsed.info
+        }
+    }
+
+    /// Those of `ids` that still exist on any desktop, with their current frames.
+    func windowsAnywhere(in ids: Set<UInt32>) -> [WindowInfo]? {
+        guard let rows = allWindowListProvider(), !rows.isEmpty else { return nil }
+        cacheAllWindowIds(from: rows, capturedAt: CFAbsoluteTimeGetCurrent())
+        let screens = getScreenFrames()
+        return rows.compactMap { row in
+            guard let id = WindowNumber.parse(row.object(forKey: kCGWindowNumber)), ids.contains(id),
+                  let parsed = parseWindowDict(row, screens: screens), shouldInclude(parsed.info) else { return nil }
             return parsed.info
         }
     }
@@ -392,22 +404,22 @@ final class WindowManager {
 
     @discardableResult
     private func cacheAllWindowIds(
-        from windowList: [[CFString: Any]],
+        from windowList: [WindowServerRow],
         capturedAt: CFAbsoluteTime
     ) -> [UInt32: pid_t] {
         var owners: [UInt32: pid_t] = [:]
         owners.reserveCapacity(windowList.count)
         for dict in windowList {
-            guard let id = (dict[kCGWindowNumber as CFString] as? NSNumber)?.uint32Value else { continue }
-            owners[id] = (dict[kCGWindowOwnerPID as CFString] as? NSNumber)?.int32Value ?? 0
+            guard let id = (dict.object(forKey: kCGWindowNumber) as? NSNumber)?.uint32Value else { continue }
+            owners[id] = (dict.object(forKey: kCGWindowOwnerPID) as? NSNumber)?.int32Value ?? 0
         }
         existingWindowIdsCache = (owners: owners, capturedAt: capturedAt)
         return owners
     }
 
-    nonisolated static func windowIds(in windowList: [[CFString: Any]]) -> Set<UInt32> {
+    nonisolated static func windowIds(in windowList: [WindowServerRow]) -> Set<UInt32> {
         Set(windowList.compactMap { dict in
-            (dict[kCGWindowNumber as CFString] as? NSNumber)?.uint32Value
+            (dict.object(forKey: kCGWindowNumber) as? NSNumber)?.uint32Value
         })
     }
 
@@ -434,11 +446,11 @@ final class WindowManager {
         }
     }
 
-    private func isOnscreen(_ dict: [CFString: Any]) -> Bool {
-        WindowServerSurface.parseBool(dict[kCGWindowIsOnscreen as CFString]) ?? false
+    private func isOnscreen(_ dict: WindowServerRow) -> Bool {
+        WindowServerSurface.parseBool(dict.object(forKey: kCGWindowIsOnscreen)) ?? false
     }
 
-    func frontmostWindowId(in windowList: [[CFString: Any]], usingAllFallback: Bool) -> UInt32? {
+    func frontmostWindowId(in windowList: [WindowServerRow], usingAllFallback: Bool) -> UInt32? {
         let ownPid = ProcessInfo.processInfo.processIdentifier
         // WindowServer returns front-to-back order. Don't decode the entire
         // inventory (including titles and bounds) just to find the first match.
@@ -455,7 +467,7 @@ final class WindowManager {
     }
 
     private func parseWindowDict(
-        _ dict: [CFString: Any],
+        _ dict: WindowServerRow,
         screens: [(displayId: UInt32, bounds: WindowBounds)],
         appInfoProvider: ((pid_t) -> (bundleId: String, isHidden: Bool))? = nil
     ) -> (info: WindowInfo, pid: pid_t)? {

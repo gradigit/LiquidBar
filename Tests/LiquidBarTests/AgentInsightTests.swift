@@ -195,7 +195,7 @@ struct AgentInsightTests {
         #expect(cpuAvailable)
         // This probe reads the tab list. It performs no Accessibility actions.
         let pids = Set(NSRunningApplication.runningApplications(withBundleIdentifier: "com.mitchellh.ghostty").map(\.processIdentifier))
-        let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[CFString: Any]] ?? []
+        let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [WindowServerRow] ?? []
         let windows = WindowServerSurface.surfaces(from: info).filter { pids.contains($0.pid) && $0.layer == 0 }
         let tabs = windows.flatMap { AccessibilityService.terminalTabs(windowId: $0.windowId, bundle: "com.mitchellh.ghostty") }
         let namedTabs = tabs.filter { !$0.title.isEmpty }.count
