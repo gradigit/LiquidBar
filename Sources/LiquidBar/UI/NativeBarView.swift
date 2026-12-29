@@ -87,6 +87,9 @@ final class NativeBarView: NSView {
     /// Used for context menu pin/unpin state (includes apps that are pinned even
     /// when the running window item is shown instead of a dedicated pinned item).
     var pinnedBundleIds: Set<String> = []
+    /// Labels have no room on a vertical or icons-only bar.
+    var pinLabelsAvailable = true
+    var hasSeveralBars = false
     /// IDs of user-defined custom items (config.json). Plugin-provided custom items are read-only.
     var userCustomItemIds: Set<String> = []
     /// User-defined tab groups (for context menu + interactions).
@@ -386,7 +389,7 @@ final class NativeBarView: NSView {
             }
         }
         hoverToolTipWorkItem = workItem
-        if visual(at: index) != nil {
+        if visual(at: index) != nil || items.indices.contains(index) && items[index].isPin {
             // Next turn lets layout settle and cancels an exit in the same event.
             DispatchQueue.main.async(execute: workItem)
         } else {
@@ -405,7 +408,7 @@ final class NativeBarView: NSView {
         let projected = NSPoint(x: max(bounds.minX + 1, min(local.x, bounds.maxX - 1)),
                                 y: max(bounds.minY + 1, min(local.y, bounds.maxY - 1)))
         guard let index = indexForPoint(projected), items.indices.contains(index),
-              case .window(let id, _, _, _, false, false, _) = items[index] else { return nil }
+              case .window(let id, _, _, _, false, false, _, _) = items[index] else { return nil }
         return id
     }
 
@@ -1101,7 +1104,7 @@ final class NativeBarView: NSView {
         orientation.isVertical ? flippedY : point.x
     }
 
-    private func insertionIndexForDrag(primaryCoordinate: CGFloat) -> Int {
+    private func insertionIndexForDrag(primaryCoordinate: CGFloat, source: Int? = nil) -> Int {
         let rects = dragRects()
         var insertAt = rects.count
         for item in rects {
@@ -1110,6 +1113,9 @@ final class NativeBarView: NSView {
                 insertAt = item.index
                 break
             }
+        }
+        if let source, let lane = NativeBarRenderer.dragLane(of: source, items: items) {
+            return min(max(insertAt, lane.lowerBound), lane.upperBound)
         }
         return insertAt
     }
@@ -1235,7 +1241,7 @@ final class NativeBarView: NSView {
 
         // Compute insertion index on the primary axis (x for horizontal, y for vertical).
         let cursorPrimary = dragPrimaryCoordinate(point: point, flippedY: flippedY)
-        let insertAt = insertionIndexForDrag(primaryCoordinate: cursorPrimary)
+        let insertAt = insertionIndexForDrag(primaryCoordinate: cursorPrimary, source: state.sourceIndex)
 
         state.insertionIndex = insertAt
         dragState = state
@@ -1266,7 +1272,8 @@ final class NativeBarView: NSView {
             let dropIndex = dragIndexForPoint(dropPoint)
             let flippedY = bounds.height - dropPoint.y
             let finalInsertionIndex = insertionIndexForDrag(
-                primaryCoordinate: dragPrimaryCoordinate(point: dropPoint, flippedY: flippedY)
+                primaryCoordinate: dragPrimaryCoordinate(point: dropPoint, flippedY: flippedY),
+                source: state.sourceIndex
             )
             let decision = Self.resolveDragCompletionDecision(
                 sourceIndex: state.sourceIndex,
@@ -1320,8 +1327,9 @@ final class NativeBarView: NSView {
     private var itemMotion: ItemMotion?
 
     private func windowKey(at index: Int?) -> String? {
+        if let index, items.indices.contains(index), let pin = items[index].pinIdentity { return pin }
         guard let index, items.indices.contains(index),
-              case .window(let id, _, _, _, _, _, _) = items[index] else { return nil }
+              case .window(let id, _, _, _, _, _, _, _) = items[index] else { return nil }
         return "window-\(id.raw)"
     }
 
@@ -1330,7 +1338,7 @@ final class NativeBarView: NSView {
     }
 
     func closingWindow(in ids: Set<UInt32>) -> UInt32? {
-        for case .window(let id, _, _, _, _, _, _) in items where ids.contains(id.raw) {
+        for case .window(let id, _, _, _, _, _, _, _) in items where ids.contains(id.raw) {
             return id.raw
         }
         return nil
@@ -1382,7 +1390,7 @@ final class NativeBarView: NSView {
         // Quitting an app removes all of its windows at once. Animate each one
         // (bounded) under a single neighbour motion.
         var keys: [String] = []
-        for case .window(let id, _, _, _, _, _, _) in items where ids.contains(id.raw) {
+        for case .window(let id, _, _, _, _, _, _, _) in items where ids.contains(id.raw) {
             let key = "window-\(id.raw)"
             guard let container = itemLayerPool[key], container.frame.intersects(bounds) else { continue }
             keys.append(key)
@@ -1823,10 +1831,15 @@ final class NativeBarView: NSView {
         case .windowOverflow:
             return makeAppContextMenu()
 
+        case .pinnedApp(_, _, let pin):
+            addPinItems(pin, index: index, to: menu)
+            appendAppContextItems(to: menu)
+            return menu
+
         case .pluginTile:
             return makeAppContextMenu()
 
-        case .window(let id, _, _, _, _, _, _):
+        case .window(let id, _, _, _, _, _, _, _):
             let rename = NSMenuItem(title: L10n.tr("Rename Window…"), action: #selector(contextRenameWindow(_:)), keyEquivalent: "")
             rename.target = self
             rename.tag = index
@@ -1855,14 +1868,9 @@ final class NativeBarView: NSView {
             menu.addItem(.separator())
 
             // Pin/unpin
-            let isPinned: Bool
-            if case .pinnedApp = item {
-                isPinned = true
-            } else {
-                isPinned = pinnedBundleIds.contains(item.bundleId)
-            }
-
-            if isPinned {
+            if let pin = item.pin {
+                addPinItems(pin, index: index, to: menu)
+            } else if pinnedBundleIds.contains(item.bundleId) {
                 let unpinItem = NSMenuItem(title: L10n.tr("Unpin from Taskbar"), action: #selector(contextUnpin(_:)), keyEquivalent: "")
                 unpinItem.target = self
                 unpinItem.tag = index
@@ -1920,14 +1928,9 @@ final class NativeBarView: NSView {
         }
 
         // Check if bundle is pinned in the current Space.
-        let isPinned: Bool
-        if case .pinnedApp = item {
-            isPinned = true
-        } else {
-            isPinned = pinnedBundleIds.contains(item.bundleId)
-        }
-
-        if isPinned {
+        if let pin = item.pin {
+            addPinItems(pin, index: index, to: menu)
+        } else if pinnedBundleIds.contains(item.bundleId) {
             let unpinItem = NSMenuItem(title: L10n.tr("Unpin from Taskbar"), action: #selector(contextUnpin(_:)), keyEquivalent: "")
             unpinItem.target = self
             unpinItem.tag = index
@@ -1948,11 +1951,26 @@ final class NativeBarView: NSView {
         return menu
     }
 
+    private func addPinItems(_ pin: PinState, index: Int, to menu: NSMenu) {
+        func add(_ title: String, _ action: Selector, checked: Bool = false) {
+            let entry = NSMenuItem(title: L10n.tr(title), action: action, keyEquivalent: "")
+            entry.target = self
+            entry.tag = index
+            entry.state = checked ? .on : .off
+            menu.addItem(entry)
+        }
+        if pinLabelsAvailable { add("Show Label", #selector(contextTogglePinLabel(_:)), checked: pin.showsLabel) }
+        if hasSeveralBars || pin.isOnAllDisplays {
+            add("Show on All Displays", #selector(contextTogglePinDisplays(_:)), checked: pin.isOnAllDisplays)
+        }
+        add("Unpin from Taskbar", #selector(contextUnpin(_:)))
+    }
+
     static func terminalWindowIds(_ item: TaskbarItem) -> [WindowId] {
         guard ["com.mitchellh.ghostty", "com.apple.Terminal"].contains(item.bundleId) else { return [] }
         switch item {
-        case .window(let id, _, _, _, _, _, _): return [id]
-        case .appGroup(_, _, _, let windows, _, _, _): return windows
+        case .window(let id, _, _, _, _, _, _, _): return [id]
+        case .appGroup(_, _, _, let windows, _, _, _, _): return windows
         default: return []
         }
     }
@@ -2079,6 +2097,14 @@ final class NativeBarView: NSView {
         onContextAction?(sender.tag, .unpin, nil)
     }
 
+    @objc private func contextTogglePinLabel(_ sender: NSMenuItem) {
+        onContextAction?(sender.tag, .togglePinLabel, nil)
+    }
+
+    @objc private func contextTogglePinDisplays(_ sender: NSMenuItem) {
+        onContextAction?(sender.tag, .togglePinOnAllDisplays, nil)
+    }
+
     @objc private func contextBlacklist(_ sender: NSMenuItem) {
         onContextAction?(sender.tag, .blacklist, nil)
     }
@@ -2195,13 +2221,13 @@ final class NativeBarView: NSView {
 
     private func accessibilityIdentifierForItem(_ item: TaskbarItem, index: Int) -> String {
         switch item {
-        case .window(let id, _, _, _, _, _, _):
+        case .window(let id, _, _, _, _, _, _, _):
             return "liquidbar.item.window.\(id.raw)"
-        case .appGroup(let bundleId, _, _, _, _, _, _):
+        case .appGroup(let bundleId, _, _, _, _, _, _, _):
             return "liquidbar.item.group.\(bundleId)"
         case .windowOverflow:
             return "liquidbar.item.window-overflow"
-        case .pinnedApp(let bundleId, _):
+        case .pinnedApp(let bundleId, _, _):
             return "liquidbar.item.pinned.\(bundleId)"
         case .launcher:
             return "liquidbar.item.launcher"

@@ -11,7 +11,7 @@ struct OverflowReorderTests {
     private func drawn(_ all: [TaskbarItem], folded: [UInt32]) -> [TaskbarItem] {
         var items: [TaskbarItem] = []
         for item in all {
-            guard case .window(let id, _, _, _, _, _, _) = item, folded.contains(id.raw) else { items.append(item); continue }
+            guard case .window(let id, _, _, _, _, _, _, _) = item, folded.contains(id.raw) else { items.append(item); continue }
             if !items.contains(where: \.isWindowOverflow) {
                 items.append(.windowOverflow(windows: folded.map { WindowId($0) }, screenId: 1))
             }

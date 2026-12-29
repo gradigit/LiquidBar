@@ -160,11 +160,15 @@ final class WindowManager {
             if usingAllFallback && !isOnscreen(dict) { continue }
             guard let parsed = parseWindowDict(dict, screens: screens, appInfoProvider: appInfo) else { continue }
             let id = parsed.info.id.raw
+            let owner = parsed.info.bundleId.raw
+            guard !systemApps.contains(owner) else { continue }
             // A known window stays one while it shrinks into the Dock. Asking again
             // then would mean waiting for an app that is busy with the animation.
             if !(confirmedWindowIds.contains(id) && WindowSurfaceClassifier.hasUsableGeometry(parsed.info.bounds)) {
                 guard shouldInclude(parsed.info, axSnapshotProvider: axEnabled ? { snapshots(for: parsed.pid) } : nil) else { continue }
-                if !WindowSurfaceClassifier.needsAXSurfaceValidation(parsed.info)
+                // macOS can briefly not say which app owns a window. Ask again next time
+                // instead of keeping a system window for good.
+                if !owner.isEmpty, !WindowSurfaceClassifier.needsAXSurfaceValidation(parsed.info)
                     || axEnabled && !snapshots(for: parsed.pid).isEmpty { confirmedWindowIds.insert(id) }
             }
             let b = parsed.info.bounds

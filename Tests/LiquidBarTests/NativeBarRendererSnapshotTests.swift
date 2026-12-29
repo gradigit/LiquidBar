@@ -661,7 +661,7 @@ struct NativeBarRendererSnapshotTests {
 
         #expect(!plan.overflowWindowIds.isEmpty)
         #expect(plan.items.contains { item in
-            if case .window(let id, _, _, _, _, _, _) = item { return id.raw == 30 }
+            if case .window(let id, _, _, _, _, _, _, _) = item { return id.raw == 30 }
             return false
         })
         #expect(plan.items.filter { if case .windowOverflow = $0 { return true }; return false }.count == 1)

@@ -71,7 +71,8 @@ extension SettingsHelp {
         "Claude Bridge:": "Connects LiquidBar to Claude Code's status line so it can read your usage. Your own status line keeps working, and disconnecting restores it exactly.",
         "Graph Samples:": "How many recent readings the graph style keeps.",
         "Blacklisted Apps:": "Apps whose windows never appear on the bar.",
-        "Pinned Apps:": "Apps that stay on the bar even when they are not running. Click one to launch it.",
+        "Pinned Apps:": "Apps that stay on the bar even when they are not running. Click one to open it or bring it forward. Right-click a pin to show its name or to show it on every display.",
+        "Pinned Apps Side:": "The end of the bar that holds pinned apps. On a vertical bar, left is the top and right is the bottom.",
         "Accessibility:": "Needed to focus, move, resize, hide and close windows, and for zones and window commands.",
         "Input Monitoring:": "Needed to catch Cmd-Tab and other global shortcuts before macOS handles them.",
         "Screen Recording:": "Needed for window thumbnails in previews and the switcher. LiquidBar takes still pictures, never a recording.",
@@ -105,7 +106,7 @@ extension SettingsHelp {
     static let tabs: [String] = [
         "General\nHow the bar sits on your screens and what it shows.\n\n• Taskbar and Layout: the bar's edge, height and item widths.\n• Displays and Full Screen: which displays get a bar, and what happens in full screen.\n• Sidebar: a vertical bar that collapses to icons.\n• Switcher: LiquidBar's window-first Cmd-Tab.\n• Window Behavior: titles or icons, grouping, hidden and minimized windows.\n• System: language, the Dock, the menu bar icon and launching at login.",
         "Appearance\nHow the bar looks.\n\n• Surface: light or dark, flush or floating, regular or clear glass, icon and title sizes.\n• Motion & Depth: hover strength, shadows and the feel of animations.\n• Focus & Groups: how the front window and grouped apps are marked.\n• System Indicators: CPU, GPU, memory, temperature, and Codex and Claude usage on the bar. Hover one for details; click CPU, GPU or RAM to open LiquidScope.",
-        "Apps\nWhich apps the bar shows.\n\n• Blacklisted apps never appear on the bar.\n• Pinned apps stay on the bar even when they are closed; click one to launch it. Pinning per desktop is experimental.",
+        "Apps\nWhich apps the bar shows.\n\n• Blacklisted apps never appear on the bar.\n• Pinned apps stay on the bar even when they are closed; click one to open it. Each stays on the display where you pinned it.",
         "Advanced\nPermissions, previews and diagnostics.\n\n• Permissions: what LiquidBar needs from macOS and why. Click Open Settings to grant one.\n• Previews: hover thumbnails and how much memory they use.\n• Providers: settings for plugin tiles. They only matter with plugins enabled under Experimental.\n• Configuration: every setting lives in config.json, including some not shown here.\n• Diagnostics and Experimental: logs for bug reports, and features still being tested.",
         "Windows\nPlacing windows with the keyboard and with zones.\n\n• Window commands: hotkeys for halves, maximize, a reasonable size and sending a window to another display, with undo.\n• Zones: hold Shift while dragging a window to snap it into a zone, and add Control to span zones. Edit layouts in Workspaces & Zones.\n• Displays: number your displays so Send left and Send right go where you expect.",
         "About\nLiquidBar's version, updates and project links.",

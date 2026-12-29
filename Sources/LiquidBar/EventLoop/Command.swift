@@ -9,6 +9,8 @@ enum ContextAction: Int, Sendable {
     case pin = 1
     case unpin = 2
     case blacklist = 3
+    case togglePinLabel = 4
+    case togglePinOnAllDisplays = 5
 
     // Window tab groups (payload = groupId when needed)
     case createTabGroup = 10

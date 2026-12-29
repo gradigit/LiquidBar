@@ -115,6 +115,13 @@ final class EventLoop {
     private var lastTaskbarItemIdentityDiagnosticSignature = ""
     private var lastTaskbarItemSnapshotDiagnosticSignatureByDisplay: [CGDirectDisplayID: String] = [:]
     private var pinnedBundleIdsByDisplay: [CGDirectDisplayID: Set<String>] = [:]
+    /// The pins each bar shows, as last rendered.
+    private var pinsByDisplay: [CGDirectDisplayID: [PinnedApp]] = [:]
+    private var windowsHeldByPins = PinnedAppsComposer.Held()
+    private var displayUUIDs: [CGDirectDisplayID: String] = [:]
+    private var appNames: [String: String] = [:]
+    /// Apps running now. Read only while there are pins, and again after a launch or quit.
+    private var runningBundleIds: Set<String>?
     private var lastBarViewDataSnapshotByDisplay: [CGDirectDisplayID: BarViewDataSnapshot] = [:]
     private var lastBarViewIdentityByDisplay: [CGDirectDisplayID: ObjectIdentifier] = [:]
     private var pendingWindowCloses = PendingWindowCloseState()
@@ -735,6 +742,7 @@ final class EventLoop {
                         self.scheduleAXObserverRefresh(delay: 0.15)
                     }
                     self.scheduleWorkspaceRefresh(immediate: name == NSWorkspace.didLaunchApplicationNotification)
+                    self.refreshRunningPins(quitPid: quitPid)
                 }
             }
             workspaceAppObservers.append(obs)
@@ -1523,7 +1531,7 @@ final class EventLoop {
             }
         case .allWindows:
             return items.filter { item in
-                if case .pinnedApp(_, let sid) = item {
+                if case .pinnedApp(_, let sid, _) = item {
                     return sid == displayId
                 }
                 if case .pluginTile(_, _, _, _, _, let sid) = item {
@@ -1663,7 +1671,7 @@ final class EventLoop {
         let screenId: UInt32
 
         init?(item: TaskbarItem) {
-            guard case .window(let id, let bundleId, let title, let appName, let isHidden, let isMinimized, let screenId) = item else {
+            guard case .window(let id, let bundleId, let title, let appName, let isHidden, let isMinimized, let screenId, _) = item else {
                 return nil
             }
             self.id = id.raw
@@ -1754,7 +1762,21 @@ final class EventLoop {
                 lastWindowOrderExistenceCheckAt = now
             }
         }
-        windowOrderBook.reconcile(live: liveWindows, existence: existence, now: now)
+        let settled = now - lastSpaceChangeAt > 1.25 && now - lastScreenParametersChangeAt > 1.25
+        // Window numbers only. Enough to trace an item that seems to jump.
+        for change in windowOrderBook.followTabs(live: liveWindows, isDesktopSettled: settled, now: now) {
+            Log.ui.notice("Bar item window=\(change.shown) replaced=\(change.hidden) kept_place=\(change.sharesSlot)")
+            if change.sharesSlot {
+                PinnedAppsComposer.follow(shown: change.shown, hidden: change.hidden, in: &windowsHeldByPins)
+            }
+        }
+        let previousOrder = windowOrderBook.order
+        guard windowOrderBook.reconcile(live: liveWindows, existence: existence, now: now) else { return }
+        let listed = Set(liveWindows.map(\.id.raw)).intersection(previousOrder)
+        let before = previousOrder.filter(listed.contains), after = windowOrderBook.order.filter(listed.contains)
+        if before != after {
+            Log.ui.notice("Bar items moved without a drag before=\(before, privacy: .public) after=\(after, privacy: .public)")
+        }
     }
 
     /// Preferred persisted window order for the current live set.
@@ -1836,7 +1858,7 @@ final class EventLoop {
         let baseWindowItems = applyWindowPresentationOverrides(
             to: UIRenderer.render(from: windowStateStore, config: renderConfig)
         ).filter { item in
-            guard case .window(let id, _, _, _, _, _, _) = item else { return true }
+            guard case .window(let id, _, _, _, _, _, _, _) = item else { return true }
             return !pendingWindowCloseIds.contains(id.raw)
         }
         let (windowItems, windowIdToGroupId) = config.windowTabGroupsEnabled
@@ -1917,58 +1939,24 @@ final class EventLoop {
             windowItemsWithExtras = tiles + windowItemsWithExtras
         }
 
-        if config.launcherEnabled {
-            // One launcher button per display, inserted before all other items.
-            let launcherItems = displayIds.map { TaskbarItem.launcher(screenId: UInt32($0)) }
-            windowItemsWithExtras = launcherItems + windowItemsWithExtras
-        }
-
-        // When collapsing windows into tab group chips, we still want pinned apps to
-        // treat *all* underlying window bundle IDs as "open" (otherwise pinned items
-        // can re-appear for apps whose windows are hidden inside a group).
-        var openBundleIdsByDisplay: [CGDirectDisplayID: Set<String>]? = nil
-        if config.windowTabGroupsEnabled {
-            var map: [CGDirectDisplayID: Set<String>] = [:]
-            map.reserveCapacity(displayIds.count)
-
-            switch config.windowDisplayMode {
-            case .perDisplay:
-                for did in displayIds { map[did] = Set<String>() }
-                for item in baseWindowItems {
-                    guard let sid = item.screenId else { continue }
-                    map[CGDirectDisplayID(sid), default: Set<String>()].insert(item.bundleId)
-                }
-            case .allWindows:
-                let all = Set(baseWindowItems.map(\.bundleId))
-                for did in displayIds { map[did] = all }
-            }
-
-            openBundleIdsByDisplay = map
-        }
-
-        // Resolve pinned apps for each panel display.
-        var pinnedAppsByDisplay: [CGDirectDisplayID: [String]] = [:]
-        pinnedAppsByDisplay.reserveCapacity(displayIds.count)
-
-        for displayId in displayIds {
-            pinnedAppsByDisplay[displayId] = config.pinnedApps
-        }
-
-        let composed = PinnedAppsComposer.compose(
-            windowItems: windowItemsWithExtras,
-            displayIds: displayIds,
-            pinnedAppsByDisplay: pinnedAppsByDisplay,
-            windowDisplayMode: config.windowDisplayMode,
-            openBundleIdsByDisplay: openBundleIdsByDisplay
+        // One launcher button per display, before all other items.
+        let launcherItems = config.launcherEnabled
+            ? displayIds.map { TaskbarItem.launcher(screenId: UInt32($0)) } : []
+        let trailingIndicators = placeSystemIndicatorsAfterPinnedApps && !systemIndicatorsInFreeFlow
+            ? systemIndicatorItems : []
+        currentItems = PinnedAppsComposer.compose(
+            launchers: launcherItems,
+            pins: PinnedAppsComposer.holdWindows(
+                pins: pinItems(displayIds: displayIds), items: windowItems,
+                anyDisplay: config.windowDisplayMode == .allWindows, held: &windowsHeldByPins
+            ),
+            items: systemIndicatorsInFreeFlow
+                ? Self.applyPreferredItemOrder(windowItemsWithExtras, preferred: userState.taskbarItemOrder)
+                : windowItemsWithExtras,
+            trailing: trailingIndicators,
+            side: config.pinnedAppsSide
         )
-        currentItems = {
-            let items = placeSystemIndicatorsAfterPinnedApps && !systemIndicatorsInFreeFlow
-                ? composed.items + systemIndicatorItems
-                : composed.items
-            guard systemIndicatorsInFreeFlow else { return items }
-            return Self.applyPreferredItemOrder(items, preferred: userState.taskbarItemOrder)
-        }()
-        pinnedBundleIdsByDisplay = composed.pinnedBundleIdsByDisplay
+        pinnedBundleIdsByDisplay = pinsByDisplay.mapValues { Set($0.map(\.bundleId)) }
         let itemBackgroundColorsByDisplay = presentationBackgroundColorsByDisplay(displayIds: displayIds)
 
         let expandedSidebarDisplays: Set<CGDirectDisplayID> = {
@@ -2041,6 +2029,8 @@ final class EventLoop {
                 lastBarViewDataSnapshotByDisplay[displayId] = barViewSnapshot
             }
             lastBarViewIdentityByDisplay[displayId] = barViewID
+            panel.barView.pinLabelsAvailable = config.taskbarPosition.isHorizontal && !config.iconsOnly
+            panel.barView.hasSeveralBars = displayIds.count > 1
             panel.barView.onItemClicked = { [weak self] index, button in
                 self?.handleClick(displayId: displayId, index: index, button: button)
             }
@@ -2252,7 +2242,7 @@ final class EventLoop {
         switch button {
         case .left:
             switch item {
-            case .window(let id, let bundleId, _, _, let isHidden, let isMinimized, _):
+            case .window(let id, let bundleId, _, _, let isHidden, let isMinimized, _, _):
                 if isHidden {
                     AccessibilityService.unhideApp(bundleId: bundleId)
                 } else if isMinimized {
@@ -2297,7 +2287,7 @@ final class EventLoop {
                         AccessibilityService.focusWindow(windowId: id.raw)
                     }
                 }
-            case .appGroup(let bundleId, _, _, let windows, let isHidden, let isMinimized, _):
+            case .appGroup(let bundleId, _, _, let windows, let isHidden, let isMinimized, _, _):
                 if isHidden {
                     AccessibilityService.unhideApp(bundleId: bundleId)
                 } else if isMinimized {
@@ -2339,7 +2329,8 @@ final class EventLoop {
                     itemIndex: index,
                     windowIds: windows.map(\.raw)
                 )
-            case .pinnedApp(let bundleId, _):
+            case .pinnedApp(let bundleId, _, _):
+                // Like the Dock: launches, or brings the running app forward.
                 AccessibilityService.launchApp(bundleId: bundleId)
             case .launcher:
                 handleLauncherClick()
@@ -2372,7 +2363,7 @@ final class EventLoop {
             }
 
         case .middle:
-            if case .window(let id, _, _, _, _, _, _) = item {
+            if case .window(let id, _, _, _, _, _, _, _) = item {
                 guard ensureAccessibilityTrusted() else { return }
                 closeWindowOptimistically(windowId: id.raw)
                 return
@@ -2786,6 +2777,15 @@ final class EventLoop {
             return
         }
 
+        if panelItems[from].isPin {
+            if let uuid = displayUUID(displayId), config.pinnedAppOrder[uuid] != plan.pinnedOrder {
+                config.pinnedAppOrder[uuid] = plan.pinnedOrder
+                config.save()
+            }
+            renderUI()
+            return
+        }
+
         if let systemIndicatorOrder {
             userState.updateSystemIndicatorOrder(systemIndicatorOrder)
         }
@@ -2797,7 +2797,6 @@ final class EventLoop {
         if !plan.appOrder.isEmpty {
             userState.updateOrder(plan.appOrder)
         }
-        applyPinnedReorder(plan.pinnedOrder)
         if config.systemIndicatorPlacement == .free, !plan.itemOrder.isEmpty {
             userState.updateTaskbarItemOrder(plan.itemOrder)
         }
@@ -2839,11 +2838,11 @@ final class EventLoop {
 
         let groupsById = Dictionary(uniqueKeysWithValues: tabGroups.map { ($0.id, $0.windowIds) })
         return VisibleReorderPlan(
-            windowOrder: reordered.flatMap { representedWindowIds(for: $0, tabGroupsById: groupsById) },
+            // Pinned windows first, so a pin finds the same window after a relaunch.
+            windowOrder: (reordered.filter(\.isPin) + reordered.filter { !$0.isPin }).flatMap { representedWindowIds(for: $0, tabGroupsById: groupsById) },
             appOrder: deduped(reordered.compactMap(reorderBundleId(for:))),
             pinnedOrder: deduped(reordered.compactMap { item in
-                if case .pinnedApp(let bundleId, _) = item { return bundleId }
-                return nil
+                item.isPin ? item.bundleId : nil
             }),
             itemOrder: deduped(reordered.compactMap(reorderItemIdentity(for:)))
         )
@@ -2854,9 +2853,9 @@ final class EventLoop {
         tabGroupsById: [String: [UInt32]]
     ) -> [UInt32] {
         switch item {
-        case .window(let id, _, _, _, _, _, _):
+        case .window(let id, _, _, _, _, _, _, _):
             return [id.raw]
-        case .appGroup(_, _, _, let windows, _, _, _):
+        case .appGroup(_, _, _, let windows, _, _, _, _):
             return windows.map(\.raw)
         case .tabGroup(let id, _, _, _, _, _, _, _):
             return tabGroupsById[id] ?? []
@@ -2869,9 +2868,9 @@ final class EventLoop {
 
     private nonisolated static func reorderBundleId(for item: TaskbarItem) -> String? {
         switch item {
-        case .window(_, let bundleId, _, _, _, _, _),
-             .appGroup(let bundleId, _, _, _, _, _, _),
-             .pinnedApp(let bundleId, _),
+        case .window(_, let bundleId, _, _, _, _, _, _),
+             .appGroup(let bundleId, _, _, _, _, _, _, _),
+             .pinnedApp(let bundleId, _, _),
              .tabGroup(_, let bundleId, _, _, _, _, _, _):
             return bundleId
         case .windowOverflow, .launcher, .pluginTile, .customSpacer, .customText, .customLink, .customFolder:
@@ -2881,11 +2880,11 @@ final class EventLoop {
 
     private nonisolated static func reorderItemIdentity(for item: TaskbarItem) -> String? {
         switch item {
-        case .window(let id, _, _, _, _, _, _):
+        case .window(let id, _, _, _, _, _, _, _):
             return "window:\(id.raw)"
-        case .appGroup(let bundleId, _, _, _, _, _, let screenId):
+        case .appGroup(let bundleId, _, _, _, _, _, let screenId, _):
             return "app-group:\(screenId):\(bundleId)"
-        case .pinnedApp(let bundleId, let screenId):
+        case .pinnedApp(let bundleId, let screenId, _):
             return "pinned:\(screenId):\(bundleId)"
         case .launcher(let screenId):
             return "launcher:\(screenId)"
@@ -3004,13 +3003,66 @@ final class EventLoop {
             .map(\.element)
     }
 
-    private func applyPinnedReorder(_ pinnedOrder: [String]) {
-        guard !pinnedOrder.isEmpty else { return }
+    // MARK: - Pinned apps
 
-        let reordered = Self.preferredStringOrder(current: config.pinnedApps, preferred: pinnedOrder)
-        guard reordered != config.pinnedApps else { return }
-        config.pinnedApps = reordered
-        config.save()
+    private func displayUUID(_ id: CGDirectDisplayID) -> String? {
+        if let known = displayUUIDs[id] { return known }
+        guard let uuid = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue(),
+              let text = CFUUIDCreateString(nil, uuid) as String? else { return nil }
+        displayUUIDs[id] = text
+        return text
+    }
+
+    private func pinItems(displayIds: [CGDirectDisplayID]) -> [TaskbarItem] {
+        guard !config.pins.isEmpty else {
+            pinsByDisplay = [:]
+            return []
+        }
+        pinsByDisplay = PinnedAppsComposer.placements(
+            pins: config.pins,
+            order: config.pinnedAppOrder,
+            displays: displayIds.map { .init(id: $0, uuid: displayUUID($0)) },
+            main: CGMainDisplayID()
+        )
+        let running = runningBundleIds ?? Self.runningApps(except: nil)
+        runningBundleIds = running
+        return displayIds.flatMap { id in
+            (pinsByDisplay[id] ?? []).map { pin in
+                .pinnedApp(bundleId: pin.bundleId, screenId: UInt32(id), state: PinState(
+                    name: appName(pin.bundleId), showsLabel: pin.showsLabel,
+                    isRunning: running.contains(pin.bundleId), isOnAllDisplays: pin.allDisplays,
+                    displayId: UInt32(id)
+                ))
+            }
+        }
+    }
+
+    private func appName(_ bundleId: String) -> String {
+        if let known = appNames[bundleId] { return known }
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleId) else { return "" }
+        var name = FileManager.default.displayName(atPath: url.path)
+        if name.hasSuffix(".app") { name.removeLast(4) }
+        appNames[bundleId] = name
+        return name
+    }
+
+    private static func runningApps(except quitPid: pid_t?) -> Set<String> {
+        Set(NSWorkspace.shared.runningApplications.compactMap { app in
+            app.isTerminated || app.processIdentifier == quitPid ? nil : app.bundleIdentifier
+        })
+    }
+
+    /// Updates the running mark when an app without windows opens or quits.
+    private func refreshRunningPins(quitPid: pid_t?) {
+        guard !config.pins.isEmpty else {
+            runningBundleIds = nil
+            return
+        }
+        let running = Self.runningApps(except: quitPid)
+        let pinned = Set(config.pins.map(\.bundleId))
+        let changed = runningBundleIds.map { pinned.intersection($0) != pinned.intersection(running) } ?? true
+        runningBundleIds = running
+        if changed { renderUI() }
     }
 
     // MARK: - Context Action Handling
@@ -3042,7 +3094,7 @@ final class EventLoop {
 
     private func applyWindowPresentationOverrides(to items: [TaskbarItem]) -> [TaskbarItem] {
         items.map { item in
-            guard case .window(let id, let bundleId, _, let appName, let isHidden, let isMinimized, let screenId) = item,
+            guard case .window(let id, let bundleId, _, let appName, let isHidden, let isMinimized, let screenId, _) = item,
                   let key = windowPresentationKeyByWindowId[id.raw],
                   let override = userState.presentationOverride(for: key),
                   let displayTitle = override.title,
@@ -3075,7 +3127,7 @@ final class EventLoop {
             for (index, item) in items.enumerated() {
                 let hex: String?
                 switch item {
-                case .window(let id, _, _, _, _, _, _):
+                case .window(let id, _, _, _, _, _, _, _):
                     if let key = windowPresentationKeyByWindowId[id.raw] {
                         hex = userState.presentationOverride(for: key)?.colorHex
                     } else {
@@ -3108,19 +3160,22 @@ final class EventLoop {
 
         switch action {
         case .close:
-            if case .window(let id, _, _, _, _, _, _) = item {
+            if case .window(let id, _, _, _, _, _, _, _) = item {
                 guard ensureAccessibilityTrusted() else { return }
                 // The regular removal path animates after the window is gone.
                 AccessibilityService.closeWindow(windowId: id.raw)
             }
         case .pin:
-            if !config.pinnedApps.contains(bundleId) {
-                config.pinnedApps.append(bundleId)
-                config.save()
-            }
+            config.pin(bundleId, on: displayUUID(displayId))
+            config.save()
             renderUI()
-        case .unpin:
-            config.pinnedApps.removeAll { $0 == bundleId }
+        case .unpin, .togglePinLabel, .togglePinOnAllDisplays:
+            guard let pin = pinsByDisplay[displayId]?.first(where: { $0.bundleId == bundleId }) else { return }
+            switch action {
+            case .togglePinLabel: config.toggleLabel(of: pin)
+            case .togglePinOnAllDisplays: config.toggleAllDisplays(of: pin, from: displayUUID(displayId))
+            default: config.unpin(pin)
+            }
             config.save()
             renderUI()
         case .blacklist:
@@ -3131,44 +3186,44 @@ final class EventLoop {
             renderUI()
 
         case .renameWindow:
-            guard case .window(let id, _, let title, let appName, _, _, _) = item else { return }
+            guard case .window(let id, _, let title, let appName, _, _, _, _) = item else { return }
             renameWindowFlow(windowId: id.raw, fallbackTitle: title, fallbackAppName: appName)
 
         case .setWindowColor:
-            guard case .window(let id, _, _, _, _, _, _) = item else { return }
+            guard case .window(let id, _, _, _, _, _, _, _) = item else { return }
             guard let key = windowPresentationKeyByWindowId[id.raw],
                   let colorHex = PresentationColorPalette.normalizedHex(payload) else { return }
             userState.setWindowColorOverride(key: key, colorHex: colorHex)
             renderUI()
 
         case .resetWindowTitle:
-            guard case .window(let id, _, _, _, _, _, _) = item else { return }
+            guard case .window(let id, _, _, _, _, _, _, _) = item else { return }
             guard let key = windowPresentationKeyByWindowId[id.raw] else { return }
             userState.setWindowTitleOverride(key: key, title: nil)
             renderUI()
 
         case .resetWindowColor:
-            guard case .window(let id, _, _, _, _, _, _) = item else { return }
+            guard case .window(let id, _, _, _, _, _, _, _) = item else { return }
             guard let key = windowPresentationKeyByWindowId[id.raw] else { return }
             userState.setWindowColorOverride(key: key, colorHex: nil)
             renderUI()
 
         case .createTabGroup:
             guard config.windowTabGroupsEnabled else { return }
-            guard case .window(let id, _, _, _, _, _, _) = item else { return }
+            guard case .window(let id, _, _, _, _, _, _, _) = item else { return }
             createTabGroupFlow(displayId: displayId, windowId: id.raw)
 
         case .addToTabGroup:
             guard config.windowTabGroupsEnabled else { return }
             guard let groupId = payload, !groupId.isEmpty else { return }
-            guard case .window(let id, _, _, _, _, _, _) = item else { return }
+            guard case .window(let id, _, _, _, _, _, _, _) = item else { return }
             userState.addWindowToTabGroup(windowId: id.raw, groupId: groupId)
             renderUI()
 
         case .removeFromTabGroup:
             guard config.windowTabGroupsEnabled else { return }
             guard let groupId = payload, !groupId.isEmpty else { return }
-            guard case .window(let id, _, _, _, _, _, _) = item else { return }
+            guard case .window(let id, _, _, _, _, _, _, _) = item else { return }
             userState.removeWindowFromTabGroup(windowId: id.raw, groupId: groupId)
             renderUI()
 
@@ -3252,7 +3307,7 @@ final class EventLoop {
         statsByDisplay.reserveCapacity(displayIds.count)
 
         for item in windowItems {
-            guard case .window(let id, let bundleId, _, _, let isHidden, let isMinimized, let screenId) = item else { continue }
+            guard case .window(let id, let bundleId, _, _, let isHidden, let isMinimized, let screenId, _) = item else { continue }
             guard let groupId = groupIdByWindowId[id.raw] else { continue }
 
             let did = CGDirectDisplayID(screenId)
@@ -3281,7 +3336,7 @@ final class EventLoop {
 
         for item in windowItems {
             switch item {
-            case .window(let id, _, _, _, _, _, let screenId):
+            case .window(let id, _, _, _, _, _, let screenId, _):
                 if let groupId = groupIdByWindowId[id.raw] {
                     let did = CGDirectDisplayID(screenId)
                     guard let stats = statsByDisplay[did]?[groupId], stats.count > 0 else {
@@ -3399,7 +3454,7 @@ final class EventLoop {
         guard sourceIndex >= 0, sourceIndex < items.count else { return false }
         guard dropIndex >= 0, dropIndex < items.count else { return false }
 
-        guard case .window(let windowId, _, _, _, _, _, _) = items[sourceIndex] else { return false }
+        guard case .window(let windowId, _, _, _, _, _, _, _) = items[sourceIndex] else { return false }
         guard case .tabGroup(let groupId, _, _, _, _, _, _, _) = items[dropIndex] else { return false }
 
         // Stop any pending hover expand for this display.
@@ -4686,7 +4741,7 @@ final class EventLoop {
         // other items should update the same chooser (Windows behavior) to avoid
         // "stacked" popups.
         switch items[hoverIndex] {
-        case .appGroup(let bundleId, _, _, let windows, _, _, _):
+        case .appGroup(let bundleId, _, _, let windows, _, _, _, _):
             previewHoveredWindowIdByDisplay.removeValue(forKey: displayId)
             let key = "app:\(bundleId)"
             groupPreviewHoveredKeyByDisplay[displayId] = key
@@ -4809,7 +4864,7 @@ final class EventLoop {
 
         let hoveredWindow: (id: UInt32, isHidden: Bool, isMinimized: Bool)?
         switch items[hoverIndex] {
-        case .window(let id, _, _, _, let isHidden, let isMinimized, _):
+        case .window(let id, _, _, _, let isHidden, let isMinimized, _, _):
             hoveredWindow = (id: id.raw, isHidden: isHidden, isMinimized: isMinimized)
         default:
             hoveredWindow = nil
@@ -6417,6 +6472,7 @@ final class EventLoop {
         let activeDisplayIds = Set(panelManager.allDisplayIds)
         cachedCurrentSpaceInfoByDisplay = cachedCurrentSpaceInfoByDisplay.filter { activeDisplayIds.contains($0.key) }
         pinnedBundleIdsByDisplay = pinnedBundleIdsByDisplay.filter { activeDisplayIds.contains($0.key) }
+        displayUUIDs.removeAll()
         sidebarRevealUntilByDisplay = sidebarRevealUntilByDisplay.filter { activeDisplayIds.contains($0.key) }
         sidebarPresentationByDisplay = sidebarPresentationByDisplay.filter { activeDisplayIds.contains($0.key) }
         fullscreenRevealUntilByDisplay = fullscreenRevealUntilByDisplay.filter { activeDisplayIds.contains($0.key) }
@@ -6790,7 +6846,7 @@ final class EventLoop {
                 var windowId: UInt32? = nil
                 var title: String? = nil
                 switch item {
-                case .window(let id, _, let t, _, _, _, _):
+                case .window(let id, _, let t, _, _, _, _, _):
                     kind = "window"
                     windowId = id.raw
                     title = t
@@ -6826,13 +6882,13 @@ final class EventLoop {
 
                 let accessibilityId: String
                 switch item {
-                case .window(let id, _, _, _, _, _, _):
+                case .window(let id, _, _, _, _, _, _, _):
                     accessibilityId = "liquidbar.item.window.\(id.raw)"
-                case .appGroup(let bundleId, _, _, _, _, _, _):
+                case .appGroup(let bundleId, _, _, _, _, _, _, _):
                     accessibilityId = "liquidbar.item.group.\(bundleId)"
                 case .windowOverflow:
                     accessibilityId = "liquidbar.item.window-overflow"
-                case .pinnedApp(let bundleId, _):
+                case .pinnedApp(let bundleId, _, _):
                     accessibilityId = "liquidbar.item.pinned.\(bundleId)"
                 case .launcher:
                     accessibilityId = "liquidbar.item.launcher"

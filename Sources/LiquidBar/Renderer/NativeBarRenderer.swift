@@ -179,8 +179,7 @@ enum LayoutConstants {
     static let groupBadgeRightInset: Float = 2
     static let groupBadgeYOffset: Float = 0
     static let groupCompoundHorizontalPadding: Float = 7
-    static let pinIndicatorWidth: Float = 16
-    static let pinIndicatorHeight: Float = 2.5
+    static let runningDotSize: Float = 3
     static let dragThreshold: Float = 6
 }
 
@@ -511,7 +510,8 @@ final class NativeBarRenderer {
         guard let layouts = itemLayouts[displayId],
               sourceIndex >= 0,
               sourceIndex < layouts.count else { return }
-        if let partition = partitionIndex[displayId], sourceIndex >= partition { return }
+        if let partition = partitionIndex[displayId], sourceIndex >= partition,
+           panelItems[displayId]?[sourceIndex].isPin != true { return }
 
         var anim = DragAnimation(
             sourceIndex: sourceIndex,
@@ -532,7 +532,9 @@ final class NativeBarRenderer {
     func updateDragCursor(cursorX: Float, insertionIndex: Int, displayId: CGDirectDisplayID) {
         guard var anim = dragAnimations[displayId] else { return }
         anim.cursorX = cursorX
-        anim.insertionIndex = partitionIndex[displayId].map { min(insertionIndex, $0) } ?? insertionIndex
+        let movesPin = panelItems[displayId].map { $0.indices.contains(anim.sourceIndex) && $0[anim.sourceIndex].isPin } ?? false
+        anim.insertionIndex = movesPin ? insertionIndex
+            : partitionIndex[displayId].map { min(insertionIndex, $0) } ?? insertionIndex
         if let layouts = itemLayouts[displayId] {
             computeGapTargets(&anim, layouts: layouts, displayId: displayId)
         }
@@ -700,7 +702,8 @@ final class NativeBarRenderer {
             let rect = rects[index]
             let metricVisual = systemIndicatorVisual(for: item, visuals: systemIndicatorVisuals)
             let collapseForIconsOnly = displayIconsOnly && metricVisual == nil
-            let forceIconOnlyForCollapsedPartition = metricVisual == nil &&
+            let hidesPinLabel = item.hidesPinLabel && position.isHorizontal
+            let forceIconOnlyForCollapsedPartition = metricVisual == nil && !item.isPin &&
                 (partitionIndex[displayId] != nil && index >= partitionIndex[displayId]!)
             let collapseForOverflow = shouldCollapseTitleForOverflow(
                 item: item,
@@ -710,7 +713,7 @@ final class NativeBarRenderer {
                 iconSize: iconSize,
                 systemIndicatorVisuals: systemIndicatorVisuals
             )
-            let title = item.displayTitle(iconsOnly: collapseForIconsOnly || forceIconOnlyForCollapsedPartition || collapseForOverflow)
+            let title = item.displayTitle(iconsOnly: collapseForIconsOnly || forceIconOnlyForCollapsedPartition || collapseForOverflow || hidesPinLabel)
             let alpha: Float = item.isDimmed ? 0.5 : 1.0
             let effectiveIconKey = metricVisual?.iconKey ?? item.iconKey
             let icon: NSImage? = effectiveIconKey.flatMap { iconCache.getIcon(bundleId: $0) }
@@ -944,24 +947,18 @@ final class NativeBarRenderer {
             )
         }
 
-        if case .pinnedApp = item {
-            let pinRect: NSRect
-            if config.taskbarPosition.isVertical {
-                let w = CGFloat(LayoutConstants.pinIndicatorHeight)
-                let h = CGFloat(LayoutConstants.pinIndicatorWidth)
-                let x = config.taskbarPosition.isLeft ? rect.maxX - w - 2 : rect.minX + 2
-                pinRect = NSRect(x: x, y: rect.minY + (rect.height - h) / 2, width: w, height: h)
-            } else {
-                let w = CGFloat(LayoutConstants.pinIndicatorWidth)
-                let h = CGFloat(LayoutConstants.pinIndicatorHeight)
-                pinRect = NSRect(x: rect.minX + (rect.width - w) / 2, y: rect.maxY - h - 2, width: w, height: h)
-            }
-            decorations.append(NativeDecoration(kind: .pin, rect: pinRect, cornerRadius: min(pinRect.width, pinRect.height) / 2, color: NSColor(calibratedRed: 0.4, green: 0.6, blue: 1.0, alpha: 1), alpha: 0.8, visualDepth: config.visualDepth))
+        if item.pin?.isRunning == true {
+            let size = CGFloat(LayoutConstants.runningDotSize)
+            let origin = config.taskbarPosition.isVertical
+                ? NSPoint(x: config.taskbarPosition.isLeft ? rect.maxX - size - 1 : rect.minX + 1, y: rect.midY - size / 2)
+                : NSPoint(x: iconRect.midX - size / 2, y: rect.maxY - size - 1)
+            decorations.append(NativeDecoration(kind: .pin, rect: NSRect(origin: origin, size: NSSize(width: size, height: size)),
+                                                cornerRadius: size / 2, color: .white, alpha: 0.75, visualDepth: config.visualDepth))
         }
 
         if !config.taskbarPosition.isVertical,
            config.groupByApp,
-           case .appGroup(_, _, let windowCount, _, _, _, _) = item,
+           case .appGroup(_, _, let windowCount, _, _, _, _, _) = item,
            windowCount > 1 {
             let plateCount = min(windowCount, StackTokens.maxVisiblePlates)
             let baseOffset = config.appGroupStackGeometry == .strong ? StackTokens.plateOffsetXStrong : StackTokens.plateOffsetXSubtle
@@ -1039,7 +1036,7 @@ final class NativeBarRenderer {
         if !config.taskbarPosition.isVertical,
            config.appGroupCountBadgeInIconsOnly,
            title.isEmpty,
-           case .appGroup(_, _, let windowCount, _, _, _, _) = item,
+           case .appGroup(_, _, let windowCount, _, _, _, _, _) = item,
            windowCount > 1 {
             let metrics = appGroupBadgeMetrics(
                 windowCount: windowCount,
@@ -1517,7 +1514,8 @@ final class NativeBarRenderer {
         fallback: Float
     ) -> Float {
         let indicatorIndices = cornerAffixedSystemIndicatorIndices(displayId: displayId)
-        guard indicatorIndices.contains(sourceIndex),
+        let hasPins = panelItems[displayId]?.contains(where: \.isPin) ?? false
+        guard indicatorIndices.contains(sourceIndex) || hasPins,
               !participants.isEmpty else {
             return fallback
         }
@@ -1531,12 +1529,21 @@ final class NativeBarRenderer {
     ) -> [Int] {
         let allIndices = Array(layouts.indices)
         let indicatorIndices = cornerAffixedSystemIndicatorIndices(displayId: displayId)
-        guard !indicatorIndices.isEmpty else { return allIndices }
-
         if indicatorIndices.contains(sourceIndex) {
             return allIndices.filter { indicatorIndices.contains($0) }
         }
-        return allIndices.filter { !indicatorIndices.contains($0) }
+        let lane = Self.dragLane(of: sourceIndex, items: panelItems[displayId] ?? []) ?? 0..<layouts.count
+        return allIndices.filter { lane.contains($0) && !indicatorIndices.contains($0) }
+    }
+
+    /// Items an item can be dragged among: pins stay with pins, and everything else stays
+    /// on its own side of them. Nil when the bar has no pins.
+    nonisolated static func dragLane(of source: Int, items: [TaskbarItem]) -> Range<Int>? {
+        guard items.indices.contains(source), let first = items.firstIndex(where: \.isPin),
+              let last = items.lastIndex(where: \.isPin) else { return nil }
+        if source < first { return 0..<first }
+        if source > last { return (last + 1)..<items.count }
+        return first..<(last + 1)
     }
 
     private func dragInsertionSlot(
@@ -1617,7 +1624,16 @@ final class NativeBarRenderer {
         let iconSize = Float(config.iconSize)
         let iconsOnly = config.iconsOnly || config.taskbarPosition.isVertical
         let uniformSizing = config.itemSizing == .uniform
-        let uniformWidth = computeUniformItemWidth(config: config, primaryLength: primaryLength, count: items.count)
+        // Pins have their own width, so they must not narrow the windows' share.
+        let pinCount = items.reduce(0) { $0 + ($1.isPin ? 1 : 0) }
+        let pinWidths = pinCount == 0 ? [] : items.map { item -> Float in
+            guard item.isPin else { return 0 }
+            // The same width whether the app is closed, open or renames its window.
+            return iconsOnly || item.hidesPinLabel
+                ? max(LayoutConstants.minItemWidth, iconSize + 20) : Float(config.maxItemWidth)
+        }
+        let pinSpace = pinWidths.reduce(0, +) + Float(pinCount) * LayoutConstants.itemSpacing
+        let uniformWidth = computeUniformItemWidth(config: config, primaryLength: primaryLength - pinSpace, count: items.count - pinCount)
         let systemIndicatorTileWidth = metricClusterTileWidth(
             items: items,
             config: config,
@@ -1631,8 +1647,8 @@ final class NativeBarRenderer {
             includesProviderIcon: true
         )
         let shouldCollapse: (TaskbarItem) -> Bool = { item in
-            (item.isHidden && config.showHiddenApps && config.hiddenWindowMode == .collapsedRight)
-                || (item.isMinimized && config.showMinimizedWindows && config.minimizedWindowMode == .collapsedRight)
+            !item.isPin && ((item.isHidden && config.showHiddenApps && config.hiddenWindowMode == .collapsedRight)
+                || (item.isMinimized && config.showMinimizedWindows && config.minimizedWindowMode == .collapsedRight))
         }
         let pIndex = items.firstIndex(where: shouldCollapse)
         if let displayId {
@@ -1676,7 +1692,7 @@ final class NativeBarRenderer {
             let alwaysIconOnly = shouldAlwaysUseIconOnlyLayout(item)
             let metricVisual = systemIndicatorVisual(for: item, visuals: systemIndicatorVisuals)
             let isSystemIndicator = isSystemIndicatorItem(item, visuals: systemIndicatorVisuals)
-            let forceIconOnly = metricVisual == nil && pIndex != nil && index >= pIndex!
+            let forceIconOnly = metricVisual == nil && !item.isPin && pIndex != nil && index >= pIndex!
             let collapseForIconsOnly = iconsOnly && metricVisual == nil
             let title = item.displayTitle(iconsOnly: collapseForIconsOnly || forceIconOnly || tabbedCollapse || alwaysIconOnly)
             let width: Float
@@ -1686,6 +1702,8 @@ final class NativeBarRenderer {
                 width = hasInlineProviderIcon
                     ? inlineBrandedSystemIndicatorTileWidth
                     : systemIndicatorTileWidth
+            } else if item.isPin {
+                width = pinWidths[index]
             } else if case .customText(let id, let text, _) = item, id.hasPrefix("workspace.") {
                 width = computeAutoWidthNoIcon(config: config, title: text, fontSize: Float(config.fontSize), minimumWidth: 54)
             } else if forceIconOnly || iconsOnly || tabbedCollapse || alwaysIconOnly {
@@ -1766,11 +1784,34 @@ final class NativeBarRenderer {
             )
         }
 
+        if config.pinnedAppsSide == .right, pinCount > 0, !(config.iconsOnly && config.centerItems) {
+            anchorPinsAtEnd(&layouts, items: items, config: config, primaryLength: primaryLength,
+                            indicatorsInCorner: cornerAffixedIndicators, visuals: systemIndicatorVisuals)
+        }
+
         if let displayId {
             if let sepX { separatorX[displayId] = sepX } else { separatorX.removeValue(forKey: displayId) }
         }
 
         return layouts
+    }
+
+    /// Moves the pins, and anything after them, against the far end of the bar or the
+    /// readings in its corner. On a full bar they are already there.
+    private func anchorPinsAtEnd(
+        _ layouts: inout [(x: Float, width: Float)], items: [TaskbarItem], config: Config, primaryLength: Float,
+        indicatorsInCorner: Bool, visuals: [String: SystemIndicatorVisual]
+    ) {
+        guard let first = items.firstIndex(where: \.isPin) else { return }
+        let corner = indicatorsInCorner
+            ? items.indices.filter { isSystemIndicatorItem(items[$0], visuals: visuals) } : []
+        var end = primaryLength - layoutLeftMargin(config: config)
+        if config.systemIndicatorPlacement == .rightCorner, let start = corner.map({ layouts[$0].x }).min() {
+            end = start - LayoutConstants.itemSpacing
+        }
+        let moving = items.indices.filter { $0 >= first && !corner.contains($0) }
+        guard let last = moving.map({ layouts[$0].x + layouts[$0].width }).max(), last < end else { return }
+        for index in moving { layouts[index].x += end - last }
     }
 
     private func systemIndicatorVisual(
@@ -2121,7 +2162,7 @@ final class NativeBarRenderer {
             return max(base, clusterWidth + LayoutConstants.groupCompoundHorizontalPadding * 2)
         }
         guard config.groupByApp,
-              case .appGroup(_, _, let windowCount, _, _, _, _) = item,
+              case .appGroup(_, _, let windowCount, _, _, _, _, _) = item,
               windowCount > 1 else {
             return base
         }
@@ -2170,7 +2211,7 @@ final class NativeBarRenderer {
             } else if title.isEmpty,
                config.groupByApp,
                config.appGroupCountBadgeInIconsOnly,
-               case .appGroup(_, _, let windowCount, _, _, _, _) = item,
+               case .appGroup(_, _, let windowCount, _, _, _, _, _) = item,
                windowCount > 1 {
                 let clusterWidth = CGFloat(appGroupIconOnlyClusterWidth(
                     windowCount: windowCount,
@@ -2606,11 +2647,11 @@ final class NativeBarRenderer {
         }
         if let wid = focus.windowId, wid != 0 {
             if let idx = items.firstIndex(where: {
-                if case .window(let id, _, _, _, _, _, _) = $0 { return id.raw == wid }
+                if case .window(let id, _, _, _, _, _, _, _) = $0 { return id.raw == wid }
                 return false
             }) { return idx }
             if let idx = items.firstIndex(where: {
-                if case .appGroup(_, _, _, let windows, _, _, _) = $0 {
+                if case .appGroup(_, _, _, let windows, _, _, _, _) = $0 {
                     return windows.contains(where: { $0.raw == wid })
                 }
                 return false
@@ -2625,7 +2666,7 @@ final class NativeBarRenderer {
         if let bid = focus.bundleId, !bid.isEmpty {
             let matches = items.enumerated().compactMap { index, item -> Int? in
                 switch item {
-                case .window(_, let bundleId, _, _, _, _, _), .appGroup(let bundleId, _, _, _, _, _, _):
+                case .window(_, let bundleId, _, _, _, _, _, _), .appGroup(let bundleId, _, _, _, _, _, _, _):
                     return bundleId == bid ? index : nil
                 case .tabGroup(_, let representativeBundleId, _, _, _, _, _, _):
                     return representativeBundleId == bid ? index : nil
@@ -2655,11 +2696,12 @@ final class NativeBarRenderer {
     }
 
     private static func identity(for item: TaskbarItem, index: Int) -> String {
+        if let pin = item.pinIdentity { return pin }
         switch item {
-        case .window(let id, _, _, _, _, _, _): return "window-\(id.raw)"
-        case .appGroup(let bundleId, _, _, _, _, _, let screenId): return "group-\(bundleId)-\(screenId)"
+        case .window(let id, _, _, _, _, _, _, _): return "window-\(id.raw)"
+        case .appGroup(let bundleId, _, _, _, _, _, let screenId, _): return "group-\(bundleId)-\(screenId)"
         case .windowOverflow(_, let screenId): return "overflow-\(screenId)"
-        case .pinnedApp(let bundleId, let screenId): return "pin-\(bundleId)-\(screenId)"
+        case .pinnedApp(let bundleId, let screenId, _): return "pin-\(bundleId)-\(screenId)"
         case .launcher(let screenId): return "launcher-\(screenId)"
         case .pluginTile(let id, _, _, _, _, _): return "plugin-\(id)"
         case .tabGroup(let id, _, _, _, _, _, _, _): return "tab-\(id)"
@@ -2675,7 +2717,8 @@ final class NativeBarRenderer {
         hasher.combine(items.count)
         for item in items {
             switch item {
-            case .window(let id, let bundleId, let title, let appName, let isHidden, let isMinimized, let screenId):
+            case .window(let id, let bundleId, let title, let appName, let isHidden, let isMinimized, let screenId, let pin):
+                hasher.combine(pin)
                 hasher.combine(0)
                 hasher.combine(id.raw)
                 hasher.combine(bundleId)
@@ -2684,7 +2727,8 @@ final class NativeBarRenderer {
                 hasher.combine(isHidden)
                 hasher.combine(isMinimized)
                 hasher.combine(screenId)
-            case .appGroup(let bundleId, let appName, let windowCount, let windows, let isHidden, let isMinimized, let screenId):
+            case .appGroup(let bundleId, let appName, let windowCount, let windows, let isHidden, let isMinimized, let screenId, let pin):
+                hasher.combine(pin)
                 hasher.combine(1)
                 hasher.combine(bundleId)
                 hasher.combine(appName)
@@ -2697,7 +2741,8 @@ final class NativeBarRenderer {
                 hasher.combine(10)
                 for window in windows { hasher.combine(window.raw) }
                 hasher.combine(screenId)
-            case .pinnedApp(let bundleId, let screenId):
+            case .pinnedApp(let bundleId, let screenId, let state):
+                hasher.combine(state)
                 hasher.combine(2)
                 hasher.combine(bundleId)
                 hasher.combine(screenId)

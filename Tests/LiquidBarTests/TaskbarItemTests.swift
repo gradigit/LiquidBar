@@ -75,7 +75,7 @@ struct TaskbarItemTests {
 
         let items = UIRenderer.render(from: store, config: config)
         #expect(items.count == 1)
-        if case .window(let id, _, _, _, _, _, _) = items[0] {
+        if case .window(let id, _, _, _, _, _, _, _) = items[0] {
             #expect(id.raw == 1)
         } else {
             Issue.record("Expected a deduped window item")
@@ -104,7 +104,7 @@ struct TaskbarItemTests {
 
         let items = UIRenderer.render(from: store, config: config)
         let ids = items.compactMap { item -> UInt32? in
-            if case .window(let id, _, _, _, _, _, _) = item {
+            if case .window(let id, _, _, _, _, _, _, _) = item {
                 return id.raw
             }
             return nil
@@ -143,7 +143,7 @@ struct TaskbarItemTests {
         let items = UIRenderer.render(from: store, config: config)
         #expect(items.count == 3)
 
-        if case .appGroup(let bundleId, _, let count, let groupedWindows, _, _, let screenId) = items[0] {
+        if case .appGroup(let bundleId, _, let count, let groupedWindows, _, _, let screenId, _) = items[0] {
             #expect(bundleId == "com.app.Safari")
             #expect(count == 2)
             #expect(groupedWindows.map(\.raw) == [1, 3])
@@ -152,7 +152,7 @@ struct TaskbarItemTests {
             Issue.record("Expected Safari to stay first as the first-seen grouped app")
         }
 
-        if case .window(let id, let bundleId, _, _, _, _, let screenId) = items[1] {
+        if case .window(let id, let bundleId, _, _, _, _, let screenId, _) = items[1] {
             #expect(id.raw == 2)
             #expect(bundleId == "com.app.VSCode")
             #expect(screenId == 1)
@@ -160,7 +160,7 @@ struct TaskbarItemTests {
             Issue.record("Expected VSCode to stay second as the next first-seen app")
         }
 
-        if case .window(let id, let bundleId, _, _, _, _, _) = items[2] {
+        if case .window(let id, let bundleId, _, _, _, _, _, _) = items[2] {
             #expect(id.raw == 4)
             #expect(bundleId == "com.app.Terminal")
         } else {
@@ -183,13 +183,13 @@ struct TaskbarItemTests {
         // Display 0: single Safari window. Display 1: Safari group.
         #expect(items.count == 2)
         #expect(items.contains { it in
-            if case .window(_, let bundleId, _, _, _, _, let screenId) = it {
+            if case .window(_, let bundleId, _, _, _, _, let screenId, _) = it {
                 return bundleId == "com.app.Safari" && screenId == 0
             }
             return false
         })
         #expect(items.contains { it in
-            if case .appGroup(let bundleId, _, let count, _, _, _, let screenId) = it {
+            if case .appGroup(let bundleId, _, let count, _, _, _, let screenId, _) = it {
                 return bundleId == "com.app.Safari" && count == 2 && screenId == 1
             }
             return false
@@ -211,7 +211,7 @@ struct TaskbarItemTests {
         let items = UIRenderer.render(from: store, config: config)
         #expect(items.count == 3)
 
-        if case .appGroup(let bundleId, _, let count, let groupedWindows, _, _, let screenId) = items[0] {
+        if case .appGroup(let bundleId, _, let count, let groupedWindows, _, _, let screenId, _) = items[0] {
             #expect(bundleId == "com.app.Safari")
             #expect(count == 2)
             #expect(groupedWindows.map(\.raw) == [1, 4])
@@ -220,7 +220,7 @@ struct TaskbarItemTests {
             Issue.record("Expected display-1 Safari group to stay first")
         }
 
-        if case .window(let id, let bundleId, _, _, _, _, let screenId) = items[1] {
+        if case .window(let id, let bundleId, _, _, _, _, let screenId, _) = items[1] {
             #expect(id.raw == 2)
             #expect(bundleId == "com.app.Chrome")
             #expect(screenId == 0)
@@ -228,7 +228,7 @@ struct TaskbarItemTests {
             Issue.record("Expected Chrome display-0 window to stay second")
         }
 
-        if case .window(let id, let bundleId, _, _, _, _, let screenId) = items[2] {
+        if case .window(let id, let bundleId, _, _, _, _, let screenId, _) = items[2] {
             #expect(id.raw == 3)
             #expect(bundleId == "com.app.Safari")
             #expect(screenId == 0)
@@ -251,7 +251,7 @@ struct TaskbarItemTests {
 
         let items = UIRenderer.render(from: store, config: config)
         #expect(items.count == 1)
-        if case .window(_, let bundleId, let title, _, _, _, _) = items[0] {
+        if case .window(_, let bundleId, let title, _, _, _, _, _) = items[0] {
             #expect(bundleId == "com.app.Ghostty")
                 #expect(title == "~/project")
         } else {
@@ -283,7 +283,7 @@ struct TaskbarItemTests {
 
         let items = UIRenderer.render(from: store, config: config)
         #expect(items.count == 1)
-        if case .window(_, let bundleId, _, _, _, _, _) = items[0] {
+        if case .window(_, let bundleId, _, _, _, _, _, _) = items[0] {
             #expect(bundleId == "com.app.Ghostty")
         } else {
             Issue.record("Expected overlap duplicates to collapse to a single window item")
@@ -322,17 +322,13 @@ struct TaskbarItemTests {
         _ = store.update(windows: windows, config: config)
 
         let windowItems = UIRenderer.render(from: store, config: config)
-        let composed = PinnedAppsComposer.compose(
-            windowItems: windowItems,
-            displayIds: [CGDirectDisplayID(0)],
-            pinnedAppsByDisplay: [CGDirectDisplayID(0): ["com.app.Slack"]],
-            windowDisplayMode: .perDisplay
+        let items = PinnedAppsComposer.compose(
+            launchers: [], pins: [.pinnedApp(bundleId: "com.app.Slack", screenId: 0)],
+            items: windowItems, trailing: [], side: .left
         )
-        let items = composed.items
 
-        // Safari + Pinned Slack = 2
         #expect(items.count == 2)
-        if case .pinnedApp(let bundleId, let screenId) = items[1] {
+        if case .pinnedApp(let bundleId, let screenId, _) = items[0] {
             #expect(bundleId == "com.app.Slack")
             #expect(screenId == 0)
         } else {

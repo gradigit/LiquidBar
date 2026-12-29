@@ -185,6 +185,7 @@
 "Pill" = "알약형";
 "Pin to Taskbar" = "작업 표시줄에 고정";
 "Pinned Apps:" = "고정된 앱:";
+"Pinned Apps Side:" = "고정된 앱 위치:";
 "Pinned Left" = "왼쪽 고정";
 "Pinned Right" = "오른쪽 고정";
 "Pink" = "분홍색";
@@ -238,6 +239,7 @@
 "Serious" = "높음";
 "Settings" = "설정";
 "Show Hidden Apps" = "가려진 앱 표시";
+"Show Label" = "이름 표시";
 "Show Minimized Windows" = "최소화된 윈도우 표시";
 "Reveal bar in app full screen" = "앱 전체 화면에서 작업 표시줄 불러오기";
 "Show group count badge" = "그룹 개수 배지 표시";
@@ -246,6 +248,7 @@
 "Show launcher button" = "런처 버튼 표시";
 "Show menu bar icon" = "메뉴 막대 아이콘 표시";
 "Show minimized windows (dimmed)" = "최소화된 윈도우 표시(흐리게)";
+"Show on All Displays" = "모든 디스플레이에 표시";
 "Show system indicators" = "시스템 표시기 표시";
 "Show window previews" = "윈도우 미리보기 표시";
 "Sidebar Default:" = "사이드바 기본 상태:";
