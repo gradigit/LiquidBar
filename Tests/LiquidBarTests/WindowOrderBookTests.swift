@@ -68,6 +68,9 @@ struct WindowOrderBookTests {
         _ = book.followTabs(live: [terminal(1, 1277, 1283, 1380), other], isDesktopSettled: true, now: 0)
         _ = book.followTabs(live: [terminal(2, 1280, 1279, 1374), other], isDesktopSettled: true, now: 1)
         #expect(book.order == [2, 1, 50])
+        // Closing the second tab hides the tab bar.
+        _ = book.followTabs(live: [terminal(1, 1280, 1276, 1344), other], isDesktopSettled: true, now: 5)
+        #expect(book.order == [1, 2, 50])
     }
 
     @Test func otherChangesAreNotTakenForTabs() {

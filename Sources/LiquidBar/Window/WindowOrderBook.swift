@@ -99,11 +99,11 @@ struct WindowOrderBook: Sendable {
     }
 
     /// Terminal fits each tab to whole characters, so tabs of one window can differ by a
-    /// few points.
+    /// few points. The height also changes by a tab bar when the second tab opens or closes.
     private static func isSamePlace(_ a: WindowInfo, _ b: WindowInfo) -> Bool {
         a.monitorId == b.monitorId
             && abs(a.bounds.x - b.bounds.x) <= 8 && abs(a.bounds.y - b.bounds.y) <= 8
-            && abs(a.bounds.width - b.bounds.width) <= 24 && abs(a.bounds.height - b.bounds.height) <= 24
+            && abs(a.bounds.width - b.bounds.width) <= 24 && abs(a.bounds.height - b.bounds.height) <= 48
     }
 
     /// Updates the order for one poll.
