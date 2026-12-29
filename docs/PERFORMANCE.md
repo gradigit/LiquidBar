@@ -207,6 +207,55 @@ frames, compare frame log count explicitly:
 For soak-style investigations where the worst interval should also be a
 relative regression gate, add `--compare-worst`.
 
+## Windowless before-and-after comparison
+
+Run this from the checkout containing the candidate. The reference below
+is the 2.2.1 source tree. Both versions must support the replay entry
+points. Use the same reference for repeat runs.
+
+```fish
+cd (git rev-parse --show-toplevel)
+python3 scripts/compare_replay.py --base v2.2.1 --pairs 12 --live --paced
+./scripts/check_headless.sh --windowless
+```
+
+The comparator freezes the two source trees, builds optimized Swift console
+programs, checks deterministic fixture output, then alternates A/B and B/A.
+It never installs or launches an app bundle. The console programs have separate
+profiles, use no AX requests, and create views in memory without opening
+windows, capturing images, or sending input. The checks script's
+`--windowless` option exits before the panel and image checks.
+
+- Omit both optional flags for synthetic fixtures only. The three-display
+  cases use 19 windows, one pin and four indicators. The two usage providers
+  supply preformatted tooltips, as they do in the app. Cases cover repeated
+  readings, changing readings, unchanged content, no indicators, automatic
+  widths and overflow. The automatic-width cases include stable titles,
+  one rename per update, all titles changing, and 48 windows on a narrow
+  bar. First render starts after view construction.
+- `--live` requires a logged-in desktop. It checks visible IDs between two
+  reference reads, compares surfaces and owners on the same window list,
+  and checks both parsers and rankings on one process sample. Process names
+  and window data stay in memory. Separate timed samples query the current
+  desktop, which can change between runs.
+- `--paced` adds ambient/A/B/B/A/ambient blocks. Each four-second replay after
+  warm-up makes 40 visibility queries, 8 on-screen enumerations, 4 all-Space
+  observer inventories and 4 synthetic bar updates. Active wall time excludes
+  the deliberate waits. The mix is a repeatable stress test.
+
+Use the printed run folder under `build/artifacts/perf`. The JSON summary
+reports medians, paired ratios and how often B used less time. Timings are in
+microseconds per operation or per paced batch. Total CPU includes child
+processes. Peak RSS is for the console process. The separate host counters
+include any already-running copy of LiquidBar. They are affected by all
+desktop activity. For another pass, use `--binaries <run>/A <run>/B` in
+place of the reference argument. Keep the original run directory with its
+source hashes. New runs using those binaries record their binary hashes.
+
+This measures the work before screen presentation. Visible close latency,
+actual launches, idle CPU, battery use, Accessibility replies and thumbnail
+capture still need separate app-level measurement.
+
 ## Host-Impact A/B
 
 Add a host-impact pass whenever a change can alter inventory frequency,
@@ -242,6 +291,11 @@ stores no frames. Compare the resulting samples.jsonl and summary.json
 under build/artifacts/perf. A missing process metric is unavailable.
 Use `scripts/check_scope_view.sh --live` for the inspector and add
 `--apps --details` to exercise the optional samplers and app icons.
+
+A preview needs the window's entry from ScreenCaptureKit. For a window on screen LiquidBar
+lists only on-screen windows, and lists every window for the rest or when the short list
+lacks it. Use the optimized checks binary with `--capture-latency --hidden` to time a first
+preview, a repeat and an off-screen window. It captures only the installed bar's windows.
 
 For thumbnail investigations, compare cold and warm phases separately. A cache
 hit should not call `SCScreenshotManager.captureScreenshot`; a miss can involve both

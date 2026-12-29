@@ -179,10 +179,7 @@ final class AccessibilityService {
     }
 
     private static func frontmostOnScreenWindowCandidate() -> (pid: pid_t, windowId: UInt32)? {
-        guard let windowList = CGWindowListCopyWindowInfo(
-            [.optionOnScreenOnly, .excludeDesktopElements],
-            kCGNullWindowID
-        ) as? [[CFString: Any]] else { return nil }
+        guard let windowList = WindowServerSurface.rows([.optionOnScreenOnly, .excludeDesktopElements]) else { return nil }
 
         guard let surface = WindowServerSurface.firstNormalWindow(
             in: windowList, ownPid: getpid(), ownWindows: { ownAppSwitcherWindowIds() }
@@ -525,16 +522,14 @@ final class AccessibilityService {
     /// Moves and resizes windows that sit under a bar. Returns false when the pass
     /// stopped early to keep the main thread responsive, so the caller retries soon.
     @discardableResult
-    static func adjustWindowsForTaskbar(panels: [PanelInfo], windowList providedWindowList: [[CFString: Any]]? = nil) -> Bool {
+    static func adjustWindowsForTaskbar(panels: [PanelInfo], windowList providedWindowList: [WindowServerRow]? = nil) -> Bool {
         guard !MouseTracker.isUserDragActive else { return true }
         guard !DisplayReconfigurationGate.shared.isSuppressed() else { return true }
         guard !panels.isEmpty else { return true }
         let passStart = CFAbsoluteTimeGetCurrent()
 
-        guard let windowList = providedWindowList ?? (CGWindowListCopyWindowInfo(
-            [.optionOnScreenOnly, .excludeDesktopElements],
-            kCGNullWindowID
-        ) as? [[CFString: Any]]) else { return true }
+        guard let windowList = providedWindowList
+            ?? WindowServerSurface.rows([.optionOnScreenOnly, .excludeDesktopElements]) else { return true }
 
         let now = CFAbsoluteTimeGetCurrent()
         if !recentAdjustments.isEmpty {
@@ -791,10 +786,7 @@ final class AccessibilityService {
         displayUUIDByDisplayId: [CGDirectDisplayID: String],
         displayBoundsByUUID: [String: CGRect]
     ) -> [RestorableWindowSnapshot] {
-        guard let windowList = CGWindowListCopyWindowInfo(
-            [.optionOnScreenOnly, .excludeDesktopElements],
-            kCGNullWindowID
-        ) as? [[CFString: Any]] else { return [] }
+        guard let windowList = WindowServerSurface.rows([.optionOnScreenOnly, .excludeDesktopElements]) else { return [] }
 
         let activeDisplayBounds = activeDisplayBoundsById()
         guard !activeDisplayBounds.isEmpty else { return [] }
@@ -1229,10 +1221,7 @@ final class AccessibilityService {
     }
 
     private static func makeRestorableWindowCatalog() -> RestorableWindowCatalog {
-        guard let windowList = CGWindowListCopyWindowInfo(
-            [.optionOnScreenOnly, .excludeDesktopElements],
-            kCGNullWindowID
-        ) as? [[CFString: Any]] else {
+        guard let windowList = WindowServerSurface.rows([.optionOnScreenOnly, .excludeDesktopElements]) else {
             return RestorableWindowCatalog(
                 byWindowKey: [:],
                 uniqueByTitleKey: [:],
@@ -1286,10 +1275,7 @@ final class AccessibilityService {
     }
 
     nonisolated private static func findCGWindow(windowId: UInt32) -> (pid_t, CGRect, String)? {
-        guard let windowList = CGWindowListCopyWindowInfo(
-            [.optionOnScreenOnly, .excludeDesktopElements],
-            kCGNullWindowID
-        ) as? [[CFString: Any]] else { return nil }
+        guard let windowList = WindowServerSurface.rows([.optionOnScreenOnly, .excludeDesktopElements]) else { return nil }
 
         guard let surface = WindowServerSurface.find(windowId, in: windowList) else { return nil }
         return (surface.pid, surface.frame, surface.title)
@@ -1297,10 +1283,7 @@ final class AccessibilityService {
 
     /// Find a window that may be off-screen (minimized/hidden)
     private static func findCGWindowOffScreen(windowId: UInt32) -> (pid_t, CGRect, String)? {
-        guard let windowList = CGWindowListCopyWindowInfo(
-            [.optionAll, .excludeDesktopElements],
-            kCGNullWindowID
-        ) as? [[CFString: Any]] else { return nil }
+        guard let windowList = WindowServerSurface.rows([.optionAll, .excludeDesktopElements]) else { return nil }
 
         guard let surface = WindowServerSurface.find(windowId, in: windowList) else { return nil }
         return (surface.pid, surface.frame, surface.title)
@@ -1601,7 +1584,7 @@ final class AccessibilityService {
     }
 
     private static func windowMutationCandidates(
-        from windowList: [[CFString: Any]],
+        from windowList: [WindowServerRow],
         excludingPid excludedPid: pid_t? = nil
     ) -> [WindowMutationCandidate] {
         WindowServerSurface.surfaces(from: windowList).filter { surface in
@@ -2207,10 +2190,7 @@ extension AccessibilityService {
     static func rescueStrandedWindows(placementBoundsByDisplayId: [CGDirectDisplayID: CGRect],
                                       vacated: [CGRect]) -> Int {
         guard AXIsProcessTrusted(), !MouseTracker.isUserDragActive, !vacated.isEmpty else { return 0 }
-        guard let windowList = CGWindowListCopyWindowInfo(
-            [.optionOnScreenOnly, .excludeDesktopElements],
-            kCGNullWindowID
-        ) as? [[CFString: Any]] else { return 0 }
+        guard let windowList = WindowServerSurface.rows([.optionOnScreenOnly, .excludeDesktopElements]) else { return 0 }
         let displayBounds = activeDisplayBoundsById()
         let candidates = windowMutationCandidates(
             from: windowList,

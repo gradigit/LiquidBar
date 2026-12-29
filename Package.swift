@@ -6,10 +6,12 @@ let package = Package(
     defaultLocalization: "en",
     platforms: [.macOS(.v26)],
     targets: [
+        .systemLibrary(name: "CWindowList"),
         .target(name: "LiquidScopeCore"),
         .executableTarget(name: "LiquidScope", dependencies: ["LiquidScopeCore"]),
         .executableTarget(
             name: "LiquidBar",
+            dependencies: ["CWindowList"],
             path: "Sources/LiquidBar",
             resources: [
                 .process("Resources"),

@@ -28,6 +28,7 @@ targets:
         buildPhase: resources
     settings:
       base:
+        SWIFT_INCLUDE_PATHS: "$(inherited) $(SRCROOT)/../../Sources/CWindowList"
         PRODUCT_BUNDLE_IDENTIFIER: com.liquidbar.testhost
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: LiquidBar

@@ -18,7 +18,7 @@ func benchmarkHotPaths() {
         print("median_us \(label) \(samples.sorted()[5])")
     }
     let manager = WindowManager()
-    let rows: [[CFString: Any]] = (1...100).map { id in
+    let rows: [WindowServerRow] = (1...100).map { id in
         [kCGWindowNumber: id, kCGWindowOwnerPID: 1234, kCGWindowLayer: id <= 8 ? 5 : 0,
          kCGWindowBounds: ["X": 0.0, "Y": 0.0, "Width": 800.0, "Height": 600.0]]
     }

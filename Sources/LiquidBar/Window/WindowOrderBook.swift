@@ -80,7 +80,7 @@ struct WindowOrderBook: Sendable {
         for candidate in appeared {
             let window = candidate.window
             let covered = vanished.filter { Self.isSamePlace($0.window, window) }
-            guard covered.count == 1, let slot = order.firstIndex(of: covered[0].window.id.raw) else {
+            guard covered.count == 1, order.contains(covered[0].window.id.raw) else {
                 // Report a change once, not again on every poll while it is remembered.
                 if let other = vanished.first, candidate.at == now || vanished.contains(where: { $0.at == now }) {
                     switches.append(TabSwitch(shown: window.id.raw, hidden: other.window.id.raw, sharesSlot: false))
@@ -88,14 +88,49 @@ struct WindowOrderBook: Sendable {
                 continue
             }
             let hidden = covered[0].window.id.raw, shown = window.id.raw
-            order[slot] = shown
-            order = order.enumerated().filter { $0.offset == slot || $0.element != shown }.map(\.element)
-            order.insert(hidden, at: (order.firstIndex(of: shown) ?? slot) + 1)
+            take(slotOf: hidden, for: shown)
             vanished.removeAll { $0.window.id.raw == hidden }
             switches.append(TabSwitch(shown: shown, hidden: hidden, sharesSlot: true))
         }
         appeared.removeAll { seen in switches.contains { $0.shown == seen.window.id.raw && $0.sharesSlot } }
         return switches
+    }
+
+    /// Follows tabs switched while LiquidBar was closed. Call once, before the first `reconcile`.
+    /// - Parameters:
+    ///   - shownBefore: the windows in view when the order was saved.
+    ///   - covered: those of them that still exist out of view, where they are now.
+    ///
+    /// Another desktop looks the same, so a display counts only when one more of its windows
+    /// was in view then and still is. Anything ambiguous keeps its own slot.
+    mutating func followTabsSwitchedWhileClosed(
+        live: [WindowInfo], shownBefore: Set<UInt32>, covered: [WindowInfo]
+    ) -> [TabSwitch] {
+        let steady = Set(live.filter { shownBefore.contains($0.id.raw) && !$0.isHidden && !$0.isMinimized }.map(\.monitorId))
+        let appeared = live.filter {
+            !shownBefore.contains($0.id.raw) && !$0.isHidden && !$0.isMinimized && steady.contains($0.monitorId)
+        }
+        func slot(_ window: WindowInfo) -> Int { order.firstIndex(of: window.id.raw) ?? .max }
+        func isSame(_ a: WindowInfo, _ b: WindowInfo) -> Bool { a.bundleId == b.bundleId && Self.isSamePlace(a, b) }
+        // Pair first: following one tab moves the slots of the others.
+        var pairs: [(shown: UInt32, hidden: UInt32)] = []
+        for window in appeared {
+            let before = covered.filter { order.contains($0.id.raw) && isSame($0, window) }.sorted { slot($0) < slot($1) }
+            let now = appeared.filter { isSame($0, window) }.sorted { (slot($0), $0.id.raw) < (slot($1), $1.id.raw) }
+            guard before.count == now.count, let index = now.firstIndex(where: { $0.id == window.id }) else { continue }
+            pairs.append((window.id.raw, before[index].id.raw))
+        }
+        guard Set(pairs.map(\.hidden)).count == pairs.count else { return [] }
+        for pair in pairs { take(slotOf: pair.hidden, for: pair.shown) }
+        return pairs.map { TabSwitch(shown: $0.shown, hidden: $0.hidden, sharesSlot: true) }
+    }
+
+    /// Puts `shown` in the slot of `hidden`, which moves to just behind it.
+    private mutating func take(slotOf hidden: UInt32, for shown: UInt32) {
+        guard let slot = order.firstIndex(of: hidden) else { return }
+        order[slot] = shown
+        order = order.enumerated().filter { $0.offset == slot || $0.element != shown }.map(\.element)
+        order.insert(hidden, at: (order.firstIndex(of: shown) ?? slot) + 1)
     }
 
     /// Terminal fits each tab to whole characters, so tabs of one window can differ by a

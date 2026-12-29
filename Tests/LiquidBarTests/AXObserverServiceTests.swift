@@ -6,7 +6,7 @@ import Testing
 struct AXObserverServiceTests {
     @Test func testObservablePidsDedupeAndFilterOwnProcess() {
         let ownPid: pid_t = 100
-        let windows: [[CFString: Any]] = [
+        let windows: [WindowServerRow] = [
             [
                 kCGWindowOwnerPID as CFString: Int32(42),
                 kCGWindowLayer as CFString: 0,

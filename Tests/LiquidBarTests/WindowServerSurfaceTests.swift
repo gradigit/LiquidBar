@@ -7,19 +7,19 @@ import Testing
 struct WindowServerSurfaceTests {
     @MainActor @Test func frontmostSkipsOwnPanelsMalformedRowsAndOffscreenFallbacks() {
         let manager = WindowManager()
-        func row(_ id: Int, pid: Int32 = 42, layer: Int = 0, visible: Bool = true) -> [CFString: Any] {
+        func row(_ id: Int, pid: Int32 = 42, layer: Int = 0, visible: Bool = true) -> WindowServerRow {
             [kCGWindowOwnerPID: pid, kCGWindowNumber: id, kCGWindowLayer: layer,
              kCGWindowIsOnscreen: visible,
              kCGWindowBounds: ["X": 0.0, "Y": 0.0, "Width": 800.0, "Height": 600.0]]
         }
-        let rows = [row(1, layer: 2), row(2, pid: ProcessInfo.processInfo.processIdentifier),
+        let rows: [WindowServerRow] = [row(1, layer: 2), row(2, pid: ProcessInfo.processInfo.processIdentifier),
                     [kCGWindowNumber: 3], row(4, visible: false), row(5), row(6)]
         #expect(manager.frontmostWindowId(in: rows, usingAllFallback: true) == 5)
         #expect(manager.frontmostWindowId(in: rows, usingAllFallback: false) == 4)
     }
 
     @Test func parsesCommonCGWindowDictionaryTypes() throws {
-        let dict: [CFString: Any] = [
+        let dict: WindowServerRow = [
             kCGWindowOwnerPID as CFString: NSNumber(value: 42),
             kCGWindowNumber as CFString: NSNumber(value: 1001),
             kCGWindowOwnerName as CFString: "Firefox",
@@ -50,7 +50,7 @@ struct WindowServerSurfaceTests {
         let cgBounds = try #require(CGRectCreateDictionaryRepresentation(
             CGRect(x: 1, y: 2, width: 640, height: 480)
         ) as NSDictionary?)
-        let dict: [CFString: Any] = [
+        let dict: WindowServerRow = [
             kCGWindowOwnerPID as CFString: Int32(7),
             kCGWindowNumber as CFString: UInt32(8),
             kCGWindowBounds as CFString: cgBounds,
@@ -66,11 +66,11 @@ struct WindowServerSurfaceTests {
     }
 
     @Test func rejectsSurfacesWithoutIdentityOrBounds() {
-        let missingWindowId: [CFString: Any] = [
+        let missingWindowId: WindowServerRow = [
             kCGWindowOwnerPID as CFString: Int32(7),
             kCGWindowBounds as CFString: ["X": 0.0, "Y": 0.0, "Width": 1.0, "Height": 1.0],
         ]
-        let missingBounds: [CFString: Any] = [
+        let missingBounds: WindowServerRow = [
             kCGWindowOwnerPID as CFString: Int32(7),
             kCGWindowNumber as CFString: UInt32(8),
         ]

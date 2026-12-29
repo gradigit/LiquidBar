@@ -167,6 +167,60 @@ struct SwitcherPrewarmCapturePolicyTests {
 
     // MARK: - SCShareableContent lookups
 
+    @Test func fillCoversTheRestOfTheFirstGridPageOnce() {
+        let fresh = Set(EventLoop.switcherPrewarmThumbnailIndices(count: 40, selectedIndex: 1))
+        let fill = EventLoop.switcherFillIndices(count: 40, selectedIndex: 1)
+        #expect(fresh.isDisjoint(with: fill))
+        #expect(fresh.union(fill) == Set(0..<24))
+        #expect(fill == fill.sorted())
+        #expect(EventLoop.switcherFillIndices(count: 8, selectedIndex: 1).isEmpty)
+        #expect(EventLoop.switcherFillIndices(count: 0, selectedIndex: 0).isEmpty)
+    }
+
+    @Test func fillSizeMatchesTheLargestCardOnAnyScreen() {
+        let aspects: [CGFloat] = (0..<22).map { [0.5, 1.6, 2.4][$0 % 3] }
+        let screens: [(visibleFrame: CGRect, scale: CGFloat)] = [
+            (CGRect(x: 0, y: 0, width: 1710, height: 1079), 2), (CGRect(x: 0, y: 0, width: 3840, height: 2130), 1),
+        ]
+        let heights = SwitcherGrid.previewPixelHeights(aspects: aspects, screens: screens)
+        for screen in screens {
+            let grid = SwitcherGrid(visibleFrame: screen.visibleFrame, aspects: aspects)
+            for (index, frame) in grid.frames.enumerated() {
+                #expect(heights[index] >= (min(frame.height - 44, (frame.width - 14) / aspects[index])) * screen.scale)
+            }
+        }
+        #expect(heights.allSatisfy { $0 > 0 && $0 <= 600 })
+        #expect(SwitcherGrid.previewPixelHeights(aspects: aspects, screens: []).allSatisfy { $0 == 0 })
+    }
+
+    @MainActor @Test func fillWaitsItsTurnAndNeverDisplacesAnImage() {
+        guard CGPreflightScreenCaptureAccess() else { return }
+        let service = WindowThumbnailService(retentionPolicy: .forMemoryPreset(.low))
+        var started: [WindowThumbnailService.CaptureRequest] = []
+        service.debugCaptureHandler = { started.append($0) }
+        let size = CGSize(width: 240, height: 150), image = NSImage(size: size)
+        service.pruneToLiveWindowIds(Set(1...40))
+        #expect(service.fillIfEmpty(windowId: 99, size: size, scale: 2) == .notNeeded)
+        #expect(service.fillIfEmpty(windowId: 1, size: size, scale: 2) == .started)
+        #expect(service.fillIfEmpty(windowId: 2, size: size, scale: 2) == .busy)
+        service.debugCompleteCapture(started[0], image: nil)
+        service.debugStoreLastGoodThumbnail(windowId: 2, image: image, sizePoints: size)
+        #expect(service.fillIfEmpty(windowId: 2, size: size, scale: 2) == .notNeeded)
+        for id in 3...13 { service.debugStoreLastGoodThumbnail(windowId: CGWindowID(id), image: image, sizePoints: size) }
+        #expect(service.fillIfEmpty(windowId: 20, size: size, scale: 2) == .full)
+        #expect(started.count == 1)
+    }
+
+    @Test func onScreenListIsReusedThenRefreshedAndNeverRereadAtOnce() {
+        typealias Service = WindowThumbnailService
+        #expect(Service.onScreenLookup(windowInList: true, listAge: 11.9) == .useCached)
+        #expect(Service.onScreenLookup(windowInList: true, listAge: 12) == .fetch)
+        #expect(Service.onScreenLookup(windowInList: false, listAge: 0.5) == .useFullList)
+        #expect(Service.onScreenLookup(windowInList: false, listAge: 1) == .fetch)
+        // The clock can step back.
+        #expect(Service.onScreenLookup(windowInList: true, listAge: -1) == .fetch)
+    }
+
     @Test func shareableContentLookupUsesFreshCache() {
         #expect(WindowThumbnailService.shareableContentLookup(
             windowInCache: true,

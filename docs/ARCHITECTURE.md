@@ -54,6 +54,8 @@ independent mutations to window or rendering state.
 - `Sources/LiquidBar/Settings`: AppKit settings window and live-apply behavior.
 - `Sources/LiquidBar/UI`: panels, native bar views, previews, popovers,
   switcher UI, glass styling, and item composition.
+- `Sources/CWindowList`: a C header for the on-screen window ID list, which Swift
+  cannot call directly.
 - `Sources/LiquidBar/Window`: CGWindow/AX-backed inventory, state store, display
   assignment, and stable test window lists.
 
@@ -100,6 +102,17 @@ be shown while an asynchronous refresh runs. Memory pressure removes large
 entries and queued prewarm work. Do not add disk thumbnail persistence because
 captured windows can contain private content.
 
+ScreenCaptureKit needs its own entry for a window before it can capture it, and
+listing every window is slow on a busy Mac. A window that is on screen is looked
+up in a list of only the on-screen windows. Hidden windows, other desktops and
+anything the short list lacks use the full list.
+
+Prewarm keeps the eight most likely Cmd-Tab windows fresh. The rest of the
+grid's first page gets one image each, at the size it is shown: one capture at a
+time, at most one every half second, tried once per window. These images can be
+old. Filling stops in Low Power Mode, while polling is paused and under memory
+pressure, and never displaces a retained image.
+
 An open switcher can display prewarm results that arrive after its first
 paint. The session token and producer generation guard delivery. The grid
 can also fill missing visible previews after traversal pauses. Cache insertion checks the affected
@@ -141,6 +154,9 @@ macOS gives every native tab its own window and lists only the front one.
 the slot of the tab it covers, so the item stays put. Tabs of one window can
 differ by a few points, and in height by a tab bar when the second tab opens or
 closes. A desktop switch looks similar, so it only resets what is remembered.
+The state file also keeps the IDs of the windows in view. At launch a remembered
+window that is now covered passes its slot to the tab in front. Unclear cases,
+such as a display where no other window stayed in view, change nothing.
 Place changes are logged under the `ui` category by window number only.
 
 ### Pinned Apps

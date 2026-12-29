@@ -7,6 +7,7 @@
 // Both run on the main thread (RunLoop-based), inherently serialized.
 
 import AppKit
+import CWindowList
 import QuartzCore
 
 struct BarViewDataSnapshot: Equatable {
@@ -241,6 +242,10 @@ final class EventLoop {
     private var switcherCommitWorkItem: DispatchWorkItem?
     private var switcherThumbnailWorkItem: DispatchWorkItem?
     private var switcherPrewarmWorkItem: DispatchWorkItem?
+    private var switcherFillWorkItem: DispatchWorkItem?
+    private var switcherFillQueue: [(id: UInt32, size: CGSize)] = []
+    /// Windows already tried, so an image dropped to save memory is not captured again.
+    private var switcherFillTried: Set<UInt32> = []
     private struct PrewarmInputs: Equatable {
         let revision: UInt64
         let mru: [UInt32]
@@ -646,6 +651,9 @@ final class EventLoop {
         aiUsageIndicatorProvider.stop()
         switcherPrewarmWorkItem?.cancel()
         switcherPrewarmWorkItem = nil
+        switcherFillWorkItem?.cancel()
+        switcherFillWorkItem = nil
+        switcherFillQueue = []
         hideSwitcher(commitSelection: false)
         hidePluginCard()
         hideAllTabGroupOverlays()
@@ -674,6 +682,7 @@ final class EventLoop {
     }
 
     private func handleMemoryPressure() {
+        switcherFillQueue = []
         let summary = thumbnailService.trimForMemoryPressure()
         iconCache.clearCache()
         releaseHiddenOverlayImages()
@@ -820,6 +829,9 @@ final class EventLoop {
         isAXObserverActive = false
         switcherPrewarmWorkItem?.cancel()
         switcherPrewarmWorkItem = nil
+        switcherFillWorkItem?.cancel()
+        switcherFillWorkItem = nil
+        switcherFillQueue = []
         invalidateThumbnailRequests(for: .prewarm)
         completedPrewarmInputs = nil
         deferredPrewarmInputs = nil
@@ -1176,9 +1188,9 @@ final class EventLoop {
                 // tab, reconnecting display) and apply the user's order to the live set.
                 reconcileWindowOrderBook(liveWindows: windowStateStore.getWindows(), now: now)
                 let restoredOrderChanged = windowStateStore.applyPreferredWindowOrder(windowOrderBook.order)
-                if userState.windowOrder != windowOrderBook.order {
-                    userState.updateWindowOrder(windowOrderBook.order)
-                }
+                // An empty list is a failed read or a locked screen, not a closed desktop.
+                let shown = windowStateStore.getWindows().filter { !$0.isHidden && !$0.isMinimized }.map(\.id.raw)
+                userState.updateWindowOrder(windowOrderBook.order, shown: shown.isEmpty ? nil : shown)
                 return (changed, restoredOrderChanged)
             }
             let liveWindowIds = Set(windowStateStore.windows.keys.map(\.raw))
@@ -1753,6 +1765,13 @@ final class EventLoop {
         if !isWindowOrderBookLoaded {
             windowOrderBook = WindowOrderBook(order: preferredWindowOrderForCurrentWindows())
             isWindowOrderBookLoaded = true
+            let shownBefore = Set(userState.shownWindowIds)
+            let outOfView = shownBefore.subtracting(liveWindows.map(\.id.raw))
+            if !outOfView.isEmpty, let covered = windowManager.windowsAnywhere(in: outOfView) {
+                for change in windowOrderBook.followTabsSwitchedWhileClosed(live: liveWindows, shownBefore: shownBefore, covered: covered) {
+                    Log.ui.notice("Bar item window=\(change.shown) replaced=\(change.hidden) while closed")
+                }
+            }
         }
         var existence: Set<UInt32>?
         // A relaunched app's new window can reclaim its old slot only after that slot is
@@ -2430,12 +2449,11 @@ final class EventLoop {
         guard !probes.isEmpty else { return }
         // AX and WindowServer reads run off the main thread. Frames are read fresh, together.
         Task.detached(priority: .userInitiated) { [weak self] in
-            let onScreen = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-                as? [[CFString: Any]] ?? []
+            let onScreen = WindowServerSurface.rows([.optionOnScreenOnly, .excludeDesktopElements]) ?? []
             var frames: [UInt32: CGRect] = [:]
             for dict in onScreen {
-                guard let id = (dict[kCGWindowNumber as CFString] as? NSNumber)?.uint32Value,
-                      let bounds = dict[kCGWindowBounds as CFString] as? NSDictionary,
+                guard let id = (dict.object(forKey: kCGWindowNumber) as? NSNumber)?.uint32Value,
+                      let bounds = dict.object(forKey: kCGWindowBounds) as? NSDictionary,
                       let rect = CGRect(dictionaryRepresentation: bounds as CFDictionary) else { continue }
                 frames[id] = rect
             }
@@ -2642,9 +2660,13 @@ final class EventLoop {
     }
 
     nonisolated static func onScreenWindowIds() -> Set<UInt32>? {
-        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-            as? [[CFString: Any]] else { return nil }
-        return Set(list.compactMap { ($0[kCGWindowNumber as CFString] as? NSNumber)?.uint32Value })
+        // The close watch needs membership only. Keep the same visibility
+        // filters as enumeration, without asking for every window's metadata.
+        guard let ids = LBCopyOnScreenWindowIDs() else { return nil }
+        let count = CFArrayGetCount(ids)
+        var result = Set<UInt32>(minimumCapacity: count)
+        for index in 0..<count { result.insert(LBWindowIDAtIndex(ids, index)) }
+        return result
     }
 
     /// Processes that just reported window destruction over AX, or quit.
@@ -4021,10 +4043,81 @@ final class EventLoop {
             )
         }
         prefetchSwitcherThumbnails(windows: windows, selectedIndex: selected, targetScreen: targetScreen)
+        queueSwitcherFill(windows: windows, selectedIndex: selected)
         switcherPrewarmSignature = signature
         switcherPrewarmActivitySignature = activitySignature
         completedPrewarmInputs = inputs
         lastSwitcherPrewarmAt = now
+    }
+
+    private static let switcherFillInterval: TimeInterval = 0.5
+    private static let switcherFillScale: CGFloat = 2
+
+    /// The first grid page past the windows prewarm keeps fresh, most recent first.
+    nonisolated static func switcherFillIndices(count: Int, selectedIndex: Int) -> [Int] {
+        let fresh = Set(switcherPrewarmThumbnailIndices(count: count, selectedIndex: selectedIndex))
+        return (0..<min(count, SwitcherGrid.maxVisible)).filter { !fresh.contains($0) }
+    }
+
+    /// Gives the other cards on the first grid page one image each, at the size they are shown.
+    private func queueSwitcherFill(windows: [WindowInfo], selectedIndex: Int) {
+        switcherFillQueue = []
+        switcherFillTried.formIntersection(windows.map(\.id.raw))
+        guard config.switcherLayoutStyle == .overviewGrid else { return }
+        let indices = Self.switcherFillIndices(count: windows.count, selectedIndex: selectedIndex).filter {
+            !switcherFillTried.contains(windows[$0].id.raw)
+                && thumbnailService.cachedThumbnail(windowId: windows[$0].id.raw) == nil
+        }
+        guard !indices.isEmpty else { return }
+        let aspects = windows.map { WindowSwitcherPanel.aspectRatio(for: $0.bounds) }
+        let heights = SwitcherGrid.previewPixelHeights(
+            aspects: aspects, screens: NSScreen.screens.map { ($0.visibleFrame, $0.backingScaleFactor) }
+        )
+        switcherFillQueue = indices.compactMap { index in
+            let limit = WindowSwitcherPanel.thumbnailTargetSize(
+                layoutStyle: .overviewGrid, selected: false, aspectRatio: aspects[index]
+            )
+            let height = min(limit.height, heights[index] / Self.switcherFillScale)
+            guard height > 0 else { return nil }
+            return (windows[index].id.raw, CGSize(width: limit.width * height / limit.height, height: height))
+        }
+        scheduleSwitcherFill()
+    }
+
+    private func scheduleSwitcherFill() {
+        guard switcherFillWorkItem == nil, !switcherFillQueue.isEmpty else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.switcherFillWorkItem = nil
+            self.fillNextSwitcherThumbnail()
+        }
+        switcherFillWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.switcherFillInterval, execute: work)
+    }
+
+    private func fillNextSwitcherThumbnail() {
+        // The next prewarm pass queues whatever is still missing.
+        guard !isPollingPausedWhileInactive, config.switcherEnabled, config.switcherThumbnailsEnabled,
+              !ProcessInfo.processInfo.isLowPowerModeEnabled else {
+            switcherFillQueue = []
+            return
+        }
+        guard switcherPanel?.isVisible != true else { return scheduleSwitcherFill() }
+        while let next = switcherFillQueue.first {
+            switch thumbnailService.fillIfEmpty(windowId: next.id, size: next.size, scale: Self.switcherFillScale) {
+            case .busy:
+                return scheduleSwitcherFill()
+            case .full:
+                switcherFillQueue = []
+                return
+            case .started:
+                switcherFillTried.insert(next.id)
+                switcherFillQueue.removeFirst()
+                return scheduleSwitcherFill()
+            case .notNeeded:
+                switcherFillQueue.removeFirst()
+            }
+        }
     }
 
     /// Order, selection, and sizes: changes that may leave switcher thumbnails stale
@@ -5957,6 +6050,9 @@ final class EventLoop {
             config.switcherLayoutStyle != previousConfig.switcherLayoutStyle {
             switcherPrewarmWorkItem?.cancel()
             switcherPrewarmWorkItem = nil
+            switcherFillWorkItem?.cancel()
+            switcherFillWorkItem = nil
+            switcherFillQueue = []
             switcherPrewarmSignature = ""
             completedPrewarmInputs = nil
             deferredPrewarmInputs = nil
@@ -7008,7 +7104,7 @@ final class EventLoop {
 
     // MARK: - Window Adjustment
 
-    private func adjustWindows(onScreenWindowList: [[CFString: Any]]? = nil) {
+    private func adjustWindows(onScreenWindowList: [WindowServerRow]? = nil) {
         let finished = AccessibilityService.adjustWindowsForTaskbar(
             panels: taskbarPanelInfosForWindowPlacement(),
             windowList: onScreenWindowList

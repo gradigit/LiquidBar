@@ -199,6 +199,34 @@ private enum StackTokens {
 
 @MainActor
 final class NativeBarRenderer {
+    // Fitting, overflow and the final snapshot measure the same indicator
+    // labels. Reuse the AppKit text measurement, then apply insets and
+    // per-display limits on every pass.
+    private enum MetricTextStyle { case cell, inline, watermark }
+    private struct MetricTextKey: Hashable {
+        let title: String
+        let font: NSFont
+        let style: MetricTextStyle
+    }
+    private var metricTextWidths: [MetricTextKey: Float] = [:]
+
+    // Keep only measurements used in the last overflow plan for each display.
+    // Compare the actual bytes so canonically equivalent titles can still
+    // receive independent AppKit measurements.
+    private struct TitleWidthKey: Hashable {
+        let title: String
+        let font: NSFont
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.font == rhs.font && lhs.title.utf8.elementsEqual(rhs.title.utf8)
+        }
+
+        var measuredWidth: Float {
+            Float((title as NSString).size(withAttributes: [.font: font]).width)
+        }
+    }
+    private var titleWidthsByDisplay: [CGDirectDisplayID: [TitleWidthKey: Float]] = [:]
+
     private var panelStates: [CGDirectDisplayID: NativePanelState] = [:]
     private var panelItems: [CGDirectDisplayID: [TaskbarItem]] = [:]
     private var panelConfigs: [CGDirectDisplayID: Config] = [:]
@@ -230,6 +258,7 @@ final class NativeBarRenderer {
     }
 
     func unregisterPanel(displayId: CGDirectDisplayID) {
+        titleWidthsByDisplay.removeValue(forKey: displayId)
         panelStates.removeValue(forKey: displayId)
         panelItems.removeValue(forKey: displayId)
         panelConfigs.removeValue(forKey: displayId)
@@ -431,6 +460,7 @@ final class NativeBarRenderer {
         focus: FocusInfo = .none,
         systemIndicatorVisuals: [String: SystemIndicatorVisual] = [:]
     ) -> TaskbarOverflowPlan {
+        let previous = titleWidthsByDisplay.removeValue(forKey: displayId)
         guard config.taskbarPosition.isHorizontal else {
             return TaskbarOverflowPlan(
                 items: items,
@@ -439,7 +469,19 @@ final class NativeBarRenderer {
             )
         }
 
-        return TaskbarOverflowPlanner.plan(
+        // Overflow removes only windows. The indicator items and their
+        // measurements stay the same throughout the binary search.
+        let widths = metricClusterWidths(items: items, config: config, systemIndicatorVisuals: systemIndicatorVisuals)
+        // A title omitted by a narrow candidate can reappear at the next
+        // step. Collect across the whole search, then discard stale titles.
+        var measured: [TitleWidthKey: Float] = [:]
+        func measureTitle(_ key: TitleWidthKey) -> Float {
+            if let width = measured[key] { return width }
+            let width = previous?[key] ?? key.measuredWidth
+            measured[key] = width
+            return width
+        }
+        let plan = TaskbarOverflowPlanner.plan(
             items: items,
             displayId: UInt32(displayId),
             focusedWindowId: focus.windowId
@@ -449,9 +491,15 @@ final class NativeBarRenderer {
                 config: config,
                 primaryLength: primaryLength,
                 focus: focus,
-                systemIndicatorVisuals: systemIndicatorVisuals
+                systemIndicatorVisuals: systemIndicatorVisuals,
+                metricWidths: widths,
+                measureTitle: measureTitle
             )
         }
+        if !measured.isEmpty, panelStates[displayId] != nil {
+            titleWidthsByDisplay[displayId] = measured
+        }
+        return plan
     }
 
     func forceRedraw(displayId: CGDirectDisplayID) {
@@ -641,6 +689,8 @@ final class NativeBarRenderer {
     }
 
     func shutdown() {
+        metricTextWidths.removeAll()
+        titleWidthsByDisplay.removeAll()
         panelStates.removeAll()
         panelItems.removeAll()
         panelConfigs.removeAll()
@@ -1654,9 +1704,18 @@ final class NativeBarRenderer {
         primaryLength: Float,
         displayId: CGDirectDisplayID? = nil,
         focus: FocusInfo = .none,
-        systemIndicatorVisuals: [String: SystemIndicatorVisual] = [:]
+        systemIndicatorVisuals: [String: SystemIndicatorVisual] = [:],
+        metricWidths: MetricWidths? = nil,
+        measureTitle: ((TitleWidthKey) -> Float)? = nil
     ) -> [(x: Float, width: Float)] {
         guard !items.isEmpty else { return [] }
+        let planned = displayId.flatMap { titleWidthsByDisplay[$0] }
+        lazy var font = NSFont.systemFont(ofSize: CGFloat(Float(config.fontSize)), weight: .medium)
+        func textWidth(_ title: String) -> Float {
+            let key = TitleWidthKey(title: title, font: font)
+            let width = measureTitle?(key) ?? planned?[key] ?? key.measuredWidth
+            return min(width, Float(config.maxTitleWidth))
+        }
         let iconSize = Float(config.iconSize)
         let iconsOnly = config.iconsOnly || config.taskbarPosition.isVertical
         let uniformSizing = config.itemSizing == .uniform
@@ -1671,17 +1730,8 @@ final class NativeBarRenderer {
         let pinSpace = pinWidths.reduce(0, +) + Float(pinCount) * LayoutConstants.itemSpacing
             + (pinCount == 0 ? 0 : LayoutConstants.pinDividerGap)
         let uniformWidth = computeUniformItemWidth(config: config, primaryLength: primaryLength - pinSpace, count: items.count - pinCount)
-        let systemIndicatorTileWidth = metricClusterTileWidth(
-            items: items,
-            config: config,
-            systemIndicatorVisuals: systemIndicatorVisuals,
-            includesProviderIcon: false
-        )
-        let inlineBrandedSystemIndicatorTileWidth = metricClusterTileWidth(
-            items: items,
-            config: config,
-            systemIndicatorVisuals: systemIndicatorVisuals,
-            includesProviderIcon: true
+        let widths = metricWidths ?? metricClusterWidths(
+            items: items, config: config, systemIndicatorVisuals: systemIndicatorVisuals
         )
         let shouldCollapse: (TaskbarItem) -> Bool = { item in
             !item.isPin && ((item.isHidden && config.showHiddenApps && config.hiddenWindowMode == .collapsedRight)
@@ -1699,6 +1749,9 @@ final class NativeBarRenderer {
         var layouts: [(x: Float, width: Float)] = []
         var minimumWidths: [Float] = []
         var compressible: [Bool] = []
+        layouts.reserveCapacity(items.count)
+        minimumWidths.reserveCapacity(items.count)
+        compressible.reserveCapacity(items.count)
         var x = layoutLeftMargin(config: config)
         var sepX: Float?
         for (index, item) in items.enumerated() {
@@ -1731,32 +1784,25 @@ final class NativeBarRenderer {
             let isSystemIndicator = isSystemIndicatorItem(item, visuals: systemIndicatorVisuals)
             let forceIconOnly = metricVisual == nil && !item.isPin && pIndex != nil && index >= pIndex!
             let collapseForIconsOnly = iconsOnly && metricVisual == nil
-            let title = item.displayTitle(iconsOnly: collapseForIconsOnly || forceIconOnly || tabbedCollapse || alwaysIconOnly)
             let width: Float
             if metricVisual != nil {
                 let hasInlineProviderIcon = metricVisual?.iconKey != nil
                     && metricVisual?.iconPresentation == .inline
-                width = hasInlineProviderIcon
-                    ? inlineBrandedSystemIndicatorTileWidth
-                    : systemIndicatorTileWidth
+                width = hasInlineProviderIcon ? widths.inline : widths.standard
             } else if item.isPin {
                 width = pinWidths[index]
             } else if case .customText(let id, let text, _) = item, id.hasPrefix("workspace.") {
-                width = computeAutoWidthNoIcon(config: config, title: text, fontSize: Float(config.fontSize), minimumWidth: 54)
+                width = computeAutoWidthNoIcon(config: config, textWidth: textWidth(text), minimumWidth: 54)
             } else if forceIconOnly || iconsOnly || tabbedCollapse || alwaysIconOnly {
                 width = iconOnlyWidth(item: item, config: config, iconSize: iconSize)
             } else if uniformSizing {
                 width = uniformWidth
             } else if case .customText(let id, let text, _) = item {
                 let minimumWidth: Float = id.hasPrefix("system.") ? 92 : LayoutConstants.minItemWidth
-                width = computeAutoWidthNoIcon(
-                    config: config,
-                    title: text,
-                    fontSize: Float(config.fontSize),
-                    minimumWidth: minimumWidth
-                )
+                width = computeAutoWidthNoIcon(config: config, textWidth: textWidth(text), minimumWidth: minimumWidth)
             } else {
-                width = computeAutoWidth(config: config, title: title, iconSize: iconSize, fontSize: Float(config.fontSize))
+                let title = item.displayTitle(iconsOnly: false)
+                width = computeAutoWidth(config: config, textWidth: textWidth(title), iconSize: iconSize)
             }
             layouts.append((x, width))
             let desiredMinimumWidth: Float = {
@@ -2091,14 +2137,18 @@ final class NativeBarRenderer {
         config: Config,
         primaryLength: Float,
         focus: FocusInfo,
-        systemIndicatorVisuals: [String: SystemIndicatorVisual]
+        systemIndicatorVisuals: [String: SystemIndicatorVisual],
+        metricWidths: MetricWidths,
+        measureTitle: @escaping (TitleWidthKey) -> Float
     ) -> Bool {
         let layouts = computeItemLayouts(
             items: items,
             config: config,
             primaryLength: primaryLength,
             focus: focus,
-            systemIndicatorVisuals: systemIndicatorVisuals
+            systemIndicatorVisuals: systemIndicatorVisuals,
+            metricWidths: metricWidths,
+            measureTitle: measureTitle
         )
         guard layouts.count == items.count else { return false }
 
@@ -2385,23 +2435,16 @@ final class NativeBarRenderer {
         return min(max(perItem, LayoutConstants.minItemWidth), Float(config.maxItemWidth))
     }
 
-    private func computeAutoWidth(config: Config, title: String, iconSize: Float, fontSize: Float) -> Float {
-        let font = NSFont.systemFont(ofSize: CGFloat(fontSize), weight: .medium)
-        let textSize = (title as NSString).size(withAttributes: [.font: font])
-        let textWidth = min(Float(textSize.width), Float(config.maxTitleWidth))
+    private func computeAutoWidth(config: Config, textWidth: Float, iconSize: Float) -> Float {
         let width = LayoutConstants.iconLeftMargin + iconSize + LayoutConstants.iconGap + textWidth + LayoutConstants.textRightPadding
         return min(max(width, LayoutConstants.minItemWidth), Float(config.maxItemWidth))
     }
 
     private func computeAutoWidthNoIcon(
         config: Config,
-        title: String,
-        fontSize: Float,
+        textWidth: Float,
         minimumWidth: Float = LayoutConstants.minItemWidth
     ) -> Float {
-        let font = NSFont.systemFont(ofSize: CGFloat(fontSize), weight: .medium)
-        let textSize = (title as NSString).size(withAttributes: [.font: font])
-        let textWidth = min(Float(textSize.width), Float(config.maxTitleWidth))
         let width = LayoutConstants.iconLeftMargin + textWidth + LayoutConstants.textRightPadding
         return min(max(width, minimumWidth), max(Float(config.maxItemWidth), minimumWidth))
     }
@@ -2546,51 +2589,68 @@ final class NativeBarRenderer {
         return Float(ceil(label.cell?.cellSize.width ?? label.fittingSize.width))
     }
 
-    private func metricClusterTileWidth(
+    private func metricTextWidth(_ title: String, font: NSFont, style: MetricTextStyle) -> Float {
+        let key = MetricTextKey(title: title, font: font, style: style)
+        if let width = metricTextWidths[key] { return width }
+        let width = switch style {
+        case .cell: systemIndicatorTextFittingWidth(title, font: font)
+        case .inline: compactSystemIndicatorTextFittingWidth(title, font: font)
+        case .watermark: watermarkIndicatorTextFittingWidth(title, font: font)
+        }
+        // Bound the cache even for custom readings and changing font sizes.
+        if metricTextWidths.count >= 256 { metricTextWidths.removeAll(keepingCapacity: true) }
+        metricTextWidths[key] = width
+        return width
+    }
+
+    private struct MetricWidths {
+        var standard: Float
+        var inline: Float
+    }
+
+    private func metricClusterWidths(
         items: [TaskbarItem],
         config: Config,
-        systemIndicatorVisuals: [String: SystemIndicatorVisual],
-        includesProviderIcon: Bool
-    ) -> Float {
+        systemIndicatorVisuals: [String: SystemIndicatorVisual]
+    ) -> MetricWidths {
         let layout = metricChipLayout(for: config.systemIndicatorChipPreset)
         let fallback = min(Float(config.maxItemWidth), layout.tileWidth)
-        guard config.taskbarPosition.isHorizontal,
+        guard !systemIndicatorVisuals.isEmpty, config.taskbarPosition.isHorizontal,
               config.systemIndicatorChipPreset != .micro else {
-            return fallback
+            return MetricWidths(standard: fallback, inline: fallback)
         }
 
         let font = NSFont.monospacedDigitSystemFont(ofSize: CGFloat(config.fontSize), weight: .medium)
-        let textWidth = items.compactMap { item -> Float? in
+        var text = MetricWidths(standard: 0, inline: 0)
+        for item in items {
             guard let visual = systemIndicatorVisual(for: item, visuals: systemIndicatorVisuals) else {
-                return nil
+                continue
             }
             let hasInlineProviderIcon = visual.iconKey != nil && visual.iconPresentation == .inline
-            guard hasInlineProviderIcon == includesProviderIcon else { return nil }
             let title = item.displayTitle(iconsOnly: false)
-            guard !title.isEmpty else { return nil }
+            guard !title.isEmpty else { continue }
             let referenceTitle = systemIndicatorWidthReferenceTitle(
                 metric: visual.metric,
                 config: config
             )
-            let usesWatermark = visual.iconPresentation == .watermark
-            let usesCompactTextMetrics =
-                visual.iconKey != nil
-                && visual.iconPresentation == .inline
-            let titleWidth: Float
-            let referenceWidth: Float
-            if usesCompactTextMetrics {
-                titleWidth = compactSystemIndicatorTextFittingWidth(title, font: font)
-                referenceWidth = compactSystemIndicatorTextFittingWidth(referenceTitle, font: font)
-            } else if usesWatermark {
-                titleWidth = watermarkIndicatorTextFittingWidth(title, font: font)
-                referenceWidth = watermarkIndicatorTextFittingWidth(referenceTitle, font: font)
+            let style: MetricTextStyle = hasInlineProviderIcon ? .inline
+                : (visual.iconPresentation == .watermark ? .watermark : .cell)
+            let titleWidth = metricTextWidth(title, font: font, style: style)
+            let referenceWidth = metricTextWidth(referenceTitle, font: font, style: style)
+            let width = min(max(titleWidth, referenceWidth), Float(config.maxTitleWidth))
+            if hasInlineProviderIcon {
+                text.inline = max(text.inline, width)
             } else {
-                titleWidth = systemIndicatorTextFittingWidth(title, font: font)
-                referenceWidth = systemIndicatorTextFittingWidth(referenceTitle, font: font)
+                text.standard = max(text.standard, width)
             }
-            return min(max(titleWidth, referenceWidth), Float(config.maxTitleWidth))
-        }.max() ?? 0
+        }
+        return MetricWidths(
+            standard: metricTileWidth(text.standard, includesProviderIcon: false, config: config, fallback: fallback),
+            inline: metricTileWidth(text.inline, includesProviderIcon: true, config: config, fallback: fallback)
+        )
+    }
 
+    private func metricTileWidth(_ textWidth: Float, includesProviderIcon: Bool, config: Config, fallback: Float) -> Float {
         guard textWidth > 0 else { return fallback }
 
         let insets = includesProviderIcon

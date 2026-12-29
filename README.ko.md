@@ -339,7 +339,7 @@ LIQUIDBAR_CREATE_DMG=1 LIQUIDBAR_CREATE_ZIP=0 ./scripts/build_release_app.sh
 open build/release/LiquidBar.app
 ```
 
-릴리스 빌더는 `build/release/LiquidBar-2.2.1.dmg`를 만들 수 있습니다. 공식 릴리스는
+릴리스 빌더는 `build/release/LiquidBar-2.2.2.dmg`를 만들 수 있습니다. 공식 릴리스는
 Apple 인증서가 아닌 LiquidBar 자체 인증서로 서명하므로, 직접 다운로드하면 macOS
 Gatekeeper 경고가 표시됩니다. 자세한 내용은 `docs/RELEASE.md`를 참고하세요.
 
@@ -417,8 +417,10 @@ codesign --verify --deep --strict -R='identifier "com.gradigit.LiquidBar" and ce
 
 ## 상태
 
-현재 릴리스는 `v2.2.1`입니다. 고정한 앱에 읽지 않은 항목 배지가 표시됩니다.
-[v2.2.1 릴리스 노트](docs/RELEASE_NOTES_v2.2.1.ko.md)를 참고하세요. `v2.2.0`부터는 고정한 앱이
+현재 릴리스는 `v2.2.2`입니다. CPU를 덜 쓰고, 윈도우 미리보기가 더 빨리 나타나며, LiquidBar를
+다시 실행해도 탭을 쓰는 윈도우가 제자리에 있습니다.
+[v2.2.2 릴리스 노트](docs/RELEASE_NOTES_v2.2.2.ko.md)를 참고하세요. `v2.2.1`에서는 고정한 앱에 읽지
+않은 항목 배지가 추가되었습니다. `v2.2.0`부터는 고정한 앱이
 작업 표시줄 한쪽 끝에 모이고, 탭을 바꿔도 항목이 제자리에 있습니다.
 `v2.1.3`에서는 Claude와 Codex의 사용량이 잘못 표시되던 문제를 고쳤고, Codex 타일에 마우스를
 올리면 모든 계정이 나타나게 했습니다. `v2.1.2`에서는 윈도우가

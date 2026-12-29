@@ -1,4 +1,5 @@
 import AppKit
+import CWindowList
 @preconcurrency import ScreenCaptureKit
 
 @MainActor
@@ -395,6 +396,12 @@ final class WindowThumbnailService {
     private var cachedFetchStartedAt: CFTimeInterval?
     private var cachedWindowsById: [CGWindowID: SCWindow] = [:]
     private var isRefreshingContent: Bool = false
+    // Listing every window can take over a second on a busy Mac. Most previews are of
+    // windows on screen, and a list of only those takes a fraction of the time.
+    private var onScreenWindowsById: [CGWindowID: SCWindow] = [:]
+    private var onScreenContentAt: CFAbsoluteTime = 0
+    private var isRefreshingOnScreenContent = false
+    private var pendingOnScreenCallbacks: [(windowId: CGWindowID, queuedAt: CFTimeInterval, callback: (SCWindow?) -> Void)] = []
     private var contentFetchFailedAt: CFAbsoluteTime?
     private var isContentFetchScheduled: Bool = false
     /// Window IDs from the most recent live-window prune.
@@ -572,6 +579,22 @@ final class WindowThumbnailService {
         return true
     }
 
+    enum FillResult { case started, notNeeded, busy, full }
+
+    /// Captures a window that has no image at all. Never displaces a retained image,
+    /// waits behind other captures, or asks for permission.
+    func fillIfEmpty(windowId: CGWindowID, size: CGSize, scale: CGFloat) -> FillResult {
+        guard scheduler.inFlightRequestCount == 0, scheduler.queuedRequestCount == 0 else { return .busy }
+        guard hasScreenCaptureAccess(now: CFAbsoluteTimeGetCurrent()) else { return .full }
+        guard knownLiveWindowIds.contains(windowId), cachedThumbnail(windowId: windowId) == nil else { return .notNeeded }
+        let bytes = lastGoodImageByKey.values.reduce(0) { $0 + $1.byteCost }
+        guard lastGoodImageByKey.count < retentionPolicy.maxLastGoodEntries,
+              bytes + Self.approximateByteCost(sizePoints: size, screenScale: scale) <= retentionPolicy.maxLastGoodBytes
+        else { return .full }
+        prefetchWindowThumbnail(windowId: windowId, targetSizePoints: size, screenScale: scale)
+        return .started
+    }
+
     /// Starts capture warmup for a window without requiring a consumer callback yet.
     /// If another request arrives while capture is in-flight, it is coalesced.
     func prefetchWindowThumbnail(
@@ -669,6 +692,7 @@ final class WindowThumbnailService {
         imageCacheByKey = imageCacheByKey.filter { liveWindowIds.contains($0.key.windowId) }
         lastGoodImageByKey = lastGoodImageByKey.filter { liveWindowIds.contains($0.key.windowId) }
         cachedWindowsById = cachedWindowsById.filter { liveWindowIds.contains($0.key) }
+        onScreenWindowsById = onScreenWindowsById.filter { liveWindowIds.contains($0.key) }
         let result = scheduler.pruneToLiveWindowIds(liveWindowIds)
         dropCallbacks(for: result.droppedQueued)
         callbacksByIdentity = callbacksByIdentity.filter { liveWindowIds.contains($0.key.key.windowId) }
@@ -684,6 +708,9 @@ final class WindowThumbnailService {
     func releaseIdleResources(now: CFAbsoluteTime) {
         if now - cachedContentAt >= contentCacheTTL {
             cachedWindowsById.removeAll(keepingCapacity: false)
+        }
+        if now - onScreenContentAt >= contentCacheTTL {
+            onScreenWindowsById.removeAll(keepingCapacity: false)
         }
         sweepStaleEntries(now: now)
         // Retain a live fallback, but not an expired smaller version when a
@@ -711,6 +738,7 @@ final class WindowThumbnailService {
 
     func trimForMemoryPressure() -> MemorySummary {
         cachedWindowsById.removeAll(keepingCapacity: false)
+        onScreenWindowsById.removeAll(keepingCapacity: false)
         let result = scheduler.invalidate(producer: .prewarm)
         requeueLiveWaiters(of: result.droppedQueued)
         imageCacheByKey = imageCacheByKey.filter { $0.key.tier != .large }
@@ -965,6 +993,7 @@ final class WindowThumbnailService {
             // A shareable-content response predating the prune might just
             // have installed an obsolete SCWindow for this numeric ID.
             cachedWindowsById.removeValue(forKey: request.windowId)
+            onScreenWindowsById.removeValue(forKey: request.windowId)
             dispatchCaptures([request])
         } else {
             completeCapture(request: request, image: nil)
@@ -1376,16 +1405,106 @@ final class WindowThumbnailService {
         return .fetch
     }
 
-    private func resolveSCWindow(windowId: CGWindowID, queuedAt: CFTimeInterval,
-                                 completion: @escaping (SCWindow?) -> Void) {
-        let now = CFAbsoluteTimeGetCurrent()
-        switch Self.shareableContentLookup(
+    enum OnScreenLookup: Equatable {
+        case useCached
+        case fetch
+        /// The list was read moments ago without this window. Use the full list.
+        case useFullList
+    }
+
+    nonisolated static func onScreenLookup(
+        windowInList: Bool,
+        listAge: CFAbsoluteTime,
+        contentTTL: CFAbsoluteTime = 12.0,
+        minFetchInterval: CFAbsoluteTime = 1.0
+    ) -> OnScreenLookup {
+        if windowInList, listAge >= 0, listAge < contentTTL { return .useCached }
+        if listAge >= 0, listAge < minFetchInterval { return .useFullList }
+        return .fetch
+    }
+
+    private func fullListLookup(windowId: CGWindowID, queuedAt: CFTimeInterval, now: CFAbsoluteTime) -> ShareableContentLookup {
+        Self.shareableContentLookup(
             windowInCache: cachedWindowsById[windowId] != nil,
             contentAge: now - cachedContentAt,
             timeSinceFetchFailure: contentFetchFailedAt.map { now - $0 },
             contentTTL: contentCacheTTL,
             queuedBeforeFetch: cachedFetchStartedAt.map { queuedAt <= $0 } ?? false
-        ) {
+        )
+    }
+
+    private func resolveSCWindow(windowId: CGWindowID, queuedAt: CFTimeInterval,
+                                 completion: @escaping (SCWindow?) -> Void) {
+        let now = CFAbsoluteTimeGetCurrent()
+        switch fullListLookup(windowId: windowId, queuedAt: queuedAt, now: now) {
+        case .useCached, .failFast:
+            resolveFromFullList(windowId: windowId, queuedAt: queuedAt, completion: completion)
+        case .fetch, .fetchAfter:
+            switch Self.onScreenLookup(
+                windowInList: onScreenWindowsById[windowId] != nil,
+                listAge: now - onScreenContentAt,
+                contentTTL: contentCacheTTL
+            ) {
+            case .useCached:
+                completion(onScreenWindowsById[windowId])
+            case .useFullList:
+                resolveFromFullList(windowId: windowId, queuedAt: queuedAt, completion: completion)
+            case .fetch:
+                pendingOnScreenCallbacks.append((windowId: windowId, queuedAt: queuedAt, callback: completion))
+                startOnScreenContentFetch()
+            }
+        }
+    }
+
+    private func startOnScreenContentFetch() {
+        guard !isRefreshingOnScreenContent, !pendingOnScreenCallbacks.isEmpty else { return }
+        isRefreshingOnScreenContent = true
+        Task.detached(priority: .userInitiated) { [weak self] in
+            // Hidden windows and those on other desktops go straight to the full list.
+            var visible: Set<CGWindowID> = []
+            if let ids = LBCopyOnScreenWindowIDs() {
+                for index in 0..<CFArrayGetCount(ids) { visible.insert(LBWindowIDAtIndex(ids, index)) }
+            }
+            await self?.fetchOnScreenContent(visible: visible)
+        }
+    }
+
+    private func fetchOnScreenContent(visible: Set<CGWindowID>) {
+        let elsewhere = pendingOnScreenCallbacks.filter { !visible.contains($0.windowId) }
+        pendingOnScreenCallbacks.removeAll { !visible.contains($0.windowId) }
+        for entry in elsewhere {
+            resolveFromFullList(windowId: entry.windowId, queuedAt: entry.queuedAt, completion: entry.callback)
+        }
+        guard !pendingOnScreenCallbacks.isEmpty else {
+            isRefreshingOnScreenContent = false
+            return
+        }
+        SCShareableContent.getExcludingDesktopWindows(true, onScreenWindowsOnly: true) { [weak self] content, _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.isRefreshingOnScreenContent = false
+                if let content {
+                    self.onScreenWindowsById = Dictionary(content.windows.map { ($0.windowID, $0) }, uniquingKeysWith: { $1 })
+                    self.onScreenContentAt = CFAbsoluteTimeGetCurrent()
+                    self.needsLivePrune = true
+                }
+                let callbacks = self.pendingOnScreenCallbacks
+                self.pendingOnScreenCallbacks.removeAll(keepingCapacity: false)
+                for entry in callbacks {
+                    if content != nil, let window = self.onScreenWindowsById[entry.windowId] {
+                        entry.callback(window)
+                    } else {
+                        // Missing here, or the short list failed. The full list decides.
+                        self.resolveFromFullList(windowId: entry.windowId, queuedAt: entry.queuedAt, completion: entry.callback)
+                    }
+                }
+            }
+        }
+    }
+
+    private func resolveFromFullList(windowId: CGWindowID, queuedAt: CFTimeInterval,
+                                     completion: @escaping (SCWindow?) -> Void) {
+        switch fullListLookup(windowId: windowId, queuedAt: queuedAt, now: CFAbsoluteTimeGetCurrent()) {
         case .useCached:
             completion(cachedWindowsById[windowId])
         case .failFast:

@@ -1,0 +1,4 @@
+module CWindowList {
+    header "WindowList.h"
+    export *
+}

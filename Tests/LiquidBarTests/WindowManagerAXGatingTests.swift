@@ -55,7 +55,7 @@ struct WindowManagerAXGatingTests {
     }
 
     @Test func allSpaceWindowIdsIncludeOffscreenSurfaces() {
-        let windowList: [[CFString: Any]] = [
+        let windowList: [WindowServerRow] = [
             [kCGWindowNumber as CFString: NSNumber(value: UInt32(10))],
             [
                 kCGWindowNumber as CFString: NSNumber(value: UInt32(20)),

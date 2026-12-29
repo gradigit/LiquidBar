@@ -330,29 +330,25 @@ final class AXObserverService {
     }
 
     private func observablePids() -> Set<pid_t> {
-        guard let windowList = CGWindowListCopyWindowInfo(
-            [.optionAll, .excludeDesktopElements],
-            kCGNullWindowID
-        ) as? [[CFString: Any]] else {
+        guard let windowList = WindowServerSurface.rows([.optionAll, .excludeDesktopElements]) else {
             return []
         }
 
         return Self.observablePids(from: windowList, ownPid: ownPid)
     }
 
-    nonisolated static func observablePids(from windowList: [[CFString: Any]], ownPid: pid_t) -> Set<pid_t> {
+    nonisolated static func observablePids(from windowList: [WindowServerRow], ownPid: pid_t) -> Set<pid_t> {
         var pids: Set<pid_t> = []
         pids.reserveCapacity(windowList.count)
 
         for dict in windowList {
-            if let layer = WindowServerSurface.parseInt(dict[kCGWindowLayer as CFString]), layer != 0 {
-                continue
-            }
-            let ownerName = dict[kCGWindowOwnerName as CFString] as? String
-            guard let pid = WindowServerSurface.parsePid(dict[kCGWindowOwnerPID as CFString]),
-                  shouldObserve(pid: pid, ownPid: ownPid, ownerName: ownerName) else {
-                continue
-            }
+            // Check the cheap fields first. Only accepted owners can skip
+            // subsequent rows, since a later layer-zero row may be eligible.
+            guard (WindowServerSurface.parseInt(dict.object(forKey: kCGWindowLayer)) ?? 0) == 0,
+                  let pid = WindowServerSurface.parsePid(dict.object(forKey: kCGWindowOwnerPID)),
+                  !pids.contains(pid),
+                  shouldObserve(pid: pid, ownPid: ownPid, ownerName: dict.object(forKey: kCGWindowOwnerName) as? String)
+            else { continue }
             pids.insert(pid)
         }
 
