@@ -23,7 +23,7 @@ enum TaskbarOverflowPlanner {
         guard !items.isEmpty, !fits(items) else { return identity }
 
         let removable: [(index: Int, id: WindowId)] = items.enumerated().compactMap { index, item in
-            guard case .window(let id, _, _, _, _, _, _) = item else { return nil }
+            guard !item.isPin, case .window(let id, _, _, _, _, _, _, _) = item else { return nil }
             return (index, id)
         }
         guard removable.count >= 2 else { return identity }
@@ -74,7 +74,7 @@ enum TaskbarOverflowPlanner {
     ) -> TaskbarOverflowPlan {
         let hiddenWindowIds = items.enumerated().compactMap { index, item -> WindowId? in
             guard removedIndices.contains(index),
-                  case .window(let id, _, _, _, _, _, _) = item else {
+                  case .window(let id, _, _, _, _, _, _, _) = item else {
                 return nil
             }
             return id

@@ -219,6 +219,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     // Apps tab controls
     private var blacklistField: NSTextField!
     private var pinnedAppsLabel: NSTextField!
+    private var pinnedAppsSidePopup: NSPopUpButton!
     private var pendingPinnedApps: [String]?
 
     // Advanced tab controls
@@ -1307,6 +1308,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         )
         view.addSubview(clearPinnedAppsBtn)
 
+        y -= 44
+
+        addLabel(L10n.tr("Pinned Apps Side:"), at: NSPoint(x: 15, y: y + 4), width: labelW, to: view)
+        pinnedAppsSidePopup = NSPopUpButton(frame: NSRect(x: controlX, y: y - 2, width: 180, height: 26), pullsDown: false)
+        pinnedAppsSidePopup.addItems(withTitles: localizedItems(["Left", "Right"]))
+        pinnedAppsSidePopup.target = self
+        pinnedAppsSidePopup.action = #selector(controlChanged(_:))
+        view.addSubview(pinnedAppsSidePopup)
+
         return view
     }
 
@@ -2126,6 +2136,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
 
         blacklistField.stringValue = Self.uniquePreservingOrder(config.blacklistedApps).joined(separator: ", ")
         pendingPinnedApps = nil
+        pinnedAppsSidePopup.selectItem(at: config.pinnedAppsSide == .left ? 0 : 1)
         pinnedAppsLabel.stringValue = config.pinnedApps.isEmpty ? L10n.tr("(none)") : config.pinnedApps.joined(separator: ", ")
 
         previewsEnabledCheckbox.state = config.previewsEnabled ? .on : .off
@@ -2345,7 +2356,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             config.systemIndicatorGraphSamples = defaults.systemIndicatorGraphSamples
         case 2:
             config.blacklistedApps = defaults.blacklistedApps
-            config.pinnedApps = defaults.pinnedApps
+            config.clearPins()
+            config.pinnedAppsSide = defaults.pinnedAppsSide
         case 3:
             config.previewsEnabled = defaults.previewsEnabled
             config.previewMode = defaults.previewMode
@@ -2918,9 +2930,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         }
 
         config.blacklistedApps = blacklist
-        if let pendingPinnedApps {
-            config.pinnedApps = pendingPinnedApps
-        }
+        if pendingPinnedApps != nil { config.clearPins() }
+        config.pinnedAppsSide = pinnedAppsSidePopup.indexOfSelectedItem == 1 ? .right : .left
         config.previewsEnabled = previewsEnabledCheckbox.state == .on
         config.previewMode = .staticImage
         if let delay = Int(previewHoverDelayField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)) {

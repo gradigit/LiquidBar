@@ -71,6 +71,11 @@ struct UserStateTests {
         #expect(state.systemIndicatorOrder == ["system.ram", "system.cpu"])
     }
 
+    @Test func testsNeverUseTheRealSettingsFolder() {
+        let real = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        #expect(!Config.configDirectory.path.hasPrefix(real.path))
+    }
+
     @Test func testReorderTabGroupWindows() {
         var state = UserState()
         let groupId = "g1"

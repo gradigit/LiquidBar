@@ -185,6 +185,7 @@
 "Pill" = "Pill";
 "Pin to Taskbar" = "Pin to Taskbar";
 "Pinned Apps:" = "Pinned Apps:";
+"Pinned Apps Side:" = "Pinned Apps Side:";
 "Pinned Left" = "Pinned Left";
 "Pinned Right" = "Pinned Right";
 "Pink" = "Pink";
@@ -238,6 +239,7 @@
 "Serious" = "Serious";
 "Settings" = "Settings";
 "Show Hidden Apps" = "Show Hidden Apps";
+"Show Label" = "Show Label";
 "Show Minimized Windows" = "Show Minimized Windows";
 "Reveal bar in app full screen" = "Reveal bar in app full screen";
 "Show group count badge" = "Show group count badge";
@@ -246,6 +248,7 @@
 "Show launcher button" = "Show launcher button";
 "Show menu bar icon" = "Show menu bar icon";
 "Show minimized windows (dimmed)" = "Show minimized windows (dimmed)";
+"Show on All Displays" = "Show on All Displays";
 "Show system indicators" = "Show system indicators";
 "Show window previews" = "Show window previews";
 "Sidebar Default:" = "Sidebar Default:";

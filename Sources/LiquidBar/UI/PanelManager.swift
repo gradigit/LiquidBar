@@ -277,6 +277,20 @@ final class PanelManager {
     /// item indices always agree with the rendered bar.
     nonisolated static func items(_ allItems: [TaskbarItem], for displayId: CGDirectDisplayID,
                                   mode: WindowDisplayMode) -> [TaskbarItem] {
+        // A window held by a pin is not listed a second time on the same bar.
+        var held = Set<UInt32>(), heldGroups = Set<String>()
+        for item in allItems where item.pin?.displayId == displayId {
+            if case .window(let id, _, _, _, _, _, _, _) = item { held.insert(id.raw) }
+            if case .appGroup(let bundle, _, _, _, _, _, _, _) = item { heldGroups.insert(bundle) }
+        }
+        let allItems = allItems.filter { item in
+            if let pin = item.pin { return pin.displayId == displayId }
+            switch item {
+            case .window(let id, _, _, _, _, _, _, _): return !held.contains(id.raw)
+            case .appGroup(let bundle, _, _, _, _, _, _, _): return !heldGroups.contains(bundle)
+            default: return true
+            }
+        }
         switch mode {
         case .perDisplay:
             return allItems.filter { item in
@@ -288,7 +302,6 @@ final class PanelManager {
             // so workspace badges differ per display without duplicating.
             return allItems.filter { item in
                 if case .customText(let id, _, let sid) = item, id.hasPrefix("workspace.") { return sid == displayId }
-                if case .pinnedApp(_, let sid) = item { return sid == displayId }
                 if case .pluginTile(_, _, _, _, _, let sid) = item { return sid == displayId }
                 if case .launcher(let sid) = item { return sid == displayId }
                 if case .tabGroup(_, _, _, _, _, _, _, let sid) = item { return sid == displayId }
@@ -324,7 +337,8 @@ final class PanelManager {
         hasher.combine(items.count)
         for item in items {
             switch item {
-            case .window(let id, let bundleId, let title, let appName, let isHidden, let isMinimized, let screenId):
+            case .window(let id, let bundleId, let title, let appName, let isHidden, let isMinimized, let screenId, let pin):
+                hasher.combine(pin)
                 hasher.combine(0)
                 hasher.combine(id.raw)
                 hasher.combine(bundleId)
@@ -333,7 +347,8 @@ final class PanelManager {
                 hasher.combine(isHidden)
                 hasher.combine(isMinimized)
                 hasher.combine(screenId)
-            case .appGroup(let bundleId, let appName, let windowCount, let windows, let isHidden, let isMinimized, let screenId):
+            case .appGroup(let bundleId, let appName, let windowCount, let windows, let isHidden, let isMinimized, let screenId, let pin):
+                hasher.combine(pin)
                 hasher.combine(1)
                 hasher.combine(bundleId)
                 hasher.combine(appName)
@@ -350,7 +365,8 @@ final class PanelManager {
                     hasher.combine(wid.raw)
                 }
                 hasher.combine(screenId)
-            case .pinnedApp(let bundleId, let screenId):
+            case .pinnedApp(let bundleId, let screenId, let state):
+                hasher.combine(state)
                 hasher.combine(2)
                 hasher.combine(bundleId)
                 hasher.combine(screenId)

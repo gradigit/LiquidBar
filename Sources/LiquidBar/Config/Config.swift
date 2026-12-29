@@ -313,6 +313,11 @@ struct Config: Codable, Sendable, Equatable {
     var displayBarScales: [DisplayBarScale] = []
     var blacklistedApps: [String]
     var pinnedApps: [String]
+    /// Where and how each pinned app is shown. See `reconcilePins`.
+    var pins: [PinnedApp] = []
+    /// Pin order as last dragged, per display UUID.
+    var pinnedAppOrder: [String: [String]] = [:]
+    var pinnedAppsSide: PinnedAppsSide = .left
     /// Custom user-defined items (spacers, text, links, folders).
     var customItems: [CustomItem]
     /// Built-in CPU/GPU/RAM labels shown before window items.
@@ -660,6 +665,9 @@ struct Config: Codable, Sendable, Equatable {
         showBarInFullscreen = c.decodeIgnoringInvalid(Bool.self, forKey: .showBarInFullscreen) ?? false
         blacklistedApps = try c.decode([String].self, forKey: .blacklistedApps)
         pinnedApps = try c.decode([String].self, forKey: .pinnedApps)
+        pins = c.decodeIgnoringInvalid([PinnedApp].self, forKey: .pins) ?? []
+        pinnedAppOrder = c.decodeIgnoringInvalid([String: [String]].self, forKey: .pinnedAppOrder) ?? [:]
+        pinnedAppsSide = c.decodeIgnoringInvalid(PinnedAppsSide.self, forKey: .pinnedAppsSide) ?? .left
         customItems = c.decodeIgnoringInvalid([CustomItem].self, forKey: .customItems) ?? []
         systemIndicatorsEnabled = c.decodeIgnoringInvalid(Bool.self, forKey: .systemIndicatorsEnabled) ?? true
         systemIndicatorRefreshIntervalMs = c.decodeIgnoringInvalid(Int.self, forKey: .systemIndicatorRefreshIntervalMs) ?? 1000
@@ -743,9 +751,24 @@ struct Config: Codable, Sendable, Equatable {
            !raw.isEmpty {
             return URL(fileURLWithPath: raw, isDirectory: true)
         }
+        #if DEBUG
+        if let testDirectory { return testDirectory }
+        #endif
         return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("LiquidBar", isDirectory: true)
     }
+
+    #if DEBUG
+    /// Tests that forget to choose a folder must not reach the user's own settings and
+    /// saved bar order.
+    private static let testDirectory: URL? = {
+        let process = ProcessInfo.processInfo
+        guard process.processName.contains("xctest") || process.processName.contains("swiftpm-testing")
+                || process.arguments.contains(where: { $0.contains(".xctest") }) else { return nil }
+        return FileManager.default.temporaryDirectory
+            .appendingPathComponent("liquidbar-tests-\(process.processIdentifier)", isDirectory: true)
+    }()
+    #endif
 
     static var configPath: URL {
         configDirectory.appendingPathComponent("config.json")
@@ -857,6 +880,7 @@ struct Config: Codable, Sendable, Equatable {
         blacklistedApps = blacklistedApps.filter { seenBlacklistedApps.insert($0).inserted }
         var seenPinnedApps = Set<String>()
         pinnedApps = pinnedApps.filter { seenPinnedApps.insert($0).inserted }
+        reconcilePins()
         disabledPluginIds = Array(Set(disabledPluginIds)).sorted()
     }
 

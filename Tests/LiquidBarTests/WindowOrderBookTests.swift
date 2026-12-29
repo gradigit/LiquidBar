@@ -27,6 +27,65 @@ struct WindowOrderBookTests {
         #expect(book.order == [10, 20, 30])
     }
 
+    private func tab(_ id: UInt32, _ bundle: String = "term", x: Double = 0) -> WindowInfo {
+        WindowInfo(id: WindowId(id), bundleId: BundleId(bundle), appName: "", title: "\(id)", isHidden: false,
+                   isMinimized: false, monitorId: MonitorId(1), bounds: WindowBounds(x: x, y: 30, width: 1280, height: 1378))
+    }
+
+    @Test func switchingTabsKeepsTheItemInPlace() {
+        var book = WindowOrderBook(order: [1, 50, 60, 2, 3])
+        let other = [tab(50, "a", x: 9), tab(60, "b", x: 9)]
+        func poll(_ front: UInt32, _ now: Double) -> [UInt32] {
+            let live = [tab(front)] + other
+            _ = book.followTabs(live: live, isDesktopSettled: true, now: now)
+            book.reconcile(live: live, existence: nil, now: now)
+            return book.order.filter { [front, 50, 60].contains($0) }
+        }
+        #expect(poll(1, 0) == [1, 50, 60])
+        #expect(poll(3, 1) == [3, 50, 60])
+        #expect(poll(2, 2) == [2, 50, 60])
+        #expect(poll(99, 3) == [99, 50, 60], "a new tab")
+        #expect(poll(1, 4) == [1, 50, 60])
+        #expect(Set(book.order) == [1, 2, 3, 50, 60, 99] && book.order.count == 6)
+    }
+
+    @Test func tabsSeenInSeparatePollsStillShareTheSlot() {
+        var book = WindowOrderBook(order: [1, 50, 2])
+        let other = tab(50, "a", x: 9)
+        _ = book.followTabs(live: [tab(1), other], isDesktopSettled: true, now: 0)
+        _ = book.followTabs(live: [other], isDesktopSettled: true, now: 1)
+        #expect(book.followTabs(live: [tab(2), other], isDesktopSettled: true, now: 1.3).map(\.sharesSlot) == [true])
+        #expect(book.order == [2, 1, 50])
+    }
+
+    @Test func terminalTabsOfSlightlyDifferentSizesShareTheSlot() {
+        func terminal(_ id: UInt32, _ x: Double, _ width: Double, _ height: Double) -> WindowInfo {
+            WindowInfo(id: WindowId(id), bundleId: BundleId("com.apple.Terminal"), appName: "", title: "", isHidden: false,
+                       isMinimized: false, monitorId: MonitorId(1), bounds: WindowBounds(x: x, y: 30, width: width, height: height))
+        }
+        var book = WindowOrderBook(order: [1, 50, 2])
+        let other = tab(50, "a", x: 9)
+        _ = book.followTabs(live: [terminal(1, 1277, 1283, 1380), other], isDesktopSettled: true, now: 0)
+        _ = book.followTabs(live: [terminal(2, 1280, 1279, 1374), other], isDesktopSettled: true, now: 1)
+        #expect(book.order == [2, 1, 50])
+        // Closing the second tab hides the tab bar.
+        _ = book.followTabs(live: [terminal(1, 1280, 1276, 1344), other], isDesktopSettled: true, now: 5)
+        #expect(book.order == [1, 2, 50])
+    }
+
+    @Test func otherChangesAreNotTakenForTabs() {
+        func after(_ live: [WindowInfo], settled: Bool = true, now: Double = 1) -> [UInt32] {
+            var book = WindowOrderBook(order: [1, 50, 2, 70])
+            _ = book.followTabs(live: [tab(1), tab(50, "a")], isDesktopSettled: true, now: 0)
+            _ = book.followTabs(live: live, isDesktopSettled: settled, now: now)
+            return book.order
+        }
+        #expect(after([tab(2, x: 700), tab(50, "a")]) == [1, 50, 2, 70], "another place")
+        #expect(after([tab(2), tab(50, "a")], settled: false) == [1, 50, 2, 70], "desktop switch")
+        #expect(after([tab(2), tab(70, "b")]) == [1, 50, 2, 70], "other apps changed too")
+        #expect(after([tab(1), tab(2), tab(50, "a")]) == [1, 50, 2, 70], "a second window")
+    }
+
     @Test func backgroundTabKeepsItsSlotWhenExistenceIsUnknown() {
         var book = WindowOrderBook(order: [1, 2, 3])
         book.reconcile(live: [w(1), w(3)], existence: nil, now: 0)

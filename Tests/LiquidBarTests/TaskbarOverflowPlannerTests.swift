@@ -212,7 +212,7 @@ struct TaskbarOverflowPlannerTests {
 
     private static func windowIds(in items: [TaskbarItem]) -> [UInt32] {
         items.compactMap { item in
-            guard case .window(let id, _, _, _, _, _, _) = item else { return nil }
+            guard case .window(let id, _, _, _, _, _, _, _) = item else { return nil }
             return id.raw
         }
     }

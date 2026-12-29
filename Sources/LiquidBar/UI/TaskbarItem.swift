@@ -1,12 +1,22 @@
 // MARK: - TaskbarItem
 
+/// How a pin looks and what its menu offers.
+struct PinState: Hashable, Sendable {
+    /// The app's name as Finder shows it.
+    var name = ""
+    var showsLabel = false
+    var isRunning = false
+    var isOnAllDisplays = false
+    var displayId: UInt32 = 0
+}
+
 enum TaskbarItem: Sendable {
-    case window(id: WindowId, bundleId: String, title: String, appName: String, isHidden: Bool, isMinimized: Bool, screenId: UInt32)
-    case appGroup(bundleId: String, appName: String, windowCount: Int, windows: [WindowId], isHidden: Bool, isMinimized: Bool, screenId: UInt32)
+    case window(id: WindowId, bundleId: String, title: String, appName: String, isHidden: Bool, isMinimized: Bool, screenId: UInt32, pin: PinState? = nil)
+    case appGroup(bundleId: String, appName: String, windowCount: Int, windows: [WindowId], isHidden: Bool, isMinimized: Bool, screenId: UInt32, pin: PinState? = nil)
     /// Windows hidden from the taskbar because the horizontal bar has reached
     /// its minimum readable item widths. Selecting this item opens a thumbnail shelf.
     case windowOverflow(windows: [WindowId], screenId: UInt32)
-    case pinnedApp(bundleId: String, screenId: UInt32)
+    case pinnedApp(bundleId: String, screenId: UInt32, state: PinState = PinState())
     /// Launcher / start button (per display).
     case launcher(screenId: UInt32)
     /// Sidebar tile backed by a plugin/provider.
@@ -24,10 +34,10 @@ enum TaskbarItem: Sendable {
 
     var bundleId: String {
         switch self {
-        case .window(_, let bundleId, _, _, _, _, _): bundleId
-        case .appGroup(let bundleId, _, _, _, _, _, _): bundleId
+        case .window(_, let bundleId, _, _, _, _, _, _): bundleId
+        case .appGroup(let bundleId, _, _, _, _, _, _, _): bundleId
         case .windowOverflow: "sf:rectangle.stack.fill"
-        case .pinnedApp(let bundleId, _): bundleId
+        case .pinnedApp(let bundleId, _, _): bundleId
         case .launcher: "sf:magnifyingglass"
         case .pluginTile(_, let providerId, _, _, _, _): providerId ?? "sf:square.grid.2x2"
         case .tabGroup(_, let representativeBundleId, _, _, _, _, _, _): representativeBundleId
@@ -60,10 +70,10 @@ enum TaskbarItem: Sendable {
 
     var screenId: UInt32? {
         switch self {
-        case .window(_, _, _, _, _, _, let screenId): screenId
-        case .appGroup(_, _, _, _, _, _, let screenId): screenId
+        case .window(_, _, _, _, _, _, let screenId, _): screenId
+        case .appGroup(_, _, _, _, _, _, let screenId, _): screenId
         case .windowOverflow(_, let screenId): screenId
-        case .pinnedApp(_, let screenId): screenId
+        case .pinnedApp(_, let screenId, _): screenId
         case .launcher(let screenId): screenId
         case .pluginTile(_, _, _, _, _, let screenId): screenId
         case .tabGroup(_, _, _, _, _, _, _, let screenId): screenId
@@ -77,8 +87,8 @@ enum TaskbarItem: Sendable {
     /// Whether this item represents a hidden or minimized window/group
     var isDimmed: Bool {
         switch self {
-        case .window(_, _, _, _, let isHidden, let isMinimized, _): isHidden || isMinimized
-        case .appGroup(_, _, _, _, let isHidden, let isMinimized, _): isHidden || isMinimized
+        case .window(_, _, _, _, let isHidden, let isMinimized, _, _): isHidden || isMinimized
+        case .appGroup(_, _, _, _, let isHidden, let isMinimized, _, _): isHidden || isMinimized
         case .windowOverflow: false
         case .pinnedApp: false
         case .launcher: false
@@ -94,8 +104,8 @@ enum TaskbarItem: Sendable {
     /// Whether this item represents a hidden app/window (Cmd+H).
     var isHidden: Bool {
         switch self {
-        case .window(_, _, _, _, let isHidden, _, _): isHidden
-        case .appGroup(_, _, _, _, let isHidden, _, _): isHidden
+        case .window(_, _, _, _, let isHidden, _, _, _): isHidden
+        case .appGroup(_, _, _, _, let isHidden, _, _, _): isHidden
         case .tabGroup(_, _, _, _, _, let isHidden, _, _): isHidden
         default: false
         }
@@ -104,8 +114,8 @@ enum TaskbarItem: Sendable {
     /// Whether this item represents a minimized window/group (green/yellow button minimize).
     var isMinimized: Bool {
         switch self {
-        case .window(_, _, _, _, _, let isMinimized, _): isMinimized
-        case .appGroup(_, _, _, _, _, let isMinimized, _): isMinimized
+        case .window(_, _, _, _, _, let isMinimized, _, _): isMinimized
+        case .appGroup(_, _, _, _, _, let isMinimized, _, _): isMinimized
         case .tabGroup(_, _, _, _, _, _, let isMinimized, _): isMinimized
         default: false
         }
@@ -116,21 +126,22 @@ enum TaskbarItem: Sendable {
         if iconsOnly { return "" }
 
         switch self {
-        case .window(_, _, let title, let appName, _, _, _):
+        case .window(_, _, let title, let appName, _, _, _, _):
             let text = title.isEmpty ? appName : title
             if text.count > 30 {
                 return String(text.prefix(27)) + "..."
             }
             return text
 
-        case .appGroup(_, let appName, _, _, _, _, _):
+        case .appGroup(_, let appName, _, _, _, _, _, _):
             // Window count is rendered as a dedicated badge, so keep the title clean.
             return appName
 
         case .windowOverflow(let windows, _):
             return L10n.tr("%@ more windows", "\(windows.count)")
 
-        case .pinnedApp(let bundleId, _):
+        case .pinnedApp(let bundleId, _, let state):
+            if !state.name.isEmpty { return state.name }
             return bundleId.split(separator: ".").last.map(String.init) ?? bundleId
 
         case .launcher:
@@ -181,6 +192,26 @@ enum TaskbarItem: Sendable {
     }
 
     var supportsTaskbarDrag: Bool { !isWindowOverflow }
+
+    /// Set for a pin, whether it stands for a closed app or holds one of its windows.
+    var pin: PinState? {
+        switch self {
+        case .pinnedApp(_, _, let state): state
+        case .window(_, _, _, _, _, _, _, let pin): pin
+        case .appGroup(_, _, _, _, _, _, _, let pin): pin
+        default: nil
+        }
+    }
+
+    var isPin: Bool { pin != nil }
+
+    /// The same for a pin's whole life, so its tile is not rebuilt when its app opens.
+    var pinIdentity: String? { pin.map { "pin-\(bundleId)-\($0.displayId)" } }
+
+    /// Pins keep to icons unless their label was turned on.
+    var hidesPinLabel: Bool {
+        pin.map { !$0.showsLabel } ?? false
+    }
 }
 
 // MARK: - UIRenderer

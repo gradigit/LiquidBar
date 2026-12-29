@@ -211,8 +211,13 @@ the bottom of each tab for an overview of that tab.
   below the menu bar alone does not trigger the full-screen policy.
 - **Custom items:** pinned apps, files, folders, URLs, spacers, launcher items,
   and user-defined tab groups.
-- **Stable pinned apps:** pinned apps stay on the bar on every desktop, even when
-  they are not running.
+- **Stable pinned apps:** pinned apps sit together at the left end of the bar (or
+  the right, in **Preferences > Apps**) as icons, on every desktop, whether or not
+  they are running. A dot marks the ones that are. When its app is open, a pin
+  holds one of its windows; any others stay in the bar as usual. Each pin stays on the display
+  where you added it, in the order you drag it to. Right-click a pin to show its
+  name or to show it on every display. If its display is disconnected, a pin waits
+  on the main display until it returns.
 - **Plugin groundwork:** experimental provider/plugin runtime for future
   extensibility, including media-control style tiles.
 
@@ -333,7 +338,7 @@ LIQUIDBAR_CREATE_DMG=1 LIQUIDBAR_CREATE_ZIP=0 ./scripts/build_release_app.sh
 open build/release/LiquidBar.app
 ```
 
-The release builder can produce `build/release/LiquidBar-2.1.3.dmg`. Official
+The release builder can produce `build/release/LiquidBar-2.2.0.dmg`. Official
 releases are signed with LiquidBar's own certificate, not an Apple one, so macOS
 Gatekeeper warns about a manual download. See `docs/RELEASE.md`.
 
@@ -410,9 +415,10 @@ codesign --verify --deep --strict -R='identifier "com.gradigit.LiquidBar" and ce
 
 ## Status
 
-The current release is `v2.1.3`, which fixes wrong Claude and Codex usage numbers
-and lists every Codex account on hover. See the
-[v2.1.3 release notes](docs/RELEASE_NOTES_v2.1.3.md). `v2.1.2` fixed windows that
+The current release is `v2.2.0`, which gives pinned apps their own end of the bar
+and keeps items in place when you switch tabs. See the
+[v2.2.0 release notes](docs/RELEASE_NOTES_v2.2.0.md). `v2.1.3` fixed wrong Claude and
+Codex usage numbers and lists every Codex account on hover. `v2.1.2` fixed windows that
 moved or shrank by themselves, and several window command and zone problems. `v2.1.1` made the selected
 window easier to see in the Cmd-Tab grid and shows pinned apps on every desktop. `v2.1.0` added the window grid
 and a setting to choose between it and the carousel. `v2.0.5` removes freezes and

@@ -448,6 +448,7 @@ enum HeadlessChecks {
             let output = URL(fileURLWithPath: directory)
             try checkClaude(output)
             try checkDrawer(output)
+            try checkPins(output)
         }
     }
 
@@ -1076,6 +1077,57 @@ enum HeadlessChecks {
         precondition(shelf.missingGridThumbnails() == nil)
         precondition(shelf.debugUsesSharedGlassBackground() && shelf.debugPillCount == 0)
         print("PASS offscreen switcher layout, vertical traversal, scrolling, visible capture and thumbnail reuse")
+    }
+
+    /// Draws bars with pins at either end, and times the layout with and without them.
+    @MainActor static func checkPins(_ output: URL) throws {
+        let icons = IconCache()
+        let sheet = NSImage(size: NSSize(width: 1200, height: 160))
+        var rows: [NSBitmapImageRep] = []
+        for (side, count, pinned) in [(PinnedAppsSide.left, 4, true), (.right, 4, true), (.left, 14, true), (.left, 4, false)] {
+            var config = Config()
+            config.pinnedAppsSide = side
+            let pins: [TaskbarItem] = !pinned ? [] : [
+                .pinnedApp(bundleId: "com.apple.finder", screenId: 1, state: .init(name: "Finder", isRunning: true)),
+                .window(id: WindowId(99), bundleId: "com.apple.Safari", title: "Page", appName: "Safari", isHidden: false,
+                        isMinimized: false, screenId: 1, pin: .init(name: "Safari", isRunning: true, displayId: 1)),
+                .pinnedApp(bundleId: "com.apple.calculator", screenId: 1, state: .init(name: "Calculator", showsLabel: true)),
+            ]
+            let windows = (0..<count).map { index -> TaskbarItem in
+                .window(id: WindowId(UInt32(index + 1)), bundleId: "com.apple.TextEdit", title: "Document \(index + 1)",
+                        appName: "TextEdit", isHidden: false, isMinimized: false, screenId: 1)
+            }
+            let items = PinnedAppsComposer.compose(launchers: [], pins: pins, items: windows,
+                                                   trailing: [.customText(id: "system.cpu", text: "33%", screenId: 1)], side: side)
+            let renderer = NativeBarRenderer()
+            renderer.registerPanel(displayId: 1, barWidth: 1200, barHeight: 32, scale: 2)
+            renderer.updateItems(items, config: config, iconCache: icons, displayId: 1)
+            let view = NativeBarView(frame: NSRect(x: 0, y: 0, width: 1200, height: 32))
+            view.configure(scale: 2)
+            guard let snapshot = renderer.snapshot(displayId: 1) else { throw CocoaError(.fileReadUnknown) }
+            view.applySnapshot(snapshot, fontSize: CGFloat(config.fontSize), barHeight: 32)
+            view.layoutSubtreeIfNeeded()
+            guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds),
+                  let context = NSGraphicsContext(bitmapImageRep: bitmap) else { throw CocoaError(.fileReadUnknown) }
+            view.layer?.render(in: context.cgContext)
+            rows.append(bitmap)
+            let start = clock()
+            for turn in 0..<200 {
+                config.maxTitleWidth = 120 + turn % 2
+                renderer.updateItems(items, config: config, iconCache: icons, displayId: 1)
+            }
+            print("Bar layout CPU ms side=\(side) windows=\(count) pins=\(pins.count)",
+                  Double(clock() - start) * 1000 / Double(CLOCKS_PER_SEC) / 200)
+            renderer.shutdown()
+        }
+        sheet.lockFocus()
+        NSColor(white: 0.16, alpha: 1).setFill()
+        NSRect(x: 0, y: 0, width: 1200, height: 160).fill()
+        for (index, row) in rows.enumerated() { row.draw(in: NSRect(x: 0, y: 124 - index * 40, width: 1200, height: 32)) }
+        sheet.unlockFocus()
+        guard let data = sheet.tiffRepresentation, let image = NSBitmapImageRep(data: data) else { throw CocoaError(.fileReadUnknown) }
+        try image.representation(using: .png, properties: [:])?.write(to: output.appendingPathComponent("pins.png"))
+        print("PASS pins drawn at either end")
     }
 
     @MainActor static func checkDrawer(_ output: URL) throws {

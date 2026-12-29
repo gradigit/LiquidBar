@@ -22,6 +22,25 @@ struct WindowOrderBook: Sendable {
     /// the old window closed, and only when it is the app's single candidate.
     static let sameAppHandoffWindow: CFAbsoluteTime = 60
 
+    /// How long a tab may take to replace the one before it on screen.
+    static let tabSwitchDuration: CFAbsoluteTime = 1
+
+    private struct Sighting {
+        let window: WindowInfo
+        let at: CFAbsoluteTime
+    }
+
+    struct TabSwitch: Equatable {
+        let shown: UInt32
+        let hidden: UInt32
+        /// False when the two look like different windows, so each kept its own slot.
+        let sharesSlot: Bool
+    }
+
+    private var lastLive: [WindowInfo] = []
+    private var appeared: [Sighting] = []
+    private var vanished: [Sighting] = []
+
     private(set) var order: [UInt32]
     private var identities: [UInt32: Identity] = [:]
     private var closedAt: [UInt32: CFAbsoluteTime] = [:]
@@ -29,6 +48,62 @@ struct WindowOrderBook: Sendable {
     init(order: [UInt32] = []) {
         var seen = Set<UInt32>()
         self.order = order.filter { seen.insert($0).inserted }
+    }
+
+    /// macOS gives every native tab its own window and lists only the front one. A tab that
+    /// comes to the front takes the slot of the tab it covers, so the item stays put.
+    ///
+    /// The two are the same window when one of an app's windows is replaced by another in
+    /// the same place and nothing else on the desktop changes. Call before
+    /// `reconcile`. Switching desktops looks similar, so it only resets what is remembered.
+    mutating func followTabs(live: [WindowInfo], isDesktopSettled: Bool, now: CFAbsoluteTime) -> [TabSwitch] {
+        let before = lastLive
+        lastLive = live
+        guard isDesktopSettled, !before.isEmpty else {
+            appeared.removeAll(keepingCapacity: true)
+            vanished.removeAll(keepingCapacity: true)
+            return []
+        }
+        if before.count == live.count, before.elementsEqual(live, by: { $0.id == $1.id }) { return [] }
+        let beforeIds = Set(before.map(\.id)), liveIds = Set(live.map(\.id))
+        guard beforeIds != liveIds else { return [] }
+        func isFresh(_ sighting: Sighting) -> Bool { now - sighting.at <= Self.tabSwitchDuration }
+        func isShown(_ window: WindowInfo) -> Bool { !window.isHidden && !window.isMinimized }
+        vanished = vanished.filter { isFresh($0) && !liveIds.contains($0.window.id) }
+            + before.filter { !liveIds.contains($0.id) && isShown($0) }.map { Sighting(window: $0, at: now) }
+        appeared = appeared.filter { isFresh($0) && liveIds.contains($0.window.id) }
+            + live.filter { !beforeIds.contains($0.id) && isShown($0) }.map { Sighting(window: $0, at: now) }
+        guard !appeared.isEmpty, !vanished.isEmpty,
+              Set((appeared + vanished).map(\.window.bundleId.raw)).count == 1 else { return [] }
+
+        var switches: [TabSwitch] = []
+        for candidate in appeared {
+            let window = candidate.window
+            let covered = vanished.filter { Self.isSamePlace($0.window, window) }
+            guard covered.count == 1, let slot = order.firstIndex(of: covered[0].window.id.raw) else {
+                // Report a change once, not again on every poll while it is remembered.
+                if let other = vanished.first, candidate.at == now || vanished.contains(where: { $0.at == now }) {
+                    switches.append(TabSwitch(shown: window.id.raw, hidden: other.window.id.raw, sharesSlot: false))
+                }
+                continue
+            }
+            let hidden = covered[0].window.id.raw, shown = window.id.raw
+            order[slot] = shown
+            order = order.enumerated().filter { $0.offset == slot || $0.element != shown }.map(\.element)
+            order.insert(hidden, at: (order.firstIndex(of: shown) ?? slot) + 1)
+            vanished.removeAll { $0.window.id.raw == hidden }
+            switches.append(TabSwitch(shown: shown, hidden: hidden, sharesSlot: true))
+        }
+        appeared.removeAll { seen in switches.contains { $0.shown == seen.window.id.raw && $0.sharesSlot } }
+        return switches
+    }
+
+    /// Terminal fits each tab to whole characters, so tabs of one window can differ by a
+    /// few points. The height also changes by a tab bar when the second tab opens or closes.
+    private static func isSamePlace(_ a: WindowInfo, _ b: WindowInfo) -> Bool {
+        a.monitorId == b.monitorId
+            && abs(a.bounds.x - b.bounds.x) <= 8 && abs(a.bounds.y - b.bounds.y) <= 8
+            && abs(a.bounds.width - b.bounds.width) <= 24 && abs(a.bounds.height - b.bounds.height) <= 48
     }
 
     /// Updates the order for one poll.

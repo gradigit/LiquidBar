@@ -149,8 +149,10 @@ TIPS = [
     # Apps
     ("Blacklisted Apps:", "Apps whose windows never appear on the bar.",
      "작업 표시줄에 윈도우가 절대 표시되지 않는 앱입니다."),
-    ("Pinned Apps:", "Apps that stay on the bar even when they are not running. Click one to launch it.",
-     "실행 중이 아니어도 작업 표시줄에 남아 있는 앱입니다. 클릭하면 실행됩니다."),
+    ("Pinned Apps:", "Apps that stay on the bar even when they are not running. Click one to open it or bring it forward. Right-click a pin to show its name or to show it on every display.",
+     "실행 중이 아니어도 작업 표시줄에 남아 있는 앱입니다. 클릭하면 열리거나 앞으로 나옵니다. 고정된 앱을 오른쪽 클릭하면 이름을 표시하거나 모든 디스플레이에 표시할 수 있습니다."),
+    ("Pinned Apps Side:", "The end of the bar that holds pinned apps. On a vertical bar, left is the top and right is the bottom.",
+     "고정된 앱이 모이는 작업 표시줄의 끝입니다. 세로 작업 표시줄에서는 왼쪽이 위, 오른쪽이 아래입니다."),
     # Advanced · Permissions
     ("Accessibility:", "Needed to focus, move, resize, hide and close windows, and for zones and window commands.",
      "윈도우를 앞으로 가져오고, 옮기고, 크기를 바꾸고, 가리고, 닫는 데 필요합니다. 영역과 윈도우 명령에도 필요합니다."),
@@ -238,10 +240,10 @@ TABS = [
      "• 시스템 표시기: 작업 표시줄의 CPU, GPU, 메모리, 온도, Codex와 Claude 사용량. 포인터를 올리면 자세한 정보가 나타나고, CPU, GPU, RAM을 클릭하면 LiquidScope가 열립니다."),
     ("Apps\nWhich apps the bar shows.\n\n"
      "• Blacklisted apps never appear on the bar.\n"
-     "• Pinned apps stay on the bar even when they are closed; click one to launch it. Pinning per desktop is experimental.",
+     "• Pinned apps stay on the bar even when they are closed; click one to open it. Each stays on the display where you pinned it.",
      "앱\n작업 표시줄에 표시할 앱입니다.\n\n"
      "• 제외할 앱은 작업 표시줄에 절대 나타나지 않습니다.\n"
-     "• 고정된 앱은 종료된 상태에서도 작업 표시줄에 남아 있으며, 클릭하면 실행됩니다. 데스크탑별 고정은 실험적 기능입니다."),
+     "• 고정된 앱은 종료된 상태에서도 작업 표시줄에 남아 있으며, 클릭하면 열립니다. 각 앱은 고정한 디스플레이에 표시됩니다."),
     ("Advanced\nPermissions, previews and diagnostics.\n\n"
      "• Permissions: what LiquidBar needs from macOS and why. Click Open Settings to grant one.\n"
      "• Previews: hover thumbnails and how much memory they use.\n"
