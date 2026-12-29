@@ -125,6 +125,59 @@ struct PinnedAppsComposerTests {
         }
     }
 
+    @Test func badgesAreShortAndStayOnTheirPin() throws {
+        #expect(["7", "99", "100", "1,204", "•", "New"].map(DockBadgeReader.shortText) == ["7", "99", "99+", "99+", "", ""])
+        let badged = TaskbarItem.pinnedApp(bundleId: "a", screenId: 1, state: PinState(name: "A", isRunning: true, displayId: 1, badge: "99+"))
+        let bar = try layout(3, side: .left, pins: [badged, pin("b")])
+        let badge = try #require(bar.nativeTextItems.first { $0.badgeFontSize != nil })
+        #expect(bar.nativeTextItems.filter { $0.badgeFontSize != nil }.count == 1 && badge.title == "99+")
+        #expect(CGFloat(badge.x) >= bar.items[0].rect.minX && CGFloat(badge.x + badge.maxWidth) <= bar.items[0].rect.maxX)
+        #expect(pinRects(bar) == pinRects(try layout(3, side: .left, pins: [pin("a"), pin("b")])), "a badge moves nothing")
+        let dotted = TaskbarItem.pinnedApp(bundleId: "a", screenId: 1, state: PinState(name: "A", isRunning: true, displayId: 1, badge: ""))
+        let dotBar = try layout(3, side: .left, pins: [dotted])
+        let dot = try #require(dotBar.nativeTextItems.first { $0.badgeFontSize != nil })
+        #expect(CGFloat(dot.x) < dotBar.items[0].iconRect.maxX, "a dot touches its icon")
+    }
+
+    @Test func badgeDigitsAreCentered() throws {
+        let scale = 8
+        for text in ["1", "3", "13", "88", "99+"] {
+            let cell = TaskbarTextFieldCell(textCell: text)
+            cell.font = .monospacedDigitSystemFont(ofSize: 9, weight: .semibold)
+            cell.badgeColor = .red
+            let size = NSSize(width: 26, height: 13)
+            let rep = try #require(NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: Int(size.width) * scale, pixelsHigh: Int(size.height) * scale, bitsPerSample: 8,
+                samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+            let context = try #require(NSGraphicsContext(bitmapImageRep: rep))
+            context.cgContext.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = context
+            cell.draw(withFrame: NSRect(origin: .zero, size: size), in: NSView())
+            NSGraphicsContext.restoreGraphicsState()
+            var xs: [Int] = [], ys: [Int] = []
+            for y in 0..<rep.pixelsHigh {
+                for x in 0..<rep.pixelsWide {
+                    if let color = rep.colorAt(x: x, y: y), color.alphaComponent > 0.9, color.blueComponent > 0.5 { xs.append(x); ys.append(y) }
+                }
+            }
+            let left = try #require(xs.min()), right = try #require(xs.max()), top = try #require(ys.min()), bottom = try #require(ys.max())
+            #expect(abs(Double(left + right + 1) / 2 / Double(scale) - 13) < 0.2, "\(text) is off sideways")
+            #expect(abs(Double(top + bottom + 1) / 2 / Double(scale) - 6.5) < 0.2, "\(text) is off vertically")
+        }
+    }
+
+    @Test func aLineSetsPinsApartFromWindows() throws {
+        func lines(_ bar: NativeBarSnapshot) -> [NSRect] { bar.decorations.filter { $0.kind == .separator }.map(\.rect) }
+        let left = try layout(2, side: .left, pins: [pin("a"), pin("b")])
+        #expect(lines(left).count == 1)
+        #expect(lines(left)[0].minX > left.items[1].rect.maxX && lines(left)[0].maxX < left.items[2].rect.minX)
+        let right = try layout(2, side: .right, pins: [pin("a"), pin("b")])
+        #expect(lines(right).count == 1 && lines(right)[0].maxX < pinRects(right)[0].minX)
+        #expect(lines(try layout(0, side: .left, pins: [pin("a")])).isEmpty, "nothing to set apart")
+        #expect(lines(try layout(3, side: .left, pins: [])).isEmpty)
+    }
+
     // MARK: Windows
 
     private func safari(_ id: UInt32, screen: UInt32 = 1) -> TaskbarItem {

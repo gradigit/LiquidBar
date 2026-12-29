@@ -122,6 +122,11 @@ final class EventLoop {
     private var appNames: [String: String] = [:]
     /// Apps running now. Read only while there are pins, and again after a launch or quit.
     private var runningBundleIds: Set<String>?
+    private let dockBadgeReader = DockBadgeReader()
+    private var pinBadges: [String: String] = [:]
+    private var pinBadgesReadAt: CFAbsoluteTime = 0
+    private var isReadingPinBadges = false
+    nonisolated static let pinBadgeInterval: CFAbsoluteTime = 2
     private var lastBarViewDataSnapshotByDisplay: [CGDirectDisplayID: BarViewDataSnapshot] = [:]
     private var lastBarViewIdentityByDisplay: [CGDirectDisplayID: ObjectIdentifier] = [:]
     private var pendingWindowCloses = PendingWindowCloseState()
@@ -1034,6 +1039,7 @@ final class EventLoop {
                 panelManager.resumeAllDisplayLinks()
             }
             updateFullscreenBarVisibility(now: now)
+            refreshPinBadges(now: now)
             if now - lastAXObserverStateCheck > axObserverFallbackRefreshInterval {
                 scheduleAXObserverRefresh(delay: 0.20)
                 lastAXObserverStateCheck = now
@@ -3031,9 +3037,33 @@ final class EventLoop {
                 .pinnedApp(bundleId: pin.bundleId, screenId: UInt32(id), state: PinState(
                     name: appName(pin.bundleId), showsLabel: pin.showsLabel,
                     isRunning: running.contains(pin.bundleId), isOnAllDisplays: pin.allDisplays,
-                    displayId: UInt32(id)
+                    displayId: UInt32(id),
+                    badge: running.contains(pin.bundleId) ? pinBadges[pin.bundleId] : nil
                 ))
             }
+        }
+    }
+
+    /// About 0.2 ms of Dock work per running pin, away from the main thread.
+    private func refreshPinBadges(now: CFAbsoluteTime) {
+        guard !config.pins.isEmpty, !isReadingPinBadges, now - pinBadgesReadAt >= Self.pinBadgeInterval,
+              let running = runningBundleIds else { return }
+        pinBadgesReadAt = now
+        let apps = running.intersection(config.pins.map(\.bundleId))
+        guard !apps.isEmpty, AXIsProcessTrusted(),
+              let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first else {
+            if !pinBadges.isEmpty { pinBadges = [:]; renderUI() }
+            return
+        }
+        isReadingPinBadges = true
+        dockBadgeReader.read(apps, dockPid: dock.processIdentifier) { [weak self] badges in
+            guard let self else { return }
+            self.isReadingPinBadges = false
+            guard let badges else { return }
+            let short = badges.mapValues(DockBadgeReader.shortText)
+            guard short != self.pinBadges else { return }
+            self.pinBadges = short
+            self.renderUI()
         }
     }
 
