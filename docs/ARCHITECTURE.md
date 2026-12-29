@@ -136,6 +136,30 @@ recreates (same app and title, or the app's single new window within 60
 seconds) takes it over. Genuinely new windows are appended in creation order,
 not focus order.
 
+macOS gives every native tab its own window and lists only the front one.
+`WindowOrderBook.followTabs` gives a tab that replaces another in the same place
+the slot of the tab it covers, so the item stays put. Tabs of one window can
+differ by a few points, and in height by a tab bar when the second tab opens or
+closes. A desktop switch looks similar, so it only resets what is remembered.
+Place changes are logged under the `ui` category by window number only.
+
+### Pinned Apps
+
+`pinned_apps` decides which apps are pinned. `pins` adds each pin's display,
+label and all-displays choice, and `pinned_app_order` the order per display UUID.
+`Config.reconcilePins` joins them on load, so older configs and hand edits work.
+`PinnedAppsComposer` places pins on displays, moves those of a missing display to
+the main one without changing their saved display, and gives each pin one of its
+app's windows. A held window is an ordinary `.window` item that carries a
+`PinState`, so clicks, previews and focus need no special case. The app's other
+windows stay in the window area, and pin widths do not depend on what they hold,
+so pins never move when windows open or close.
+
+`DockBadgeReader` reads unread badges from the Dock's Accessibility tree. The Dock
+does not announce changes, so running pinned apps are read every two seconds, off
+the main thread. Badges are drawn in the text layer, because decorations sit
+under icons.
+
 `WindowStateStore` shares ordered and logically deduplicated snapshots across
 readers. Changes to the window map or order invalidate both, including geometry
 updates that alone do not trigger a bar repaint. The switcher reuses views
@@ -376,7 +400,8 @@ By default, LiquidBar stores config under:
 ```
 
 During tests and local development, set `LIQUIDBAR_CONFIG_DIR` to isolate config
-and state from the real user profile.
+and state from the real user profile. Debug test runs that do not set it use a
+temporary folder.
 
 CLI helpers:
 
