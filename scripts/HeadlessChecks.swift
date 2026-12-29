@@ -1088,10 +1088,10 @@ enum HeadlessChecks {
             var config = Config()
             config.pinnedAppsSide = side
             let pins: [TaskbarItem] = !pinned ? [] : [
-                .pinnedApp(bundleId: "com.apple.finder", screenId: 1, state: .init(name: "Finder", isRunning: true)),
+                .pinnedApp(bundleId: "com.apple.finder", screenId: 1, state: .init(name: "Finder", isRunning: true, badge: "3")),
                 .window(id: WindowId(99), bundleId: "com.apple.Safari", title: "Page", appName: "Safari", isHidden: false,
-                        isMinimized: false, screenId: 1, pin: .init(name: "Safari", isRunning: true, displayId: 1)),
-                .pinnedApp(bundleId: "com.apple.calculator", screenId: 1, state: .init(name: "Calculator", showsLabel: true)),
+                        isMinimized: false, screenId: 1, pin: .init(name: "Safari", isRunning: true, badge: "99+")),
+                .pinnedApp(bundleId: "com.apple.calculator", screenId: 1, state: .init(name: "Calculator", showsLabel: true, badge: "")),
             ]
             let windows = (0..<count).map { index -> TaskbarItem in
                 .window(id: WindowId(UInt32(index + 1)), bundleId: "com.apple.TextEdit", title: "Document \(index + 1)",
@@ -1109,7 +1109,28 @@ enum HeadlessChecks {
             view.layoutSubtreeIfNeeded()
             guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds),
                   let context = NSGraphicsContext(bitmapImageRep: bitmap) else { throw CocoaError(.fileReadUnknown) }
+            context.cgContext.setFillColor(NSColor(white: 0.16, alpha: 1).cgColor)
+            context.cgContext.fill(CGRect(x: 0, y: 0, width: 1200, height: 32))
             view.layer?.render(in: context.cgContext)
+            // Text fields draw themselves, so they are missing from the layer pass.
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = context
+            func drawText(in parent: NSView) {
+                for child in parent.subviews where !child.isHidden {
+                    if let field = child as? NSTextField, let cell = field.cell {
+                        context.cgContext.saveGState()
+                        let origin = field.convert(NSPoint(x: 0, y: field.isFlipped ? field.bounds.height : 0), to: view)
+                        context.cgContext.translateBy(x: origin.x, y: origin.y + (field.isFlipped ? field.bounds.height : 0))
+                        if field.isFlipped { context.cgContext.scaleBy(x: 1, y: -1) }
+                        NSGraphicsContext.current = NSGraphicsContext(cgContext: context.cgContext, flipped: field.isFlipped)
+                        cell.draw(withFrame: field.bounds, in: field)
+                        context.cgContext.restoreGState()
+                    }
+                    drawText(in: child)
+                }
+            }
+            drawText(in: view)
+            NSGraphicsContext.restoreGraphicsState()
             rows.append(bitmap)
             let start = clock()
             for turn in 0..<200 {

@@ -46,8 +46,35 @@ private final class PassthroughOverlayView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
-private final class TaskbarTextFieldCell: NSTextFieldCell {
+final class TaskbarTextFieldCell: NSTextFieldCell {
     var usesCompactHorizontalMetrics = false
+    var badgeColor: NSColor?
+
+    override func draw(withFrame frame: NSRect, in view: NSView) {
+        if let badgeColor {
+            badgeColor.setFill()
+            NSBezierPath(roundedRect: frame, xRadius: frame.height / 2, yRadius: frame.height / 2).fill()
+            drawCenteredDigits(in: frame, flipped: view.isFlipped)
+            return
+        }
+        super.draw(withFrame: frame, in: view)
+    }
+
+    /// Text layout leaves room for descenders and side bearings, which puts digits visibly
+    /// low and to the right in a small badge. Center the shapes themselves.
+    private func drawCenteredDigits(in frame: NSRect, flipped: Bool) {
+        guard !stringValue.isEmpty, let font, let context = NSGraphicsContext.current?.cgContext else { return }
+        let line = CTLineCreateWithAttributedString(NSAttributedString(
+            string: stringValue, attributes: [.font: font, .foregroundColor: NSColor.white]
+        ))
+        let ink = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+        context.saveGState()
+        context.textMatrix = CGAffineTransform(scaleX: 1, y: flipped ? -1 : 1)
+        context.textPosition = CGPoint(x: frame.midX - ink.midX,
+                                       y: frame.midY + (flipped ? font.capHeight : -font.capHeight) / 2)
+        CTLineDraw(line, context)
+        context.restoreGState()
+    }
 
     override func titleRect(forBounds rect: NSRect) -> NSRect {
         usesCompactHorizontalMetrics ? rect : super.titleRect(forBounds: rect)
@@ -970,7 +997,8 @@ final class NativeBarView: NSView {
             nativeTextLabelKeys[idx] = key
             configureTextLabelQuality(label, scale: backingScale)
             label.isHidden = false
-            label.font = item.usesTabularDigits ? tabularDigitFont : font
+            label.font = item.badgeFontSize.map { .monospacedDigitSystemFont(ofSize: $0, weight: .semibold) }
+                ?? (item.usesTabularDigits ? tabularDigitFont : font)
             (label.cell as? TaskbarTextFieldCell)?.usesCompactHorizontalMetrics =
                 item.usesCompactHorizontalMetrics
             let lineBreakMode: NSLineBreakMode = item.usesCompactHorizontalMetrics
@@ -983,7 +1011,9 @@ final class NativeBarView: NSView {
             label.textColor = NSColor.white.withAlphaComponent(item.isDimmed ? 0.45 : 0.9)
             label.stringValue = item.title
             let measuredHeight = ceil(label.intrinsicContentSize.height)
-            let lineHeight = max(1, measuredHeight)
+            let isBadge = item.badgeFontSize != nil
+            let lineHeight = isBadge ? CGFloat(item.slotHeight ?? 0) : max(1, measuredHeight)
+            (label.cell as? TaskbarTextFieldCell)?.badgeColor = isBadge ? .systemRed : nil
             let y: CGFloat = {
                 if let nativeY = item.nativeY, let slotHeight = item.slotHeight {
                     // Vertical sidebar path:
@@ -1027,6 +1057,7 @@ final class NativeBarView: NSView {
         let usesTabularDigits: Bool
         let usesCompactHorizontalMetrics: Bool
         let nativeY: Float?
+        let badgeFontSize: CGFloat?
         let slotHeight: Float?
         let fontSize: CGFloat
         let barHeight: CGFloat
@@ -1048,6 +1079,7 @@ final class NativeBarView: NSView {
             usesTabularDigits = item.usesTabularDigits
             usesCompactHorizontalMetrics = item.usesCompactHorizontalMetrics
             nativeY = item.nativeY
+            badgeFontSize = item.badgeFontSize
             slotHeight = item.slotHeight
             self.fontSize = fontSize
             self.barHeight = barHeight

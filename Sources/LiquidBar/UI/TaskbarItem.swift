@@ -8,6 +8,8 @@ struct PinState: Hashable, Sendable {
     var isRunning = false
     var isOnAllDisplays = false
     var displayId: UInt32 = 0
+    /// The app's Dock badge, shortened. Empty for a badge without a number.
+    var badge: String?
 }
 
 enum TaskbarItem: Sendable {

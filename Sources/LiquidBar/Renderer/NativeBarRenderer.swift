@@ -48,6 +48,8 @@ struct NativeTextOverlayItem: Sendable {
     var isDimmed: Bool
     var usesTabularDigits: Bool = false
     var usesCompactHorizontalMetrics: Bool = false
+    /// Set for an unread badge: its font size. The badge fills the slot with red.
+    var badgeFontSize: CGFloat?
     /// Top-left y-origin of the item slot for vertical sidebars.
     var nativeY: Float?
     /// Slot height used to vertically center text in vertical sidebars.
@@ -180,6 +182,8 @@ enum LayoutConstants {
     static let groupBadgeYOffset: Float = 0
     static let groupCompoundHorizontalPadding: Float = 7
     static let runningDotSize: Float = 3
+    /// Extra room for the line between pins and the rest of the bar.
+    static let pinDividerGap: Float = 9
     static let dragThreshold: Float = 6
 }
 
@@ -657,6 +661,8 @@ final class NativeBarRenderer {
         dragAnimations.removeAll()
     }
 
+    private static let badgeFontSize: CGFloat = 9
+
     private func rebuildSnapshot(
         displayId: CGDirectDisplayID,
         focus: FocusInfo = .none,
@@ -797,6 +803,20 @@ final class NativeBarRenderer {
                 into: &decorations,
                 textItems: &textItems
             )
+        }
+
+        for index in items.indices.dropLast() where index + 1 < layouts.count
+            && hasPinDivider(between: index, and: index + 1, items: items, visuals: systemIndicatorVisuals) {
+            // Beside the pins, which stay put, not halfway to a window.
+            let half = (LayoutConstants.itemSpacing + LayoutConstants.pinDividerGap) / 2
+            let middle = CGFloat(items[index].isPin ? layouts[index].x + layouts[index].width + half : layouts[index + 1].x - half)
+            let long = CGFloat(crossLength) * 0.5, inset = CGFloat(crossLength) * 0.25
+            decorations.append(NativeDecoration(
+                kind: .separator,
+                rect: position.isVertical ? NSRect(x: inset, y: middle - 0.5, width: long, height: 1)
+                    : NSRect(x: middle - 0.5, y: inset, width: 1, height: long),
+                cornerRadius: 0.5, color: .white, alpha: 0.28, visualDepth: visualDepth
+            ))
         }
 
         if let sepX = separatorX[displayId] {
@@ -945,6 +965,22 @@ final class NativeBarRenderer {
                 alpha: alpha,
                 into: &decorations
             )
+        }
+
+        if let badge = item.pin?.badge {
+            let height: CGFloat = badge.isEmpty ? 8 : 13
+            let textWidth = ceil((badge as NSString).size(withAttributes: [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: Self.badgeFontSize, weight: .semibold)]).width)
+            let width = badge.isEmpty ? height : max(height, textWidth + 6)
+            // A dot sits on the icon's corner. A count reaches past it to leave the icon visible.
+            let right = min(iconRect.maxX + (badge.isEmpty ? 3 : title.isEmpty ? 7 : 5), rect.maxX - 1)
+            let badgeRect = NSRect(x: right - width, y: max(rect.minY + 1, iconRect.minY - 3), width: width, height: height)
+            // Decorations are drawn under icons, so the text layer carries the red shape too.
+            textItems.append(NativeTextOverlayItem(
+                itemIndex: index, title: badge, x: Float(badgeRect.minX), maxWidth: Float(width), isDimmed: false,
+                usesTabularDigits: true, usesCompactHorizontalMetrics: true, badgeFontSize: Self.badgeFontSize,
+                nativeY: Float(badgeRect.minY), slotHeight: Float(height)
+            ))
         }
 
         if item.pin?.isRunning == true {
@@ -1633,6 +1669,7 @@ final class NativeBarRenderer {
                 ? max(LayoutConstants.minItemWidth, iconSize + 20) : Float(config.maxItemWidth)
         }
         let pinSpace = pinWidths.reduce(0, +) + Float(pinCount) * LayoutConstants.itemSpacing
+            + (pinCount == 0 ? 0 : LayoutConstants.pinDividerGap)
         let uniformWidth = computeUniformItemWidth(config: config, primaryLength: primaryLength - pinSpace, count: items.count - pinCount)
         let systemIndicatorTileWidth = metricClusterTileWidth(
             items: items,
@@ -1796,6 +1833,14 @@ final class NativeBarRenderer {
         return layouts
     }
 
+    /// A line sets pins apart from windows, but not from the system readings.
+    private func hasPinDivider(
+        between lhs: Int, and rhs: Int, items: [TaskbarItem], visuals: [String: SystemIndicatorVisual]
+    ) -> Bool {
+        guard items.indices.contains(lhs), items.indices.contains(rhs), items[lhs].isPin != items[rhs].isPin else { return false }
+        return !isSystemIndicatorItem(items[items[lhs].isPin ? rhs : lhs], visuals: visuals)
+    }
+
     /// Moves the pins, and anything after them, against the far end of the bar or the
     /// readings in its corner. On a full bar they are already there.
     private func anchorPinsAtEnd(
@@ -1866,6 +1911,9 @@ final class NativeBarRenderer {
         config: Config,
         systemIndicatorVisuals: [String: SystemIndicatorVisual]
     ) -> Float {
+        if hasPinDivider(between: lhs, and: rhs, items: items, visuals: systemIndicatorVisuals) {
+            return LayoutConstants.itemSpacing + LayoutConstants.pinDividerGap
+        }
         guard usesTightDenseSystemIndicatorSpacing(config: config),
               items.indices.contains(lhs),
               items.indices.contains(rhs),
