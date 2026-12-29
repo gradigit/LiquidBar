@@ -26,7 +26,8 @@ LiquidBar asks for powerful macOS permissions only for features that need them:
   and workspace restore. While zones are enabled, a global monitor observes
   left mouse button and modifier-key changes to detect a Shift-drag. It reads
   no other keys, and it identifies the dragged window from the WindowServer
-  window list.
+  window list. For running pinned apps, LiquidBar also reads the unread badge
+  shown on their Dock icons. Badges stay in memory and are not logged.
 - Screen Recording: capturing static window thumbnails for previews and the
   keyboard switcher. With previews enabled and existing permission, moving
   toward a visible window item can prepare one missing thumbnail in memory.
