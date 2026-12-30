@@ -105,6 +105,7 @@ final class EventLoop {
     private var config: Config
     private var userState: UserState
     var onOpenPreferences: (() -> Void)?
+    var onCheckForUpdates: (() -> Void)?
 
     // Current-Space cache (full-screen handling). Keep Space reads off hot paths.
     private var cachedCurrentSpaceInfoByDisplay: [CGDirectDisplayID: SpacesService.CurrentSpaceInfo] = [:]
@@ -124,6 +125,8 @@ final class EventLoop {
     /// Apps running now. Read only while there are pins, and again after a launch or quit.
     private var runningBundleIds: Set<String>?
     private let dockBadgeReader = DockBadgeReader()
+    private let newWindowCommand = NewWindowCommand()
+    private var newWindowCheck: DispatchWorkItem?
     private var pinBadges: [String: String] = [:]
     private var pinBadgesReadAt: CFAbsoluteTime = 0
     private var isReadingPinBadges = false
@@ -2062,8 +2065,19 @@ final class EventLoop {
             panel.barView.onItemReordered = { [weak self] from, to in
                 self?.handleReorder(displayId: displayId, from: from, to: to)
             }
-            panel.barView.onContextAction = { [weak self] index, action, payload in
-                self?.handleContextAction(displayId: displayId, index: index, action: action, payload: payload)
+            panel.barView.onContextAction = { [weak self] item, action, payload in
+                self?.handleContextAction(displayId: displayId, item: item, action: action, payload: payload)
+            }
+            panel.barView.contextInfo = { [weak self] item in
+                self?.contextInfo(for: item) ?? .init()
+            }
+            panel.barView.middleClickCloses = config.middleClickAction == .closeWindow
+            panel.barView.zonesAvailable = config.windowCommandsEnabled && windowCommandService != nil
+            panel.barView.newWindowSupport = { [weak self] item, completion in
+                self?.newWindowSupport(for: item, completion: completion) ?? .unavailable
+            }
+            panel.barView.onNewWindow = { [weak self] item in
+                self?.openNewWindow(for: item)
             }
             panel.barView.onAppContextAction = { [weak self] action in
                 self?.handleAppContextAction(action)
@@ -2082,6 +2096,8 @@ final class EventLoop {
                 } else {
                     hoverRectChanged = self.renderer.setHoverRect(nil, for: displayId)
                 }
+                let hovered = self.itemsForDisplay(displayId)
+                self.checkNewWindowSoon(for: index.flatMap { hovered.indices.contains($0) ? hovered[$0] : nil })
                 self.handlePreviewHover(displayId: displayId, hoverIndex: index, panel: panel)
                 if hoverRectChanged {
                     self.panelManager.resumeDisplayLink(for: displayId)
@@ -2232,6 +2248,8 @@ final class EventLoop {
             return
         }
         let item = items[index]
+        // Shift means nothing to a launcher, a reading or a link.
+        let button = button == .shiftLeft && !Self.canOpenNewWindow(item) ? .left : button
         Log.ui.notice("Bar click display=\(displayId) index=\(index) button=\(String(describing: button), privacy: .public) item=\(item.bundleId, privacy: .public)")
 
         // The overflow item toggles its own shelf. Other taskbar actions dismiss
@@ -2249,7 +2267,7 @@ final class EventLoop {
 
         // If a tab group is expanded on this display, collapse it when the user
         // clicks outside the group chip (configurable).
-        if button == .left,
+        if button == .left || button == .shiftLeft,
            config.windowTabGroupsEnabled,
            config.tabGroupCollapseOnOutsideClick,
            let expanded = expandedTabGroupIdByDisplay[displayId] {
@@ -2387,8 +2405,13 @@ final class EventLoop {
                 NSWorkspace.shared.open(u)
             }
 
+        case .shiftLeft:
+            openNewWindow(for: item)
+
         case .middle:
-            if case .window(let id, _, _, _, _, _, _, _) = item {
+            if Self.middleClickOpensNewWindow(item, action: config.middleClickAction) {
+                openNewWindow(for: item)
+            } else if case .window(let id, _, _, _, _, _, _, _) = item {
                 guard ensureAccessibilityTrusted() else { return }
                 closeWindowOptimistically(windowId: id.raw)
                 return
@@ -2401,6 +2424,116 @@ final class EventLoop {
         if button != .right {
             markWindowRefreshNeeded(invalidateCaches: true)
             scheduleWorkspaceRefresh()
+        }
+    }
+
+    // MARK: - New Window
+
+    nonisolated static func canOpenNewWindow(_ item: TaskbarItem) -> Bool {
+        switch item {
+        case .window, .appGroup, .pinnedApp: true
+        default: false
+        }
+    }
+
+    /// A pin without a window has nothing to close, so it opens one under either setting.
+    nonisolated static func middleClickOpensNewWindow(_ item: TaskbarItem, action: MiddleClickAction) -> Bool {
+        if case .pinnedApp = item { return true }
+        return action == .newWindow && canOpenNewWindow(item)
+    }
+
+    /// The running copy of the app that owns the item's window, or any copy for an item without one.
+    /// - Parameter searching: false avoids listing every window on the Mac, and gives up when
+    ///   it is unclear which copy owns the window.
+    private func runningApp(for item: TaskbarItem, searching: Bool = true) -> NSRunningApplication? {
+        let windowId: UInt32? = switch item {
+        case .window(let id, _, _, _, _, _, _, _): id.raw
+        case .appGroup(_, _, _, let windows, _, _, _, _): windows.first?.raw
+        default: nil
+        }
+        if let windowId,
+           let pid = windowManager.lastOnScreenOwners[windowId]?.pid
+               ?? (searching ? windowManager.existingWindowOwners(in: [windowId])?[windowId] : nil),
+           let app = NSRunningApplication(processIdentifier: pid), (app.bundleIdentifier ?? "") == item.bundleId {
+            return app
+        }
+        // A program outside an app bundle has no ID to look for.
+        guard !item.bundleId.isEmpty else { return nil }
+        let copies = NSRunningApplication.runningApplications(withBundleIdentifier: item.bundleId).filter { !$0.isTerminated }
+        return searching || copies.count == 1 ? copies.first : nil
+    }
+
+    private func newWindowTarget(_ app: NSRunningApplication) -> NewWindowCommand.App? {
+        // Asking ourselves would wait for our own main thread.
+        guard app.processIdentifier != getpid() else { return nil }
+        return .init(pid: app.processIdentifier, bundleId: app.bundleIdentifier ?? "", name: app.localizedName ?? "")
+    }
+
+    private func newWindowSupport(for item: TaskbarItem, completion: @escaping (Bool) -> Void) -> NewWindowCommand.Support {
+        guard Self.canOpenNewWindow(item), AXIsProcessTrusted(),
+              let app = runningApp(for: item).flatMap(newWindowTarget) else { return .unavailable }
+        return newWindowCommand.support(for: app, completion: completion)
+    }
+
+    /// Resting on an item reads its app's menu once, so a right-click already knows whether to
+    /// offer a new window. Passing over the bar does not.
+    private func checkNewWindowSoon(for item: TaskbarItem?) {
+        newWindowCheck?.cancel()
+        newWindowCheck = nil
+        guard let item, Self.canOpenNewWindow(item) else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.newWindowCheck = nil
+            guard AXIsProcessTrusted(), let app = self.runningApp(for: item, searching: false).flatMap(self.newWindowTarget) else { return }
+            _ = self.newWindowCommand.support(for: app) { _ in }
+        }
+        newWindowCheck = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
+    }
+
+    private func openNewWindow(for item: TaskbarItem) {
+        guard let app = runningApp(for: item) else {
+            // Launches a pinned app. A window whose app cannot be found is brought forward.
+            bringForward(item)
+            return
+        }
+        guard let target = newWindowTarget(app) else {
+            bringForward(item)
+            return
+        }
+        guard ensureAccessibilityTrusted() else { return }
+        newWindowCommand.open(target) { [weak self] outcome in
+            guard let self else { return }
+            switch outcome {
+            case .opened:
+                // After the command, so the app has a window on this desktop to come forward with.
+                app.activate()
+            case .unsupported:
+                self.bringForward(item)
+            case .failed:
+                NSSound.beep()
+                self.bringForward(item)
+            }
+            self.markWindowRefreshNeeded(invalidateCaches: true)
+            self.scheduleWorkspaceRefresh()
+        }
+    }
+
+    private func bringForward(_ item: TaskbarItem) {
+        if case .appGroup(_, _, _, let windows, false, false, _, _) = item, let first = windows.first {
+            AccessibilityService.focusWindow(windowId: first.raw)
+            return
+        }
+        guard case .window(let id, let bundleId, _, _, let isHidden, let isMinimized, _, _) = item else {
+            AccessibilityService.launchApp(bundleId: item.bundleId)
+            return
+        }
+        if isHidden {
+            AccessibilityService.unhideApp(bundleId: bundleId)
+        } else if isMinimized {
+            AccessibilityService.unminimizeWindow(windowId: id.raw)
+        } else {
+            AccessibilityService.focusWindow(windowId: id.raw)
         }
     }
 
@@ -3123,8 +3256,14 @@ final class EventLoop {
         switch action {
         case .openPreferences:
             onOpenPreferences?()
-        case .reloadConfig:
-            reloadConfig()
+        case .openInspector:
+            openInspector(.cpu)
+        case .editZones:
+            windowCommandService?.zones.editCurrentDisplay()
+        case .openWorkspaces:
+            windowCommandService?.showWorkspaces()
+        case .checkForUpdates:
+            onCheckForUpdates?()
         case .quit:
             NSApp.terminate(nil)
         }
@@ -3204,13 +3343,55 @@ final class EventLoop {
         return result
     }
 
-    private func handleContextAction(displayId: CGDirectDisplayID, index: Int, action: ContextAction, payload: String?) {
-        let items = itemsForDisplay(displayId)
-        guard index >= 0 && index < items.count else { return }
-        let item = items[index]
+    private func contextInfo(for item: TaskbarItem) -> NativeBarView.ContextInfo {
+        var info = NativeBarView.ContextInfo()
+        info.needsPreferences = !config.showMenuBarIcon
+        switch item {
+        case .window, .appGroup, .pinnedApp:
+            // The Dock offers no Quit for Finder either. LiquidBar's own windows just close.
+            if let app = runningApp(for: item), app.processIdentifier != getpid(), item.bundleId != "com.apple.finder" {
+                info.quit = app.localizedName.map { ($0, app.processIdentifier) }
+            }
+        default: break
+        }
+        if case .window(let id, _, _, _, _, _, _, _) = item, let key = windowPresentationKeyByWindowId[id.raw] {
+            let override = userState.presentationOverride(for: key)
+            info.isRenamed = override?.title?.isEmpty == false
+            info.colorHex = override?.colorHex
+        }
+        return info
+    }
+
+    /// Asks the app to quit, as the Dock does. It can still ask about unsaved work.
+    /// Only the copy the menu named: if it is gone by now, another one must not take its place.
+    private func quitApp(pid: pid_t, bundleId: String) {
+        guard pid != getpid(), let app = NSRunningApplication(processIdentifier: pid),
+              (app.bundleIdentifier ?? "") == bundleId else { return }
+        guard app.terminate() else {
+            NSSound.beep()
+            return
+        }
+        // Still showing a window after a moment: it probably has a question, perhaps behind
+        // other windows. An app that is only slow to finish has closed its windows by then.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            guard let self, !app.isTerminated, self.windowManager.lastOnScreenOwners.values.contains(where: { $0.pid == pid }) else { return }
+            app.activate()
+        }
+    }
+
+    private func handleContextAction(displayId: CGDirectDisplayID, item: TaskbarItem, action: ContextAction, payload: String?) {
         let bundleId = item.bundleId
 
         switch action {
+        case .openApp:
+            AccessibilityService.launchApp(bundleId: bundleId)
+        case .quitApp:
+            guard let pid = payload.flatMap(pid_t.init) else { return }
+            quitApp(pid: pid, bundleId: bundleId)
+        case .chooseDesktopLayout:
+            windowCommandService?.zones.showMenu(display: displayId) { [weak self] in
+                self?.windowCommandService?.showWorkspaces()
+            }
         case .close:
             if case .window(let id, _, _, _, _, _, _, _) = item {
                 guard ensureAccessibilityTrusted() else { return }
@@ -3606,10 +3787,10 @@ final class EventLoop {
         let currentTitle = userState.presentationOverride(for: key)?.title ?? originalTitle
 
         let alert = NSAlert()
-        alert.messageText = "Rename Window"
-        alert.informativeText = "This changes the label shown in LiquidBar only."
-        alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Cancel")
+        alert.messageText = L10n.tr("Rename Window")
+        alert.informativeText = L10n.tr("This changes the label shown in LiquidBar only.")
+        alert.addButton(withTitle: L10n.tr("Save"))
+        alert.addButton(withTitle: L10n.tr("Cancel"))
 
         let nameField = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 22))
         nameField.stringValue = currentTitle
@@ -3630,16 +3811,16 @@ final class EventLoop {
 
     private func createTabGroupFlow(displayId: CGDirectDisplayID, windowId: UInt32) {
         let alert = NSAlert()
-        alert.messageText = "Create Tab Group"
-        alert.informativeText = "Group arbitrary windows into a named chip."
-        alert.addButton(withTitle: "Create")
-        alert.addButton(withTitle: "Cancel")
+        alert.messageText = L10n.tr("Create Tab Group")
+        alert.informativeText = L10n.tr("Shows several windows as one item on the bar.")
+        alert.addButton(withTitle: L10n.tr("Create"))
+        alert.addButton(withTitle: L10n.tr("Cancel"))
 
         let nameField = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 22))
-        nameField.placeholderString = "Name (e.g. Work)"
+        nameField.placeholderString = L10n.tr("Name (e.g. Work)")
 
         let emojiField = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 22))
-        emojiField.placeholderString = "Emoji (optional)"
+        emojiField.placeholderString = L10n.tr("Emoji (optional)")
 
         let stack = NSStackView(views: [nameField, emojiField])
         stack.orientation = .vertical
@@ -3664,15 +3845,15 @@ final class EventLoop {
         guard let group = userState.tabGroup(withId: groupId) else { return }
 
         let alert = NSAlert()
-        alert.messageText = "Rename Tab Group"
-        alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Cancel")
+        alert.messageText = L10n.tr("Rename Tab Group")
+        alert.addButton(withTitle: L10n.tr("Save"))
+        alert.addButton(withTitle: L10n.tr("Cancel"))
 
         let nameField = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 22))
         nameField.stringValue = group.name
 
         let emojiField = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 22))
-        emojiField.placeholderString = "Emoji (optional)"
+        emojiField.placeholderString = L10n.tr("Emoji (optional)")
         emojiField.stringValue = group.emoji ?? ""
 
         let stack = NSStackView(views: [nameField, emojiField])
@@ -4729,15 +4910,15 @@ final class EventLoop {
 
         let alert = NSAlert()
         alert.alertStyle = .informational
-        alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: L10n.tr("Save"))
+        alert.addButton(withTitle: L10n.tr("Cancel"))
 
         switch item {
         case .spacer(let id, let width):
-            alert.messageText = "Edit Spacer"
+            alert.messageText = L10n.tr("Edit Spacer")
             let widthField = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 22))
             widthField.stringValue = "\(width)"
-            widthField.placeholderString = "Width (px)"
+            widthField.placeholderString = L10n.tr("Width (px)")
             alert.accessoryView = widthField
             let resp = alert.runModal()
             guard resp == .alertFirstButtonReturn else { return }
@@ -4745,7 +4926,7 @@ final class EventLoop {
             config.customItems[idx] = .spacer(id: id, width: newWidth)
 
         case .text(let id, let text):
-            alert.messageText = "Edit Label"
+            alert.messageText = L10n.tr("Edit Label")
             let textField = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 22))
             textField.stringValue = text
             alert.accessoryView = textField
@@ -4756,18 +4937,18 @@ final class EventLoop {
             config.customItems[idx] = .text(id: id, text: newText)
 
         case .link(let id, let title, let url, let icon):
-            alert.messageText = "Edit Link"
+            alert.messageText = L10n.tr("Edit Link")
             let titleField = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 22))
             titleField.stringValue = title
-            titleField.placeholderString = "Title"
+            titleField.placeholderString = L10n.tr("Title")
 
             let urlField = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 22))
             urlField.stringValue = url
-            urlField.placeholderString = "URL (https://… or app://…)"
+            urlField.placeholderString = L10n.tr("URL (https://… or app://…)")
 
             let iconField = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 22))
             iconField.stringValue = icon ?? ""
-            iconField.placeholderString = "Icon (optional, e.g. sf:link)"
+            iconField.placeholderString = L10n.tr("Icon (optional, e.g. sf:link)")
 
             let stack = NSStackView(views: [titleField, urlField, iconField])
             stack.orientation = .vertical
@@ -4784,18 +4965,18 @@ final class EventLoop {
             config.customItems[idx] = .link(id: id, title: newTitle, url: newUrl, icon: newIcon.isEmpty ? nil : newIcon)
 
         case .folder(let id, let title, let path, let icon):
-            alert.messageText = "Edit Folder"
+            alert.messageText = L10n.tr("Edit Folder")
             let titleField = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 22))
             titleField.stringValue = title
-            titleField.placeholderString = "Title"
+            titleField.placeholderString = L10n.tr("Title")
 
             let pathField = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 22))
             pathField.stringValue = path
-            pathField.placeholderString = "Path (/Users/…)"
+            pathField.placeholderString = L10n.tr("Path (/Users/…)")
 
             let iconField = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 22))
             iconField.stringValue = icon ?? ""
-            iconField.placeholderString = "Icon (optional, e.g. file:/Users/…)"
+            iconField.placeholderString = L10n.tr("Icon (optional, e.g. file:/Users/…)")
 
             let stack = NSStackView(views: [titleField, pathField, iconField])
             stack.orientation = .vertical

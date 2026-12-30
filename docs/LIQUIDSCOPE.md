@@ -8,7 +8,8 @@
 > Monitor.
 
 LiquidScope is the process inspector bundled with LiquidBar. Click the CPU, GPU
-or RAM indicator on the bar to open it, sorted by that metric. It runs only
+or RAM indicator on the bar to open it, sorted by that metric, or right-click
+empty space on the bar and choose **Open LiquidScope**. It runs only
 while its window is open: close the window to quit it.
 
 ## Reading the numbers

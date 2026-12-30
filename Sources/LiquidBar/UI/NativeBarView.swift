@@ -130,6 +130,8 @@ final class NativeBarView: NSView {
     private var hoveredIndex: Int? = nil
     private var lastCursorPosition: NSPoint?
     private var middleClickHoverSuppressionPoint: NSPoint?
+    private var lastClosingClick: TimeInterval = -.infinity
+    var middleClickCloses = true
     private var dragState: DragState? = nil
     private var dragHoverIndex: Int? = nil
     private var trackingArea: NSTrackingArea?
@@ -162,7 +164,13 @@ final class NativeBarView: NSView {
     // Callbacks (caller sets these with [weak self])
     var onItemClicked: ((Int, MouseButton) -> Void)?
     var onItemReordered: ((Int, Int) -> Void)?
-    var onContextAction: ((Int, ContextAction, String?) -> Void)?
+    var onContextAction: ((TaskbarItem, ContextAction, String?) -> Void)?
+    var contextInfo: ((TaskbarItem) -> ContextInfo)?
+    var zonesAvailable = false
+    private var contextItem: TaskbarItem?
+    /// Whether an item's app can open a new window. Calls back when the answer is not known yet.
+    var newWindowSupport: ((TaskbarItem, @escaping (Bool) -> Void) -> NewWindowCommand.Support)?
+    var onNewWindow: ((TaskbarItem) -> Void)?
     var onAppContextAction: ((AppContextAction) -> Void)?
     var onHoverChanged: ((Int?) -> Void)?
     /// Cursor position in bar-local native coordinates (origin top-left). `nil` when exited.
@@ -1341,7 +1349,7 @@ final class NativeBarView: NSView {
                !Self.terminalWindowIds(items[state.sourceIndex]).isEmpty {
                 showTerminalTabs(for: items[state.sourceIndex])
             } else {
-                onItemClicked?(state.sourceIndex, .left)
+                onItemClicked?(state.sourceIndex, event.modifierFlags.contains(.shift) ? .shiftLeft : .left)
             }
         }
 
@@ -1608,10 +1616,18 @@ final class NativeBarView: NSView {
     override func otherMouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         guard let index = indexForPoint(point) else { return }
+        // Closing a pinned app's last window leaves its empty pin under the pointer. Another
+        // click meant for closing must not open the app again. A tap can move the pointer.
+        if middleClickCloses, items.indices.contains(index), case .pinnedApp = items[index],
+           middleClickHoverSuppressionPoint != nil || event.timestamp - lastClosingClick < 1 {
+            lastClosingClick = event.timestamp
+            return
+        }
         // Clear the old hover plate before the close callback synchronously
         // reflows the bar. Keep hover suppressed until the pointer actually
         // moves so the next item cannot flash or reopen a preview underneath it.
         if items.indices.contains(index), case .window = items[index] {
+            lastClosingClick = event.timestamp
             middleClickHoverSuppressionPoint = point
         } else {
             middleClickHoverSuppressionPoint = nil
@@ -1706,300 +1722,266 @@ final class NativeBarView: NSView {
     }
 
     // MARK: - Context Menu
+    //
+    // As with the Dock and the Windows taskbar, an item's menu is about its app and the
+    // empty bar's menu is about LiquidBar. Up to three groups, one level of submenus, and
+    // nothing dimmed that could be left out. Closing comes last: the menu of a bottom bar
+    // opens upward, so that row is nearest the pointer.
 
-    @objc private func openDesktopLayout(_ item: NSMenuItem) {
-        onItemClicked?(item.tag, .left)
+    /// What a menu needs to know beyond the item itself.
+    struct ContextInfo {
+        /// The running app the Quit command names and ends. Nil leaves the command out.
+        var quit: (name: String, pid: pid_t)?
+        var isRenamed = false
+        var colorHex: String?
+        /// Set when nothing else on screen is sure to lead to the preferences.
+        var needsPreferences = false
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
         tabPickerRequest?.cancel()
         hideHoverToolTip()
         let point = convert(event.locationInWindow, from: nil)
-        guard let index = indexForPoint(point) else { return makeAppContextMenu() }
+        guard let index = indexForPoint(point), items.indices.contains(index) else { return makeBarMenu() }
+        let item = items[index]
+        contextItem = item
 
         let menu = NSMenu()
-
-        guard index < items.count else { return makeAppContextMenu() }
-        let item = items[index]
-
-        if !Self.terminalWindowIds(item).isEmpty {
-            let tabs = menu.addItem(withTitle: L10n.tr("Choose Terminal Tab…"), action: #selector(contextTerminalTabs(_:)), keyEquivalent: "")
-            tabs.target = self
-            tabs.representedObject = item
-            menu.addItem(.separator())
-        }
-
+        let info = contextInfo?(item) ?? ContextInfo()
         switch item {
-        case .customSpacer(let id, _, _):
-            if userCustomItemIds.contains(id) {
-                let edit = NSMenuItem(title: L10n.tr("Edit Spacer…"), action: #selector(contextEditCustomItem(_:)), keyEquivalent: "")
-                edit.target = self
-                edit.tag = index
-                edit.representedObject = id
-                menu.addItem(edit)
-
-                let delete = NSMenuItem(title: L10n.tr("Delete Spacer"), action: #selector(contextDeleteCustomItem(_:)), keyEquivalent: "")
-                delete.target = self
-                delete.tag = index
-                delete.representedObject = id
-                menu.addItem(delete)
-            } else {
-                let info = NSMenuItem(title: L10n.tr("Provided by plugin"), action: nil, keyEquivalent: "")
-                info.isEnabled = false
-                menu.addItem(info)
-            }
-            appendAppContextItems(to: menu)
-            return menu
-
-        case .customText(let id, _, _):
-            if id.hasPrefix("workspace.") {
-                let open = menu.addItem(withTitle: "Choose Desktop Layout…", action: #selector(openDesktopLayout(_:)), keyEquivalent: "")
-                open.target = self
-                open.tag = index
-            } else if userCustomItemIds.contains(id) {
-                let edit = NSMenuItem(title: L10n.tr("Edit Label…"), action: #selector(contextEditCustomItem(_:)), keyEquivalent: "")
-                edit.target = self
-                edit.tag = index
-                edit.representedObject = id
-                menu.addItem(edit)
-
-                let delete = NSMenuItem(title: L10n.tr("Delete Label"), action: #selector(contextDeleteCustomItem(_:)), keyEquivalent: "")
-                delete.target = self
-                delete.tag = index
-                delete.representedObject = id
-                menu.addItem(delete)
-            } else {
-                let info = NSMenuItem(title: L10n.tr("Provided by plugin"), action: nil, keyEquivalent: "")
-                info.isEnabled = false
-                menu.addItem(info)
-            }
-            appendAppContextItems(to: menu)
-            return menu
-
-        case .customLink(let id, _, _, _, _):
-            let open = NSMenuItem(title: L10n.tr("Open Link"), action: #selector(contextOpenCustomItem(_:)), keyEquivalent: "")
-            open.target = self
-            open.tag = index
-            open.representedObject = id
-            menu.addItem(open)
-
-            if userCustomItemIds.contains(id) {
-                menu.addItem(.separator())
-
-                let edit = NSMenuItem(title: L10n.tr("Edit Link…"), action: #selector(contextEditCustomItem(_:)), keyEquivalent: "")
-                edit.target = self
-                edit.tag = index
-                edit.representedObject = id
-                menu.addItem(edit)
-
-                let delete = NSMenuItem(title: L10n.tr("Delete Link"), action: #selector(contextDeleteCustomItem(_:)), keyEquivalent: "")
-                delete.target = self
-                delete.tag = index
-                delete.representedObject = id
-                menu.addItem(delete)
-            } else {
-                menu.addItem(.separator())
-                let info = NSMenuItem(title: L10n.tr("Provided by plugin"), action: nil, keyEquivalent: "")
-                info.isEnabled = false
-                menu.addItem(info)
-            }
-            appendAppContextItems(to: menu)
-            return menu
-
-        case .customFolder(let id, _, _, _, _):
-            let open = NSMenuItem(title: L10n.tr("Open Folder"), action: #selector(contextOpenCustomItem(_:)), keyEquivalent: "")
-            open.target = self
-            open.tag = index
-            open.representedObject = id
-            menu.addItem(open)
-
-            if userCustomItemIds.contains(id) {
-                menu.addItem(.separator())
-
-                let edit = NSMenuItem(title: L10n.tr("Edit Folder…"), action: #selector(contextEditCustomItem(_:)), keyEquivalent: "")
-                edit.target = self
-                edit.tag = index
-                edit.representedObject = id
-                menu.addItem(edit)
-
-                let delete = NSMenuItem(title: L10n.tr("Delete Folder"), action: #selector(contextDeleteCustomItem(_:)), keyEquivalent: "")
-                delete.target = self
-                delete.tag = index
-                delete.representedObject = id
-                menu.addItem(delete)
-            } else {
-                menu.addItem(.separator())
-                let info = NSMenuItem(title: L10n.tr("Provided by plugin"), action: nil, keyEquivalent: "")
-                info.isEnabled = false
-                menu.addItem(info)
-            }
-            appendAppContextItems(to: menu)
-            return menu
-
+        case .window, .appGroup, .pinnedApp:
+            addAppItems(for: item, info: info, to: menu)
         case .tabGroup(let groupId, _, _, _, _, _, _, _):
-            let rename = NSMenuItem(title: L10n.tr("Rename Tab Group…"), action: #selector(contextRenameTabGroup(_:)), keyEquivalent: "")
-            rename.target = self
-            rename.tag = index
-            rename.representedObject = groupId
-            menu.addItem(rename)
-
-            menu.addItem(makeColorMenu(
-                title: L10n.tr("Color Tab Group"),
-                index: index,
-                setAction: #selector(contextSetTabGroupColor(_:)),
-                resetTitle: L10n.tr("Clear Tab Group Color"),
-                resetAction: #selector(contextSetTabGroupColor(_:))
-            ))
-
-            let delete = NSMenuItem(title: L10n.tr("Delete Tab Group"), action: #selector(contextDeleteTabGroup(_:)), keyEquivalent: "")
-            delete.target = self
-            delete.tag = index
-            delete.representedObject = groupId
-            menu.addItem(delete)
-
-            appendAppContextItems(to: menu)
-            return menu
-
-        case .launcher:
-            return makeAppContextMenu()
-
-        case .windowOverflow:
-            return makeAppContextMenu()
-
-        case .pinnedApp(_, _, let pin):
-            addPinItems(pin, index: index, to: menu)
-            appendAppContextItems(to: menu)
-            return menu
-
-        case .pluginTile:
-            return makeAppContextMenu()
-
-        case .window(let id, _, _, _, _, _, _, _):
-            let rename = NSMenuItem(title: L10n.tr("Rename Window…"), action: #selector(contextRenameWindow(_:)), keyEquivalent: "")
-            rename.target = self
-            rename.tag = index
-            menu.addItem(rename)
-
-            menu.addItem(makeColorMenu(
-                title: L10n.tr("Color Window"),
-                index: index,
-                setAction: #selector(contextSetWindowColor(_:)),
-                resetTitle: L10n.tr("Clear Window Color"),
-                resetAction: #selector(contextResetWindowColor(_:))
-            ))
-
-            let resetTitle = NSMenuItem(title: L10n.tr("Reset Window Title"), action: #selector(contextResetWindowTitle(_:)), keyEquivalent: "")
-            resetTitle.target = self
-            resetTitle.tag = index
-            menu.addItem(resetTitle)
-
+            add("Rename…", #selector(contextRenameTabGroup(_:)), to: menu, payload: groupId)
+            let color = tabGroups.first { $0.id == groupId }?.colorHex
+            addColorMenu(#selector(contextSetTabGroupColor(_:)), current: color, to: menu)
             menu.addItem(.separator())
-
-            let closeItem = NSMenuItem(title: L10n.tr("Close Window"), action: #selector(contextClose(_:)), keyEquivalent: "")
-            closeItem.target = self
-            closeItem.tag = index
-            menu.addItem(closeItem)
-
-            menu.addItem(.separator())
-
-            // Pin/unpin
-            if let pin = item.pin {
-                addPinItems(pin, index: index, to: menu)
-            } else if pinnedBundleIds.contains(item.bundleId) {
-                let unpinItem = NSMenuItem(title: L10n.tr("Unpin from Taskbar"), action: #selector(contextUnpin(_:)), keyEquivalent: "")
-                unpinItem.target = self
-                unpinItem.tag = index
-                menu.addItem(unpinItem)
+            add("Delete Tab Group", #selector(contextDeleteTabGroup(_:)), to: menu, payload: groupId)
+        case .customLink(let id, _, _, _, _):
+            add("Open Link", #selector(contextOpenCustomItem(_:)), to: menu, payload: id)
+            addCustomItems(id, edit: "Edit Link…", delete: "Delete Link", to: menu)
+        case .customFolder(let id, _, _, _, _):
+            add("Open Folder", #selector(contextOpenCustomItem(_:)), to: menu, payload: id)
+            addCustomItems(id, edit: "Edit Folder…", delete: "Delete Folder", to: menu)
+        case .customText(let id, _, _):
+            if id.hasPrefix("system.") { return makeBarMenu() }
+            if id.hasPrefix("workspace.") {
+                add("Choose Desktop Layout…", #selector(contextDesktopLayout(_:)), to: menu)
             } else {
-                let pinItem = NSMenuItem(title: L10n.tr("Pin to Taskbar"), action: #selector(contextPin(_:)), keyEquivalent: "")
-                pinItem.target = self
-                pinItem.tag = index
-                menu.addItem(pinItem)
+                addCustomItems(id, edit: "Edit Label…", delete: "Delete Label", to: menu)
             }
-
-            let hideItem = NSMenuItem(title: L10n.tr("Hide from Taskbar"), action: #selector(contextBlacklist(_:)), keyEquivalent: "")
-            hideItem.target = self
-            hideItem.tag = index
-            menu.addItem(hideItem)
-
-            if windowTabGroupsEnabled {
-                menu.addItem(.separator())
-
-                let createGroup = NSMenuItem(title: L10n.tr("Create Tab Group…"), action: #selector(contextCreateTabGroup(_:)), keyEquivalent: "")
-                createGroup.target = self
-                createGroup.tag = index
-                menu.addItem(createGroup)
-
-                if let existingGroupId = windowIdToTabGroupId[id.raw] {
-                    let remove = NSMenuItem(title: L10n.tr("Remove from Tab Group"), action: #selector(contextRemoveFromTabGroup(_:)), keyEquivalent: "")
-                    remove.target = self
-                    remove.tag = index
-                    remove.representedObject = existingGroupId
-                    menu.addItem(remove)
-                }
-
-                if !tabGroups.isEmpty {
-                    let addItem = NSMenuItem(title: L10n.tr("Add to Tab Group"), action: nil, keyEquivalent: "")
-                    let addSub = NSMenu()
-                    for group in tabGroups {
-                        let titlePrefix = (group.emoji?.isEmpty == false) ? "\(group.emoji!) " : ""
-                        let gItem = NSMenuItem(title: "\(titlePrefix)\(group.name)", action: #selector(contextAddToTabGroup(_:)), keyEquivalent: "")
-                        gItem.target = self
-                        gItem.tag = index
-                        gItem.representedObject = group.id
-                        addSub.addItem(gItem)
-                    }
-                    addItem.submenu = addSub
-                    menu.addItem(addItem)
-                }
-            }
-
-            appendAppContextItems(to: menu)
-            return menu
-
-        default:
-            // For pinned apps and app-group items, keep the existing menu actions for now.
-            break
+        case .customSpacer(let id, _, _):
+            guard userCustomItemIds.contains(id) else { return makeBarMenu() }
+            addCustomItems(id, edit: "Edit Spacer…", delete: "Delete Spacer", to: menu)
+        case .launcher, .windowOverflow, .pluginTile:
+            return makeBarMenu()
         }
-
-        // Check if bundle is pinned in the current Space.
-        if let pin = item.pin {
-            addPinItems(pin, index: index, to: menu)
-        } else if pinnedBundleIds.contains(item.bundleId) {
-            let unpinItem = NSMenuItem(title: L10n.tr("Unpin from Taskbar"), action: #selector(contextUnpin(_:)), keyEquivalent: "")
-            unpinItem.target = self
-            unpinItem.tag = index
-            menu.addItem(unpinItem)
-        } else {
-            let pinItem = NSMenuItem(title: L10n.tr("Pin to Taskbar"), action: #selector(contextPin(_:)), keyEquivalent: "")
-            pinItem.target = self
-            pinItem.tag = index
-            menu.addItem(pinItem)
+        if info.needsPreferences {
+            menu.addItem(.separator())
+            add("LiquidBar Preferences…", #selector(contextOpenPreferences(_:)), to: menu)
         }
-
-        let hideItem = NSMenuItem(title: L10n.tr("Hide from Taskbar"), action: #selector(contextBlacklist(_:)), keyEquivalent: "")
-        hideItem.target = self
-        hideItem.tag = index
-        menu.addItem(hideItem)
-
-        appendAppContextItems(to: menu)
         return menu
     }
 
-    private func addPinItems(_ pin: PinState, index: Int, to menu: NSMenu) {
-        func add(_ title: String, _ action: Selector, checked: Bool = false) {
-            let entry = NSMenuItem(title: L10n.tr(title), action: action, keyEquivalent: "")
-            entry.target = self
-            entry.tag = index
-            entry.state = checked ? .on : .off
-            menu.addItem(entry)
-        }
-        if pinLabelsAvailable { add("Show Label", #selector(contextTogglePinLabel(_:)), checked: pin.showsLabel) }
-        if hasSeveralBars || pin.isOnAllDisplays {
-            add("Show on All Displays", #selector(contextTogglePinDisplays(_:)), checked: pin.isOnAllDisplays)
-        }
-        add("Unpin from Taskbar", #selector(contextUnpin(_:)))
+    @discardableResult
+    private func add(_ title: String, _ action: Selector?, to menu: NSMenu, payload: Any? = nil, checked: Bool = false) -> NSMenuItem {
+        let entry = menu.addItem(withTitle: L10n.tr(title), action: action, keyEquivalent: "")
+        entry.target = self
+        entry.representedObject = payload
+        entry.state = checked ? .on : .off
+        return entry
     }
+
+    private func addSubmenu(_ title: String, _ submenu: NSMenu, to menu: NSMenu) {
+        guard !submenu.items.isEmpty else { return }
+        menu.addItem(withTitle: L10n.tr(title), action: nil, keyEquivalent: "").submenu = submenu
+    }
+
+    private func addAppItems(for item: TaskbarItem, info: ContextInfo, to menu: NSMenu) {
+        if case .pinnedApp = item {
+            if !addNewWindowItem(for: item, to: menu, whileChecking: false) {
+                add("Open", #selector(contextOpen(_:)), to: menu)
+            }
+        } else {
+            addNewWindowItem(for: item, to: menu, whileChecking: true)
+        }
+        if !Self.terminalWindowIds(item).isEmpty {
+            add("Choose Terminal Tab…", #selector(contextTerminalTabs(_:)), to: menu, payload: item)
+        }
+        if !menu.items.isEmpty { menu.addItem(.separator()) }
+
+        if case .window(let id, _, _, _, _, _, _, _) = item {
+            add("Rename…", #selector(contextRenameWindow(_:)), to: menu)
+            if info.isRenamed { add("Restore Original Title", #selector(contextResetWindowTitle(_:)), to: menu) }
+            addColorMenu(#selector(contextSetWindowColor(_:)), current: info.colorHex, to: menu)
+            if windowTabGroupsEnabled { addTabGroupMenu(for: id.raw, to: menu) }
+        }
+        addSubmenu("Options", makeOptionsMenu(for: item), to: menu)
+
+        var ending: [NSMenuItem] = []
+        if let app = info.quit {
+            let quit = NSMenuItem(title: L10n.tr("Quit %@", app.name), action: #selector(contextQuitApp(_:)), keyEquivalent: "")
+            quit.target = self
+            quit.representedObject = String(app.pid)
+            ending.append(quit)
+        }
+        if case .window = item {
+            let close = NSMenuItem(title: L10n.tr("Close Window"), action: #selector(contextClose(_:)), keyEquivalent: "")
+            close.target = self
+            ending.append(close)
+        }
+        guard !ending.isEmpty else { return }
+        menu.addItem(.separator())
+        ending.forEach(menu.addItem)
+    }
+
+    /// Settings of the item itself, as under Options in the Dock.
+    private func makeOptionsMenu(for item: TaskbarItem) -> NSMenu {
+        let menu = NSMenu()
+        if let pin = item.pin {
+            if pinLabelsAvailable { add("Show Label", #selector(contextTogglePinLabel(_:)), to: menu, checked: pin.showsLabel) }
+            if hasSeveralBars || pin.isOnAllDisplays {
+                add("Show on All Displays", #selector(contextTogglePinDisplays(_:)), to: menu, checked: pin.isOnAllDisplays)
+            }
+        }
+        if item.pin != nil || pinnedBundleIds.contains(item.bundleId) {
+            add("Unpin from Taskbar", #selector(contextUnpin(_:)), to: menu)
+        } else {
+            add("Pin to Taskbar", #selector(contextPin(_:)), to: menu)
+        }
+        // Pins are there because they were asked for.
+        if case .pinnedApp = item { return menu }
+        add("Hide App from Taskbar", #selector(contextBlacklist(_:)), to: menu)
+        return menu
+    }
+
+    private func addTabGroupMenu(for windowId: UInt32, to menu: NSMenu) {
+        let submenu = NSMenu()
+        let current = windowIdToTabGroupId[windowId]
+        for group in tabGroups {
+            let prefix = group.emoji?.isEmpty == false ? "\(group.emoji!) " : ""
+            let entry = submenu.addItem(withTitle: prefix + group.name, action: #selector(contextAddToTabGroup(_:)), keyEquivalent: "")
+            entry.target = self
+            entry.representedObject = group.id
+            entry.state = group.id == current ? .on : .off
+        }
+        if !submenu.items.isEmpty { submenu.addItem(.separator()) }
+        add("Create Tab Group…", #selector(contextCreateTabGroup(_:)), to: submenu)
+        if let current { add("Remove from Tab Group", #selector(contextRemoveFromTabGroup(_:)), to: submenu, payload: current) }
+        addSubmenu("Tab Group", submenu, to: menu)
+    }
+
+    private func addCustomItems(_ id: String, edit: String, delete: String, to menu: NSMenu) {
+        if !menu.items.isEmpty { menu.addItem(.separator()) }
+        guard userCustomItemIds.contains(id) else {
+            add("Provided by plugin", nil, to: menu)
+            return
+        }
+        add(edit, #selector(contextEditCustomItem(_:)), to: menu, payload: id)
+        add(delete, #selector(contextDeleteCustomItem(_:)), to: menu, payload: id)
+    }
+
+    /// Returns false when nothing was added. While the app is still being checked the item is
+    /// gray, so the menu never shifts under the pointer. Hovering checks ahead of time.
+    @discardableResult
+    private func addNewWindowItem(for item: TaskbarItem, to menu: NSMenu, whileChecking: Bool) -> Bool {
+        let entry = NSMenuItem(title: L10n.tr("New Window"), action: nil, keyEquivalent: "")
+        entry.target = self
+        entry.representedObject = item
+        let support = newWindowSupport?(item) { [weak entry] isAvailable in
+            guard let entry, isAvailable else { return }
+            entry.action = #selector(Self.contextNewWindow(_:))
+            entry.menu?.update()
+        }
+        switch support {
+        case .available: entry.action = #selector(contextNewWindow(_:))
+        case .checking where whileChecking: break
+        case .checking, .unavailable, nil: return false
+        }
+        menu.addItem(entry)
+        return true
+    }
+
+    private func addColorMenu(_ action: Selector, current: String?, to menu: NSMenu) {
+        let submenu = NSMenu()
+        for entry in PresentationColorPalette.entries {
+            add(entry.name, action, to: submenu, payload: entry.hex, checked: entry.hex == current).image = Self.swatch(entry.hex)
+        }
+        submenu.addItem(.separator())
+        add("No Color", action, to: submenu, checked: current == nil)
+        addSubmenu("Color", submenu, to: menu)
+    }
+
+    private static func swatch(_ hex: String) -> NSImage? {
+        guard let value = Int(hex.dropFirst(), radix: 16) else { return nil }
+        let color = NSColor(srgbRed: CGFloat(value >> 16 & 255) / 255, green: CGFloat(value >> 8 & 255) / 255,
+                            blue: CGFloat(value & 255) / 255, alpha: 1)
+        return NSImage(size: NSSize(width: 12, height: 12), flipped: false) { rect in
+            color.setFill()
+            NSBezierPath(ovalIn: rect).fill()
+            return true
+        }
+    }
+
+    /// The bar's own menu: empty space, the launcher and the readings.
+    private func makeBarMenu() -> NSMenu {
+        let menu = NSMenu()
+        add("Open LiquidScope", #selector(contextOpenInspector(_:)), to: menu)
+        if zonesAvailable {
+            add("Edit Zones on This Display…", #selector(contextEditZones(_:)), to: menu)
+            add("Workspaces & Zones…", #selector(contextOpenWorkspaces(_:)), to: menu)
+        }
+        menu.addItem(.separator())
+        add("Check for Updates…", #selector(contextCheckForUpdates(_:)), to: menu)
+        add("Preferences…", #selector(contextOpenPreferences(_:)), to: menu)
+        menu.addItem(.separator())
+        add("Quit LiquidBar", #selector(contextQuit(_:)), to: menu)
+        return menu
+    }
+
+    /// The bar can change while its menu is open, so commands go to the item that was clicked
+    /// and not to whatever has taken its position.
+    private func send(_ action: ContextAction, _ sender: NSMenuItem) {
+        guard let contextItem else { return }
+        onContextAction?(contextItem, action, sender.representedObject as? String)
+    }
+
+    @objc private func contextDesktopLayout(_ sender: NSMenuItem) { send(.chooseDesktopLayout, sender) }
+    @objc private func contextNewWindow(_ sender: NSMenuItem) {
+        guard let item = sender.representedObject as? TaskbarItem else { return }
+        onNewWindow?(item)
+    }
+
+    @objc private func contextOpenInspector(_: NSMenuItem) { onAppContextAction?(.openInspector) }
+    @objc private func contextEditZones(_: NSMenuItem) { onAppContextAction?(.editZones) }
+    @objc private func contextOpenWorkspaces(_: NSMenuItem) { onAppContextAction?(.openWorkspaces) }
+    @objc private func contextCheckForUpdates(_: NSMenuItem) { onAppContextAction?(.checkForUpdates) }
+    @objc private func contextOpenPreferences(_: NSMenuItem) { onAppContextAction?(.openPreferences) }
+    @objc private func contextQuit(_: NSMenuItem) { onAppContextAction?(.quit) }
+
+    @objc private func contextOpen(_ sender: NSMenuItem) { send(.openApp, sender) }
+    @objc private func contextQuitApp(_ sender: NSMenuItem) { send(.quitApp, sender) }
+    @objc private func contextClose(_ sender: NSMenuItem) { send(.close, sender) }
+    @objc private func contextPin(_ sender: NSMenuItem) { send(.pin, sender) }
+    @objc private func contextUnpin(_ sender: NSMenuItem) { send(.unpin, sender) }
+    @objc private func contextTogglePinLabel(_ sender: NSMenuItem) { send(.togglePinLabel, sender) }
+    @objc private func contextTogglePinDisplays(_ sender: NSMenuItem) { send(.togglePinOnAllDisplays, sender) }
+    @objc private func contextBlacklist(_ sender: NSMenuItem) { send(.blacklist, sender) }
+    @objc private func contextRenameWindow(_ sender: NSMenuItem) { send(.renameWindow, sender) }
+    @objc private func contextResetWindowTitle(_ sender: NSMenuItem) { send(.resetWindowTitle, sender) }
+    @objc private func contextSetWindowColor(_ sender: NSMenuItem) {
+        send(sender.representedObject == nil ? .resetWindowColor : .setWindowColor, sender)
+    }
+
+    @objc private func contextCreateTabGroup(_ sender: NSMenuItem) { send(.createTabGroup, sender) }
+    @objc private func contextAddToTabGroup(_ sender: NSMenuItem) { send(.addToTabGroup, sender) }
+    @objc private func contextRemoveFromTabGroup(_ sender: NSMenuItem) { send(.removeFromTabGroup, sender) }
+    @objc private func contextRenameTabGroup(_ sender: NSMenuItem) { send(.renameTabGroup, sender) }
+    @objc private func contextDeleteTabGroup(_ sender: NSMenuItem) { send(.deleteTabGroup, sender) }
+    @objc private func contextSetTabGroupColor(_ sender: NSMenuItem) { send(.setTabGroupColor, sender) }
+    @objc private func contextOpenCustomItem(_ sender: NSMenuItem) { send(.openCustomItem, sender) }
+    @objc private func contextEditCustomItem(_ sender: NSMenuItem) { send(.editCustomItem, sender) }
+    @objc private func contextDeleteCustomItem(_ sender: NSMenuItem) { send(.deleteCustomItem, sender) }
 
     static func terminalWindowIds(_ item: TaskbarItem) -> [WindowId] {
         guard ["com.mitchellh.ghostty", "com.apple.Terminal"].contains(item.bundleId) else { return [] }
@@ -2053,147 +2035,6 @@ final class NativeBarView: NSView {
             let success = await Task.detached(priority: .userInitiated) { AccessibilityService.selectTerminalTab(tab) }.value
             if !success { NSSound.beep() }
         }
-    }
-
-    private func makeColorMenu(
-        title: String,
-        index: Int,
-        setAction: Selector,
-        resetTitle: String,
-        resetAction: Selector
-    ) -> NSMenuItem {
-        let colorItem = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-        let submenu = NSMenu()
-        for entry in PresentationColorPalette.entries {
-            let item = NSMenuItem(title: L10n.tr(entry.name), action: setAction, keyEquivalent: "")
-            item.target = self
-            item.tag = index
-            item.representedObject = entry.hex
-            submenu.addItem(item)
-        }
-        submenu.addItem(.separator())
-        let clear = NSMenuItem(title: resetTitle, action: resetAction, keyEquivalent: "")
-        clear.target = self
-        clear.tag = index
-        submenu.addItem(clear)
-        colorItem.submenu = submenu
-        return colorItem
-    }
-
-    private func makeAppContextMenu() -> NSMenu {
-        let menu = NSMenu()
-        appendAppContextItems(to: menu, includeSeparator: false)
-        return menu
-    }
-
-    private func appendAppContextItems(to menu: NSMenu, includeSeparator: Bool = true) {
-        if includeSeparator, !menu.items.isEmpty {
-            menu.addItem(.separator())
-        }
-
-        let preferences = NSMenuItem(title: L10n.tr("Preferences…"), action: #selector(contextOpenPreferences(_:)), keyEquivalent: ",")
-        preferences.target = self
-        preferences.keyEquivalentModifierMask = .command
-        menu.addItem(preferences)
-
-        let reload = NSMenuItem(title: L10n.tr("Reload config.json"), action: #selector(contextReloadConfig(_:)), keyEquivalent: "")
-        reload.target = self
-        menu.addItem(reload)
-
-        menu.addItem(.separator())
-
-        let quit = NSMenuItem(title: L10n.tr("Quit LiquidBar"), action: #selector(contextQuit(_:)), keyEquivalent: "q")
-        quit.target = self
-        quit.keyEquivalentModifierMask = .command
-        menu.addItem(quit)
-    }
-
-    @objc private func contextOpenPreferences(_ sender: NSMenuItem) {
-        onAppContextAction?(.openPreferences)
-    }
-
-    @objc private func contextReloadConfig(_ sender: NSMenuItem) {
-        onAppContextAction?(.reloadConfig)
-    }
-
-    @objc private func contextQuit(_ sender: NSMenuItem) {
-        onAppContextAction?(.quit)
-    }
-
-    @objc private func contextClose(_ sender: NSMenuItem) {
-        onContextAction?(sender.tag, .close, nil)
-    }
-
-    @objc private func contextPin(_ sender: NSMenuItem) {
-        onContextAction?(sender.tag, .pin, nil)
-    }
-
-    @objc private func contextUnpin(_ sender: NSMenuItem) {
-        onContextAction?(sender.tag, .unpin, nil)
-    }
-
-    @objc private func contextTogglePinLabel(_ sender: NSMenuItem) {
-        onContextAction?(sender.tag, .togglePinLabel, nil)
-    }
-
-    @objc private func contextTogglePinDisplays(_ sender: NSMenuItem) {
-        onContextAction?(sender.tag, .togglePinOnAllDisplays, nil)
-    }
-
-    @objc private func contextBlacklist(_ sender: NSMenuItem) {
-        onContextAction?(sender.tag, .blacklist, nil)
-    }
-
-    @objc private func contextRenameWindow(_ sender: NSMenuItem) {
-        onContextAction?(sender.tag, .renameWindow, nil)
-    }
-
-    @objc private func contextSetWindowColor(_ sender: NSMenuItem) {
-        onContextAction?(sender.tag, .setWindowColor, sender.representedObject as? String)
-    }
-
-    @objc private func contextResetWindowTitle(_ sender: NSMenuItem) {
-        onContextAction?(sender.tag, .resetWindowTitle, nil)
-    }
-
-    @objc private func contextResetWindowColor(_ sender: NSMenuItem) {
-        onContextAction?(sender.tag, .resetWindowColor, nil)
-    }
-
-    @objc private func contextCreateTabGroup(_ sender: NSMenuItem) {
-        onContextAction?(sender.tag, .createTabGroup, nil)
-    }
-
-    @objc private func contextAddToTabGroup(_ sender: NSMenuItem) {
-        onContextAction?(sender.tag, .addToTabGroup, sender.representedObject as? String)
-    }
-
-    @objc private func contextRemoveFromTabGroup(_ sender: NSMenuItem) {
-        onContextAction?(sender.tag, .removeFromTabGroup, sender.representedObject as? String)
-    }
-
-    @objc private func contextRenameTabGroup(_ sender: NSMenuItem) {
-        onContextAction?(sender.tag, .renameTabGroup, sender.representedObject as? String)
-    }
-
-    @objc private func contextDeleteTabGroup(_ sender: NSMenuItem) {
-        onContextAction?(sender.tag, .deleteTabGroup, sender.representedObject as? String)
-    }
-
-    @objc private func contextSetTabGroupColor(_ sender: NSMenuItem) {
-        onContextAction?(sender.tag, .setTabGroupColor, sender.representedObject as? String)
-    }
-
-    @objc private func contextOpenCustomItem(_ sender: NSMenuItem) {
-        onContextAction?(sender.tag, .openCustomItem, sender.representedObject as? String)
-    }
-
-    @objc private func contextEditCustomItem(_ sender: NSMenuItem) {
-        onContextAction?(sender.tag, .editCustomItem, sender.representedObject as? String)
-    }
-
-    @objc private func contextDeleteCustomItem(_ sender: NSMenuItem) {
-        onContextAction?(sender.tag, .deleteCustomItem, sender.representedObject as? String)
     }
 
     // MARK: - NSAccessibility

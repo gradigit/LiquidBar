@@ -128,6 +128,12 @@ enum SecondClickAction: String, Codable, Sendable, CaseIterable {
     case none
 }
 
+enum MiddleClickAction: String, Codable, Sendable, CaseIterable {
+    case closeWindow = "close_window"
+    /// Windows-style.
+    case newWindow = "new_window"
+}
+
 enum ScrollWheelMode: String, Codable, Sendable, CaseIterable {
     /// Scroll over the bar to cycle focus across windows (default).
     case cycleWindows = "cycle_windows"
@@ -377,6 +383,7 @@ struct Config: Codable, Sendable, Equatable {
     /// Visual style preset for app-group count badges.
     var appGroupCountBadgeStyle: AppGroupCountBadgeStyle
     var secondClickAction: SecondClickAction
+    var middleClickAction: MiddleClickAction
     var scrollWheelMode: ScrollWheelMode
     var launcherEnabled: Bool
     var launcherAction: LauncherAction
@@ -496,6 +503,7 @@ struct Config: Codable, Sendable, Equatable {
         appGroupCountBadgeInIconsOnly: Bool = true,
         appGroupCountBadgeStyle: AppGroupCountBadgeStyle = .minimal,
         secondClickAction: SecondClickAction = .none,
+        middleClickAction: MiddleClickAction = .closeWindow,
         scrollWheelMode: ScrollWheelMode = .off,
         launcherEnabled: Bool = false,
         launcherAction: LauncherAction = .spotlight,
@@ -596,6 +604,7 @@ struct Config: Codable, Sendable, Equatable {
         self.appGroupCountBadgeInIconsOnly = appGroupCountBadgeInIconsOnly
         self.appGroupCountBadgeStyle = appGroupCountBadgeStyle
         self.secondClickAction = secondClickAction
+        self.middleClickAction = middleClickAction
         self.scrollWheelMode = scrollWheelMode
         self.launcherEnabled = launcherEnabled
         self.launcherAction = launcherAction
@@ -708,6 +717,7 @@ struct Config: Codable, Sendable, Equatable {
         appGroupCountBadgeInIconsOnly = c.decodeIgnoringInvalid(Bool.self, forKey: .appGroupCountBadgeInIconsOnly) ?? true
         appGroupCountBadgeStyle = c.decodeIgnoringInvalid(AppGroupCountBadgeStyle.self, forKey: .appGroupCountBadgeStyle) ?? .minimal
         secondClickAction = c.decodeIgnoringInvalid(SecondClickAction.self, forKey: .secondClickAction) ?? .hide
+        middleClickAction = c.decodeIgnoringInvalid(MiddleClickAction.self, forKey: .middleClickAction) ?? .closeWindow
         scrollWheelMode = c.decodeIgnoringInvalid(ScrollWheelMode.self, forKey: .scrollWheelMode) ?? .cycleWindows
         launcherEnabled = c.decodeIgnoringInvalid(Bool.self, forKey: .launcherEnabled) ?? false
         launcherAction = c.decodeIgnoringInvalid(LauncherAction.self, forKey: .launcherAction) ?? .spotlight

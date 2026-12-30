@@ -153,6 +153,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     private var adjustWindowsCheckbox: NSButton!
     private var minimizedModePopup: NSPopUpButton!
     private var secondClickPopup: NSPopUpButton!
+    private var middleClickPopup: NSPopUpButton!
     private var hideDockCheckbox: NSButton!
     private var showMenuBarIconCheckbox: NSButton!
     private var appLanguagePopup: NSPopUpButton!
@@ -536,7 +537,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
     // MARK: - Tab Builders
 
     private func buildGeneralTab() -> NSView {
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: 540, height: 1326))
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 540, height: 1358))
         var y: CGFloat = view.bounds.height - 30
         let labelW: CGFloat = 160
         let controlX: CGFloat = 180
@@ -882,6 +883,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         secondClickPopup.target = self
         secondClickPopup.action = #selector(controlChanged(_:))
         view.addSubview(secondClickPopup)
+
+        y -= 32
+
+        // Middle click action popup
+        addLabel(L10n.tr("Middle Click:"), at: NSPoint(x: 15, y: y + 2), width: labelW, to: view)
+        middleClickPopup = NSPopUpButton(frame: NSRect(x: controlX, y: y - 2, width: 220, height: 26), pullsDown: false)
+        middleClickPopup.addItems(withTitles: localizedItems(["Close Window", "Open New Window"]))
+        middleClickPopup.target = self
+        middleClickPopup.action = #selector(controlChanged(_:))
+        view.addSubview(middleClickPopup)
 
         y -= 32
 
@@ -2027,6 +2038,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         case .minimize: secondClickPopup.selectItem(at: 1)
         case .none: secondClickPopup.selectItem(at: 2)
         }
+        middleClickPopup.selectItem(at: config.middleClickAction == .closeWindow ? 0 : 1)
         hideDockCheckbox.state = config.hideDock ? .on : .off
         showMenuBarIconCheckbox.state = config.showMenuBarIcon ? .on : .off
         switch config.appLanguage {
@@ -2315,6 +2327,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
             config.minimizedWindowMode = defaults.minimizedWindowMode
             config.adjustWindowsForTaskbar = defaults.adjustWindowsForTaskbar
             config.secondClickAction = defaults.secondClickAction
+            config.middleClickAction = defaults.middleClickAction
             config.hideDock = defaults.hideDock
             config.showMenuBarIcon = defaults.showMenuBarIcon
             config.appLanguage = defaults.appLanguage
@@ -2781,6 +2794,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTe
         case 0: config.secondClickAction = .hide
         case 1: config.secondClickAction = .minimize
         case 2: config.secondClickAction = .none
+        default: break
+        }
+
+        switch middleClickPopup.indexOfSelectedItem {
+        case 0: config.middleClickAction = .closeWindow
+        case 1: config.middleClickAction = .newWindow
         default: break
         }
 

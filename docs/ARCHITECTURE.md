@@ -74,6 +74,8 @@ before editing. A filename is not a complete ownership boundary.
 | Experimental display-layout recovery | `Services/WindowLayoutMemoryService.swift`, `Services/AccessibilityService.swift`, `EventLoop/EventLoop.swift` | `WindowLayoutMemoryServiceTests.swift`, `DisplayChangeHygieneTests.swift`, `AppDelegatePermissionTests.swift` |
 | Window commands, hotkeys, display numbering | `Services/WindowCommandService.swift`, `Services/HotkeyRegistry.swift`, `Window/WindowCommand.swift`, `Window/DisplayNumbering.swift`, `UI/DisplayIdentifyOverlay.swift` | `WindowCommandTests.swift` |
 | Taskbar item order | `Window/WindowOrderBook.swift`, `Window/WindowStateStore.swift`, `EventLoop/EventLoop.swift` | `WindowOrderBookTests.swift`, `WindowStateStoreTests.swift` |
+| New Window command | `Services/NewWindowCommand.swift` | `NewWindowCommandTests.swift`, `scripts/check_new_window.sh` |
+| Right-click menus | `UI/NativeBarView.swift` (Context Menu), `EventLoop/EventLoop.swift` | `NativeBarViewContextMenuTests.swift` |
 | Panels, drag, previews, switcher UI | `UI/PanelManager.swift`, `NativeBarView.swift`, preview and switcher panels | `PanelManager*Tests.swift`, `NativeBarView*Tests.swift`, `DragLifecycleTests.swift`, `WindowSwitcherPanelTests.swift` |
 | Retained layout and rendering | `Renderer/NativeBarRenderer.swift` | `NativeBarRenderer*Tests.swift` |
 | Thumbnail capture, scheduling, and retention | `Services/WindowThumbnailService.swift` | `WindowThumbnail*Tests.swift`, `EventLoopThumbnailIntegrationTests.swift` |
@@ -158,6 +160,19 @@ The state file also keeps the IDs of the windows in view. At launch a remembered
 window that is now covered passes its slot to the tab in front. Unclear cases,
 such as a display where no other window stayed in view, change nothing.
 Place changes are logged under the `ui` category by window number only.
+
+### Right-Click Menus
+
+An item's menu holds commands for its window and app. The bar's own menu, with
+LiquidScope, zones, updates and preferences, opens on empty space, the launcher, the
+overflow item and the readings. When the menu bar icon is off, item menus end with a
+way to the preferences, because a full bar has no empty space. Commands carry the item
+that was clicked, never its position, since the bar can change while a menu is open.
+
+`NewWindowCommand` finds an app's New Window menu item by name and presses it. Menus
+are read off the main thread, when the pointer rests on an item or someone asks. The
+item is remembered, and its title is checked again before it is pressed. A request that
+times out is never repeated, because the first may still open a window.
 
 ### Pinned Apps
 

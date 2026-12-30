@@ -46,8 +46,8 @@ Click a reading to open LiquidScope or the agent's app.
 <img src="Assets/Screenshots/zones-snap-span.gif" alt="Shift-dragging Terminal into a zone, then Finder across two zones with Shift and Control" width="760">
 
 Hold Shift while dragging a window to snap it into a zone. Add Control to span
-several zones. Choose **Edit Zones on This Display…** from the menu bar icon
-to draw zones on the screen itself: click to add a divider, drag it to resize,
+several zones. Choose **Edit Zones on This Display…** from the menu bar
+icon, or right-click empty space on the bar, to draw zones on the screen itself: click to add a divider, drag it to resize,
 use its × or double-click to delete it, and watch the windows on that display
 follow every edit. Each display can use its own layout, and the editor shows
 which display is which. [Read more](docs/WINDOW_MANAGEMENT.md)
@@ -58,6 +58,10 @@ which display is which. [Read more](docs/WINDOW_MANAGEMENT.md)
 
 ### Also new
 
+- **New windows from the bar.** Right-click an item and choose **New Window**, or
+  Shift-click it. Middle-click can do it too, if you turn that on.
+- **Shorter right-click menus.** An item's menu is about its window and app. Right-click
+  empty space for LiquidBar's own.
 - **Window commands and workspaces.** Hotkeys for halves, maximize and sending
   windows between displays, with undo. Save a workspace and keep one layout
   per desktop. On by default; turn it off in **Preferences → Windows**.
@@ -122,11 +126,12 @@ app stacks and compact CPU and RAM readouts.
 
 ### Right-Click Controls
 
-<img src="Assets/Screenshots/taskbar-context-menu.png" alt="LiquidBar taskbar right-click menu" width="260">
+<img src="Assets/Screenshots/taskbar-context-menu.png" alt="Right-click menus: a Safari window with its Options, and the bar's own menu" width="640">
 
-Right-click a window to rename it, apply a color, close it, pin it, hide it
-from the bar, reload config, or open preferences. Window actions stay at the
-top; app controls stay at the bottom.
+Right-click a window to open another window of its app, rename it, apply a color,
+close it or quit the app. **Options** pins the app or hides it from the bar.
+Right-click empty space, the launcher or a reading for LiquidBar's own menu:
+LiquidScope, zones, updates and preferences.
 
 ### System Indicators
 
@@ -158,8 +163,11 @@ the bottom of each tab for an overview of that tab.
   hidden/minimized windows from the bar.
   Closing animations play as soon as a window closes,
   whether you middle-click it, press Cmd-W or quit the app with Cmd-Q.
-- **Context menus:** right-click taskbar items for focused window actions,
-  pinning, hiding, config reload, preferences, and quit.
+- **New windows:** right-click an item and choose **New Window**, or Shift-click it.
+  Middle-click can do the same instead of closing (**Preferences > General**). It uses
+  the app's own New Window command, so apps without one just come to the front.
+- **Context menus:** right-click an item for its window and app, or empty space for
+  LiquidBar itself.
 - **Keyboard switcher:** Cmd-Tab by default, Cmd-Shift-Tab for reverse
   traversal, click-to-select thumbnails, all-display scope, and MRU-style
   back-and-forth switching.
@@ -216,8 +224,8 @@ the bottom of each tab for an overview of that tab.
   they are running. A dot marks the ones that are, and a red badge shows the
   same unread count as the Dock. When its app is open, a pin
   holds one of its windows; any others stay in the bar as usual. Each pin stays on the display
-  where you added it, in the order you drag it to. Right-click a pin to show its
-  name or to show it on every display. If its display is disconnected, a pin waits
+  where you added it, in the order you drag it to. Right-click a pin and
+  choose **Options** to show its name or to show it on every display. If its display is disconnected, a pin waits
   on the main display until it returns.
 - **Plugin groundwork:** experimental provider/plugin runtime for future
   extensibility, including media-control style tiles.
@@ -232,7 +240,8 @@ the bottom of each tab for an overview of that tab.
 | Cycle windows from taskbar | Scroll wheel over the bar |
 | Choose a tab in Ghostty or Terminal | Option-click the window or app group, or right-click and choose **Choose Terminal Tab…** |
 | Close a taskbar window | Middle-click its taskbar item |
-| Open preferences | Menu bar icon or taskbar context menu |
+| Open a new window of an app | Shift-click its taskbar item, or right-click and choose **New Window**. Middle-click a pin without a window |
+| Open preferences | Menu bar icon, or right-click empty space on the bar |
 | Snap a window into a zone | Hold Shift while dragging its title bar |
 | Span several zones | Hold Shift and Control while dragging |
 | Window commands | `⌃⌥←/→/↑/↓`, `⌃⌥⇧` + arrows, undo `⌃⌥⌘Z`. See [Window Management](docs/WINDOW_MANAGEMENT.md#window-commands) |
@@ -296,7 +305,8 @@ so this is needed after a manual download.
 
 ### Updating
 
-Choose **Check for Updates…** from the menu bar icon, or in Settings → About.
+Choose **Check for Updates…** from the menu bar icon, by right-clicking empty space
+on the bar, or in Preferences → About.
 From `v2.0.3` on, LiquidBar downloads the update, checks it against its own
 signing certificate, replaces itself and relaunches, and your permissions stay.
 
@@ -329,6 +339,7 @@ Console checks that open no windows, useful while you keep working:
 ```sh
 ./scripts/check_headless.sh      # bar, zones, usage parsing and more
 ./scripts/check_scope.sh         # LiquidScope collector and attribution
+./scripts/check_new_window.sh    # New Window command, against windowless helper apps
 ./scripts/check_scope_view.sh    # LiquidScope table and tree view, offscreen
 ```
 
@@ -339,7 +350,7 @@ LIQUIDBAR_CREATE_DMG=1 LIQUIDBAR_CREATE_ZIP=0 ./scripts/build_release_app.sh
 open build/release/LiquidBar.app
 ```
 
-The release builder can produce `build/release/LiquidBar-2.2.2.dmg`. Official
+The release builder can produce `build/release/LiquidBar-2.3.0.dmg`. Official
 releases are signed with LiquidBar's own certificate, not an Apple one, so macOS
 Gatekeeper warns about a manual download. See `docs/RELEASE.md`.
 
@@ -416,9 +427,10 @@ codesign --verify --deep --strict -R='identifier "com.gradigit.LiquidBar" and ce
 
 ## Status
 
-The current release is `v2.2.2`, which uses less CPU, shows window previews sooner and
-keeps tabbed windows in place across a restart. See the
-[v2.2.2 release notes](docs/RELEASE_NOTES_v2.2.2.md). `v2.2.1` added unread badges to
+The current release is `v2.3.0`, which opens new windows from the bar and has shorter
+right-click menus. See the [v2.3.0 release notes](docs/RELEASE_NOTES_v2.3.0.md).
+`v2.2.2` uses less CPU, shows window previews sooner and keeps tabbed windows in place
+across a restart. `v2.2.1` added unread badges to
 pinned apps. `v2.2.0` gave pinned apps their
 own end of the bar and keeps items in place when you switch tabs. `v2.1.3` fixed wrong Claude and
 Codex usage numbers and lists every Codex account on hover. `v2.1.2` fixed windows that

@@ -27,7 +27,11 @@ LiquidBar asks for powerful macOS permissions only for features that need them:
   left mouse button and modifier-key changes to detect a Shift-drag. It reads
   no other keys, and it identifies the dragged window from the WindowServer
   window list. For running pinned apps, LiquidBar also reads the unread badge
-  shown on their Dock icons. Badges stay in memory and are not logged.
+  shown on their Dock icons. Badges stay in memory and are not logged. When you
+  rest the pointer on an item or click it, LiquidBar can read that app's menu
+  titles to find its New Window command, and it presses the command only when
+  you ask for a new window. Menu titles are not logged. **Quit** in an item's
+  menu asks the app to quit normally and never forces it.
 - Screen Recording: capturing static window thumbnails for previews and the
   keyboard switcher. With previews enabled and existing permission, moving
   toward a visible window item can prepare one missing thumbnail in memory.

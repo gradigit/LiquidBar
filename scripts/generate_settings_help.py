@@ -83,13 +83,15 @@ TIPS = [
      "윈도우가 작업 표시줄에 가려지지 않도록 위치와 크기를 조정합니다. 손쉬운 사용 권한이 필요합니다."),
     ("Second Click:", "What clicking the item of the window already in front does: hide the app, minimize the window, or nothing.",
      "이미 맨 앞에 있는 윈도우의 항목을 다시 클릭할 때의 동작입니다. 앱을 가리거나, 윈도우를 최소화하거나, 아무것도 하지 않을 수 있습니다."),
+    ("Middle Click:", "What middle-clicking a window's item does: close the window, or open another window of the app, as on Windows. An app without a New Window command just comes to the front. Shift-click always opens a new window.",
+     "윈도우 항목을 가운데 버튼으로 클릭할 때의 동작입니다. 윈도우를 닫거나, Windows처럼 그 앱의 새로운 윈도우를 엽니다. 새로운 윈도우 명령이 없는 앱은 앞으로 나오기만 합니다. Shift를 누른 채 클릭하면 항상 새로운 윈도우가 열립니다."),
     # General · System
     ("Language:", "The language of LiquidBar's menus and settings. System follows your Mac.",
      "LiquidBar 메뉴와 설정의 언어입니다. 시스템을 고르면 Mac의 언어를 따릅니다."),
     ("Auto-hide macOS Dock", "Turn on the Dock's own auto-hide, so the Dock and LiquidBar don't compete for the screen edge. This changes the macOS Dock setting.",
      "Dock과 LiquidBar가 화면 가장자리를 두고 겹치지 않도록 Dock 자동 가리기를 켭니다. macOS의 Dock 설정이 바뀝니다."),
-    ("Show menu bar icon", "Show LiquidBar's icon in the menu bar, for quick access to settings, zones and Quit.",
-     "메뉴 막대에 LiquidBar 아이콘을 표시해 설정, 영역, 종료에 빠르게 접근할 수 있게 합니다."),
+    ("Show menu bar icon", "Show LiquidBar's icon in the menu bar, for quick access to settings, zones and Quit. Without it, right-click empty space on the bar.",
+     "메뉴 막대에 LiquidBar 아이콘을 표시해 설정, 영역, 종료에 빠르게 접근할 수 있게 합니다. 아이콘이 없을 때는 작업 표시줄의 빈 공간을 오른쪽 클릭하세요."),
     ("Launch at login", "Start LiquidBar automatically when you log in.",
      "로그인할 때 LiquidBar를 자동으로 실행합니다."),
     # Appearance · Surface
@@ -147,10 +149,10 @@ TIPS = [
     ("Graph Samples:", "How many recent readings the graph style keeps.",
      "그래프 표시 방식에서 보관하는 최근 측정값의 개수입니다."),
     # Apps
-    ("Blacklisted Apps:", "Apps whose windows never appear on the bar.",
-     "작업 표시줄에 윈도우가 절대 표시되지 않는 앱입니다."),
-    ("Pinned Apps:", "Apps that stay on the bar even when they are not running. Click one to open it or bring it forward. Right-click a pin to show its name or to show it on every display.",
-     "실행 중이 아니어도 작업 표시줄에 남아 있는 앱입니다. 클릭하면 열리거나 앞으로 나옵니다. 고정된 앱을 오른쪽 클릭하면 이름을 표시하거나 모든 디스플레이에 표시할 수 있습니다."),
+    ("Blacklisted Apps:", "Apps whose windows never appear on the bar. Hide App from Taskbar in an item's right-click menu adds one. Remove it here to bring it back.",
+     "작업 표시줄에 윈도우가 절대 표시되지 않는 앱입니다. 항목의 오른쪽 클릭 메뉴에서 작업 표시줄에서 앱 숨기기를 선택하면 추가됩니다. 다시 표시하려면 여기에서 지우세요."),
+    ("Pinned Apps:", "Apps that stay on the bar even when they are not running. Click one to open it or bring it forward. Right-click a pin and choose Options to show its name or to show it on every display. To add one, right-click an item and choose Options > Pin to Taskbar.",
+     "실행 중이 아니어도 작업 표시줄에 남아 있는 앱입니다. 클릭하면 열리거나 앞으로 나옵니다. 고정된 앱을 오른쪽 클릭하고 옵션을 선택하면 이름을 표시하거나 모든 디스플레이에 표시할 수 있습니다. 앱을 고정하려면 항목을 오른쪽 클릭하고 옵션 > 작업 표시줄에 고정을 선택하세요."),
     ("Pinned Apps Side:", "The end of the bar that holds pinned apps. On a vertical bar, left is the top and right is the bottom.",
      "고정된 앱이 모이는 작업 표시줄의 끝입니다. 세로 작업 표시줄에서는 왼쪽이 위, 오른쪽이 아래입니다."),
     # Advanced · Permissions
@@ -219,15 +221,17 @@ TABS = [
      "• Displays and Full Screen: which displays get a bar, and what happens in full screen.\n"
      "• Sidebar: a vertical bar that collapses to icons.\n"
      "• Switcher: LiquidBar's window-first Cmd-Tab.\n"
-     "• Window Behavior: titles or icons, grouping, hidden and minimized windows.\n"
-     "• System: language, the Dock, the menu bar icon and launching at login.",
+     "• Window Behavior: titles or icons, grouping, hidden and minimized windows, and what clicks do.\n"
+     "• System: language, the Dock, the menu bar icon and launching at login.\n\n"
+     "Right-click an item for its window and app. Right-click empty space on the bar for LiquidBar itself.",
      "일반\n작업 표시줄이 화면에 놓이는 방식과 표시하는 내용입니다.\n\n"
      "• 작업 표시줄과 레이아웃: 작업 표시줄의 위치, 높이, 항목 너비.\n"
      "• 디스플레이와 전체 화면: 작업 표시줄을 둘 디스플레이와 전체 화면에서의 동작.\n"
      "• 사이드바: 아이콘으로 접히는 세로 막대.\n"
      "• 전환기: 윈도우 중심의 LiquidBar Cmd-Tab.\n"
-     "• 윈도우 동작: 제목 또는 아이콘, 앱별 묶기, 가린 윈도우와 최소화한 윈도우.\n"
-     "• 시스템: 언어, Dock, 메뉴 막대 아이콘, 로그인 시 실행."),
+     "• 윈도우 동작: 제목 또는 아이콘, 앱별 묶기, 가린 윈도우와 최소화한 윈도우, 클릭할 때의 동작.\n"
+     "• 시스템: 언어, Dock, 메뉴 막대 아이콘, 로그인 시 실행.\n\n"
+     "항목을 오른쪽 클릭하면 그 윈도우와 앱의 메뉴가, 작업 표시줄의 빈 공간을 오른쪽 클릭하면 LiquidBar 메뉴가 열립니다."),
     ("Appearance\nHow the bar looks.\n\n"
      "• Surface: light or dark, flush or floating, regular or clear glass, icon and title sizes.\n"
      "• Motion & Depth: hover strength, shadows and the feel of animations.\n"

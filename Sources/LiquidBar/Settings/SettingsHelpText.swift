@@ -39,9 +39,10 @@ extension SettingsHelp {
         "Minimized Mode:": "Where minimized windows appear: in their usual place, dimmed, or moved to the right end of the bar.",
         "Adjust windows for taskbar (Accessibility)": "Move and resize windows so they never sit under the bar. Needs Accessibility.",
         "Second Click:": "What clicking the item of the window already in front does: hide the app, minimize the window, or nothing.",
+        "Middle Click:": "What middle-clicking a window's item does: close the window, or open another window of the app, as on Windows. An app without a New Window command just comes to the front. Shift-click always opens a new window.",
         "Language:": "The language of LiquidBar's menus and settings. System follows your Mac.",
         "Auto-hide macOS Dock": "Turn on the Dock's own auto-hide, so the Dock and LiquidBar don't compete for the screen edge. This changes the macOS Dock setting.",
-        "Show menu bar icon": "Show LiquidBar's icon in the menu bar, for quick access to settings, zones and Quit.",
+        "Show menu bar icon": "Show LiquidBar's icon in the menu bar, for quick access to settings, zones and Quit. Without it, right-click empty space on the bar.",
         "Launch at login": "Start LiquidBar automatically when you log in.",
         "Theme:": "Light or dark, or follow the macOS appearance.",
         "Bar Style:": "Flush runs edge to edge with square corners. Floating is a rounded bar that floats above the screen edge.",
@@ -70,8 +71,8 @@ extension SettingsHelp {
         "Temperature": "Show the Mac's thermal state or temperature.",
         "Claude Bridge:": "Connects LiquidBar to Claude Code's status line so it can read your usage. Your own status line keeps working, and disconnecting restores it exactly.",
         "Graph Samples:": "How many recent readings the graph style keeps.",
-        "Blacklisted Apps:": "Apps whose windows never appear on the bar.",
-        "Pinned Apps:": "Apps that stay on the bar even when they are not running. Click one to open it or bring it forward. Right-click a pin to show its name or to show it on every display.",
+        "Blacklisted Apps:": "Apps whose windows never appear on the bar. Hide App from Taskbar in an item's right-click menu adds one. Remove it here to bring it back.",
+        "Pinned Apps:": "Apps that stay on the bar even when they are not running. Click one to open it or bring it forward. Right-click a pin and choose Options to show its name or to show it on every display. To add one, right-click an item and choose Options > Pin to Taskbar.",
         "Pinned Apps Side:": "The end of the bar that holds pinned apps. On a vertical bar, left is the top and right is the bottom.",
         "Accessibility:": "Needed to focus, move, resize, hide and close windows, and for zones and window commands.",
         "Input Monitoring:": "Needed to catch Cmd-Tab and other global shortcuts before macOS handles them.",
@@ -104,7 +105,7 @@ extension SettingsHelp {
 
     /// Help for each settings tab, in tab order. The first line is the title.
     static let tabs: [String] = [
-        "General\nHow the bar sits on your screens and what it shows.\n\n• Taskbar and Layout: the bar's edge, height and item widths.\n• Displays and Full Screen: which displays get a bar, and what happens in full screen.\n• Sidebar: a vertical bar that collapses to icons.\n• Switcher: LiquidBar's window-first Cmd-Tab.\n• Window Behavior: titles or icons, grouping, hidden and minimized windows.\n• System: language, the Dock, the menu bar icon and launching at login.",
+        "General\nHow the bar sits on your screens and what it shows.\n\n• Taskbar and Layout: the bar's edge, height and item widths.\n• Displays and Full Screen: which displays get a bar, and what happens in full screen.\n• Sidebar: a vertical bar that collapses to icons.\n• Switcher: LiquidBar's window-first Cmd-Tab.\n• Window Behavior: titles or icons, grouping, hidden and minimized windows, and what clicks do.\n• System: language, the Dock, the menu bar icon and launching at login.\n\nRight-click an item for its window and app. Right-click empty space on the bar for LiquidBar itself.",
         "Appearance\nHow the bar looks.\n\n• Surface: light or dark, flush or floating, regular or clear glass, icon and title sizes.\n• Motion & Depth: hover strength, shadows and the feel of animations.\n• Focus & Groups: how the front window and grouped apps are marked.\n• System Indicators: CPU, GPU, memory, temperature, and Codex and Claude usage on the bar. Hover one for details; click CPU, GPU or RAM to open LiquidScope.",
         "Apps\nWhich apps the bar shows.\n\n• Blacklisted apps never appear on the bar.\n• Pinned apps stay on the bar even when they are closed; click one to open it. Each stays on the display where you pinned it.",
         "Advanced\nPermissions, previews and diagnostics.\n\n• Permissions: what LiquidBar needs from macOS and why. Click Open Settings to grant one.\n• Previews: hover thumbnails and how much memory they use.\n• Providers: settings for plugin tiles. They only matter with plugins enabled under Experimental.\n• Configuration: every setting lives in config.json, including some not shown here.\n• Diagnostics and Experimental: logs for bug reports, and features still being tested.",
