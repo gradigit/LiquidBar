@@ -137,6 +137,16 @@ final class AccessibilityService {
         let bundleId = hooks.bundleIdForPid(window.pid)
         let appEl = hooks.createApplicationElement(window.pid)
 
+        // A full-screen window on another desktop: this exact one, never a similar one here.
+        if FullscreenPageHandles.shared.isPage(windowId), hooks.findOnScreenWindow(windowId) == nil {
+            if let page = FullscreenPageHandles.shared.handle(windowId) {
+                hooks.focusMatched(appEl, page, window.pid, bundleId, windowId)
+            } else {
+                hooks.focusUnmatched(window.pid, bundleId, windowId)
+            }
+            return
+        }
+
         if let axWindows = hooks.copyWindows(appEl),
            let axWin = hooks.matchWindow(
                axWindows,
@@ -184,7 +194,9 @@ final class AccessibilityService {
         guard let surface = WindowServerSurface.firstNormalWindow(
             in: windowList, ownPid: getpid(), ownWindows: { ownAppSwitcherWindowIds() }
         ) else { return nil }
-        return (pid: surface.pid, windowId: surface.windowId)
+        let page = FullscreenGeometry.page(behind: surface, in: { WindowServerSurface.surfaces(from: windowList) },
+                                           displays: FullscreenGeometry.activeDisplays)
+        return (pid: surface.pid, windowId: page ?? surface.windowId)
     }
 
     static func isOwnAppSwitcherWindow(_ window: NSWindow) -> Bool {
@@ -261,7 +273,14 @@ final class AccessibilityService {
     /// Falls back to AX close button + re-focus if CGEvent approach fails.
     @discardableResult
     nonisolated static func closeWindow(windowId: UInt32) -> Bool {
-        guard let (pid, bounds, title) = findCGWindow(windowId: windowId) else { return false }
+        guard let (pid, bounds, title) = findCGWindow(windowId: windowId) else {
+            // Full screen on another desktop. Cmd+W would close whatever window is here.
+            guard FullscreenPageHandles.shared.isPage(windowId),
+                  let page = FullscreenPageHandles.shared.handle(windowId) else { return false }
+            var button: CFTypeRef?
+            AXUIElementCopyAttributeValue(page, kAXCloseButtonAttribute as CFString, &button)
+            return axElement(from: button).map { AXUIElementPerformAction($0, kAXPressAction as CFString) == .success } ?? false
+        }
 
         // Use AX close button — this closes the window without focusing the app.
         // Cmd+W (sendCmdW) causes macOS to bring the app to the foreground.
@@ -2233,7 +2252,12 @@ extension AccessibilityService {
 extension AccessibilityService {
     // Hit-test geometry and roles only. A custom play button can be a sibling
     // of the video instead of its descendant. Bound work independently of page size.
-    nonisolated static func confirmsVideo(_ probe: FullscreenProbe) -> Bool {
+    //
+    // Chromium never says "video" on macOS, only a plain group, often under many
+    // full-size overlays. There, a group that fills the screen counts while the browser
+    // keeps the display awake, which browsers do for a playing video on any site.
+    // A confirmed video stays confirmed while paused. Nil means the app did not answer in time.
+    nonisolated static func confirmsVideo(_ probe: FullscreenProbe, wasConfirmed: Bool) -> Bool? {
         guard AXIsProcessTrusted() else { return false }
         let app = AXUIElementCreateApplication(probe.pid)
         let deadline = ProcessInfo.processInfo.systemUptime + 0.08
@@ -2263,13 +2287,21 @@ extension AccessibilityService {
             return (fields[1] as? String == "AXVideo" ? "AXVideo" : role, axElement(at: 2, in: values), rect)
         }
         var checkedGroup = false
+        var answered = false
+        var fillsScreen = false
         for point in [CGPoint(x: frame.midX, y: frame.midY),
                       CGPoint(x: frame.midX, y: frame.minY + frame.height * 0.32)] {
             var hit: AXUIElement?
             guard ready(app), AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success,
                   var element = hit else { break }
-            for _ in 0..<7 {
+            var top: CGRect?
+            for step in 0..<7 {
                 guard let node = read(element) else { break }
+                answered = true
+                if step == 0, node.role == "AXGroup" { top = node.rect }
+                if step <= 1, let top, FullscreenProbe.isPresentedVideo(top, container: step == 0 ? nil : node.rect, in: frame) {
+                    fillsScreen = true
+                }
                 if node.role == "AXVideo", let video = node.rect {
                     if FullscreenProbe.fillsPlayer(video, in: frame) { return true }
                     guard let parent = node.parent, let group = read(parent), group.role == "AXGroup" else { return false }
@@ -2293,21 +2325,33 @@ extension AccessibilityService {
                 element = parent
             }
         }
-        return false
+        guard answered else { return nil }
+        guard fillsScreen else { return false }
+        let playing = wasConfirmed || DisplayAwake.isRequested(by: probe.pid)
+        Log.ax.info("Full-screen group in display-size window, playing=\(playing)")
+        return playing
     }
 
-    /// Match the actual frame so another fullscreen window from the same app on
-    /// a different monitor cannot hide the bar here. Run off the event loop.
-    nonisolated static func confirmsFullscreen(pid: pid_t, frame: CGRect) -> Bool {
+    /// Asks about this exact window: another full-screen window of the same app can be on a
+    /// different display. Nil means the app did not answer. Run off the event loop.
+    nonisolated static func confirmsFullscreen(_ probe: FullscreenProbe) -> Bool? {
         guard AXIsProcessTrusted() else { return false }
-        let app = AXUIElementCreateApplication(pid)
+        let app = AXUIElementCreateApplication(probe.pid)
         AXUIElementSetMessagingTimeout(app, 0.12)
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &value) == .success,
-              let window = axElement(from: value) else { return false }
-        AXUIElementSetMessagingTimeout(window, 0.12)
-        guard getAXBool(window, attribute: "AXFullScreen" as CFString) == true,
-              let origin = getAXPosition(window), let size = getAXSize(window) else { return false }
-        return framesAreClose(CGRect(origin: origin, size: size), frame, tolerance: 3)
+        func flag(_ window: AXUIElement) -> Bool? {
+            AXUIElementSetMessagingTimeout(window, 0.12)
+            var value: CFTypeRef?
+            let status = AXUIElementCopyAttributeValue(window, "AXFullScreen" as CFString, &value)
+            return status == .cannotComplete ? nil : value as? Bool ?? false
+        }
+        var list: CFTypeRef?
+        let status = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &list)
+        if status == .cannotComplete { return nil }
+        if let window = (list as? [AXUIElement])?.first(where: { axWindowId($0) == probe.window }) { return flag(window) }
+        var focused: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &focused) == .success,
+              let window = axElement(from: focused), let origin = getAXPosition(window), let size = getAXSize(window),
+              framesAreClose(CGRect(origin: origin, size: size), probe.frame, tolerance: 3) else { return nil }
+        return flag(window)
     }
 }

@@ -112,7 +112,8 @@ final class TaskbarToolTipPanel: NSPanel {
         )
         if frame != targetFrame { setFrame(targetFrame, display: true) }
         if isVisible && parent === parentWindow { return }
-        level = NSWindow.Level(rawValue: parentWindow.level.rawValue + 1)
+        // With the window previews, above floating panels that may now sit over the bar.
+        level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)))
 
         if parent !== parentWindow {
             parent?.removeChildWindow(self)

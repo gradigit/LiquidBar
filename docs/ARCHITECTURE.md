@@ -303,14 +303,25 @@ Some correctness paths add more system work around that inventory:
   normal enumeration so untracked full-display surfaces can still hide the bar
   without issuing the same system query twice. When
   `show_bar_in_fullscreen` is enabled, nonactivating panels use cross-app
-  fullscreen collection behavior and screen-saver window level. Regular app
-  fullscreen uses a transient edge reveal, while elevated, composite, or
+  fullscreen collection behavior. The window level is the same either way: just
+  above ordinary windows, so menus, popups and floating panels draw over the bar
+  (above the Dock only when a visible Dock shares the bar's edge). Hover ignores
+  items that another app's window covers. Regular app fullscreen uses a transient edge reveal, while elevated, composite, or
   compositor-ambiguous browser media surfaces and known native media players
   remain suppressed. Browser media classification is necessarily best effort
-  because macOS does not expose a public semantic video-fullscreen flag. The last
+  because macOS does not expose a public semantic video-fullscreen flag.
+  Chromium labels a video as a plain group, so a group that fills the screen counts
+  as video while the browser asks macOS to keep the display awake (`DisplayAwake`). The last
   desktop inventory is retained for the affected display and validated against a
   cached all-Spaces WindowServer ID inventory because the on-screen list exposes
   only the active window in that fullscreen Space;
+- a window below a camera housing or browser toolbar counts as full screen when its
+  app has toolbar strips on that display or the display has no menu bar
+  (`FullscreenGeometry`). Accessibility is only the fallback, and no answer is not a
+  no. Proven windows are kept in `FullscreenPages`, so their items stay on the
+  desktop's bar, and `FullscreenPageHandles` keeps the Accessibility element taken
+  while they were visible, so a click or close reaches that exact window. The
+  existing background off-screen read drops those that closed or left full screen;
 - taskbar window adjustment can perform another WindowServer/AX scan when the
   feature is enabled and its trigger interval is due;
 - switcher prewarm is considered after each inventory, although a content

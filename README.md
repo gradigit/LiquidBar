@@ -210,9 +210,10 @@ the bottom of each tab for an overview of that tab.
   covers full-screen browsing as well as video. Choose **Hide only for
   full-screen media** to keep the bar visible in ordinary full-screen apps
   and browsers. This recognizes dedicated players, separate browser player
-  surfaces and accessible videos filling the browser window. A site that
-  masks the video element may leave the bar visible.
-  Each display keeps its last desktop window list during fullscreen. To restore
+  surfaces, and a video that fills the screen on any site. If you go full
+  screen while the video is paused, the bar hides once it plays.
+  Each display keeps its last desktop window list during fullscreen, and a
+  full-screen window keeps its item on the desktop: click it to return. To restore
   that list after a relaunch, LiquidBar saves window IDs and bundle identifiers
   locally and checks them against live windows. It needs to have seen the
   desktop first. macOS still manages the underlying Spaces. A maximized window
@@ -350,7 +351,7 @@ LIQUIDBAR_CREATE_DMG=1 LIQUIDBAR_CREATE_ZIP=0 ./scripts/build_release_app.sh
 open build/release/LiquidBar.app
 ```
 
-The release builder can produce `build/release/LiquidBar-2.3.0.dmg`. Official
+The release builder can produce `build/release/LiquidBar-2.3.1.dmg`. Official
 releases are signed with LiquidBar's own certificate, not an Apple one, so macOS
 Gatekeeper warns about a manual download. See `docs/RELEASE.md`.
 
@@ -427,8 +428,9 @@ codesign --verify --deep --strict -R='identifier "com.gradigit.LiquidBar" and ce
 
 ## Status
 
-The current release is `v2.3.0`, which opens new windows from the bar and has shorter
-right-click menus. See the [v2.3.0 release notes](docs/RELEASE_NOTES_v2.3.0.md).
+The current release is `v2.3.1`, which lets menus and popups draw over the bar and fixes
+full screen. See the [v2.3.1 release notes](docs/RELEASE_NOTES_v2.3.1.md).
+`v2.3.0` opens new windows from the bar and has shorter right-click menus.
 `v2.2.2` uses less CPU, shows window previews sooner and keeps tabbed windows in place
 across a restart. `v2.2.1` added unread badges to
 pinned apps. `v2.2.0` gave pinned apps their

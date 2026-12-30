@@ -90,7 +90,7 @@ final class LiquidBarPanel: NSPanel {
         self.barView.orientation = position
         self.barView.configureToolTipAppearance(theme: theme, glassStyle: glassStyle)
 
-        configurePanel(showInFullscreen: showInFullscreen)
+        configurePanel(on: screen, showInFullscreen: showInFullscreen)
         applyCornerRadius()
 
         // Configure barView without glass — glass is deferred to showPanelsAfterDelay()
@@ -168,22 +168,30 @@ final class LiquidBarPanel: NSPanel {
         return [.titled, .fullSizeContentView, .nonactivatingPanel]
     }
 
-    nonisolated static func panelWindowLevel(
-        for position: Position,
-        showInFullscreen: Bool = false
-    ) -> NSWindow.Level {
-        if showInFullscreen {
-            return .screenSaver
-        }
+    /// Just above ordinary windows, so other apps' menus, popups and floating panels
+    /// (`.floating` and up, such as a screenshot thumbnail) draw over the bar.
+    /// Joining full-screen Spaces is up to the collection behavior, not the level.
+    /// A Dock that stays visible on the bar's edge would cover it, so there the bar goes above the Dock.
+    nonisolated static func panelWindowLevel(besideVisibleDock: Bool = false) -> NSWindow.Level {
+        besideVisibleDock
+            ? NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.dockWindow)) + 1)
+            : NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue - 1)
+    }
 
-        // Keep taskbar above app windows by default.
-        let defaultLevel = Int(CGWindowLevelForKey(.statusWindow)) - 1
-        // Right sidebar can intersect Notification Center banners; lower it to dock level
-        // so system notifications reliably render above the bar.
-        if position == .right {
-            return NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.dockWindow)))
+    /// An auto-hidden Dock can still reserve a few points of its edge.
+    nonisolated static func hasVisibleDock(at position: Position, screenFrame: NSRect, visibleFrame: NSRect) -> Bool {
+        switch position {
+        case .bottom: return visibleFrame.minY - screenFrame.minY > 10
+        case .left: return visibleFrame.minX - screenFrame.minX > 10
+        case .right: return screenFrame.maxX - visibleFrame.maxX > 10
+        case .top: return false
         }
-        return NSWindow.Level(rawValue: defaultLevel)
+    }
+
+    private func applyLevel(on screen: NSScreen) {
+        let target = Self.panelWindowLevel(besideVisibleDock: Self.hasVisibleDock(
+            at: position, screenFrame: screen.frame, visibleFrame: screen.visibleFrame))
+        if level != target { level = target }
     }
 
     nonisolated static func taskbarCollectionBehavior(
@@ -203,11 +211,11 @@ final class LiquidBarPanel: NSPanel {
         taskbarCollectionBehavior(showInFullscreen: showInFullscreen)
     }
 
-    private func configurePanel(showInFullscreen: Bool) {
+    private func configurePanel(on screen: NSScreen, showInFullscreen: Bool) {
         isFloatingPanel = true
         becomesKeyOnlyIfNeeded = true
         hidesOnDeactivate = false
-        level = Self.panelWindowLevel(for: position, showInFullscreen: showInFullscreen)
+        applyLevel(on: screen)
         collectionBehavior = Self.taskbarCollectionBehavior(showInFullscreen: showInFullscreen)
         isMovable = false
         isOpaque = false
@@ -627,7 +635,7 @@ final class LiquidBarPanel: NSPanel {
         contentInsetRight = geometry.contentInsetRight
         contentInsetTop = geometry.contentInsetTop
         contentInsetBottom = geometry.contentInsetBottom
-        level = Self.panelWindowLevel(for: position, showInFullscreen: showInFullscreen)
+        applyLevel(on: screen)
         let frame = geometry.frame
         setFrame(frame, display: true)
         barView?.orientation = position

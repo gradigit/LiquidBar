@@ -318,7 +318,7 @@ enum HeadlessChecks {
                 lock.withLock { defer { playing = false }; return playing }
             }
         }
-        let cache = FullscreenProbeCache(video: true) { [state = SyntheticVideo()] _ in state.next() }
+        let cache = FullscreenProbeCache(video: true) { [state = SyntheticVideo()] _, _ in state.next() }
         let sameWindow = playing.videoCandidates
         func settle() {
             let limit = Date().addingTimeInterval(1)

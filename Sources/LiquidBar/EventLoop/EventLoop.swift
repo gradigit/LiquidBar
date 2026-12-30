@@ -1120,6 +1120,8 @@ final class EventLoop {
                     renderer: renderer
                 )
             }
+            windowListStabilizer.forget(windowManager.noteFullscreen(
+                observedWindows, proven: panelManager.provenFullscreenWindows))
             updateFullscreenBarVisibility(now: now)
 
             for id in panelManager.fullscreenSuppressedDisplayIds.subtracting(previouslyHidden) {
@@ -1137,7 +1139,7 @@ final class EventLoop {
                 retainedDisplayIds.formUnion(panelManager.fullscreenProbes.pending)
             }
             windowListStabilizer.rememberDesktop(observedWindows, displays: panelManager.allDisplayIds,
-                excluding: retainedDisplayIds, now: now)
+                excluding: retainedDisplayIds.union(panelManager.fullscreenProbes.undecided), now: now)
             // Restore saved desktops only where they can appear on an accessible bar, but
             // validate every retained row: the switcher lists them even when a bar is hidden.
             let visibleInventory = config.windowDisplayMode == .allWindows
@@ -1157,11 +1159,11 @@ final class EventLoop {
                     windowManager.existingWindowIds(in: ids)
                 }
             }
-            let windows = windowListStabilizer.stabilize(
+            let windows = windowManager.fullscreenPages.adding(to: windowListStabilizer.stabilize(
                 observed: observedWindows,
                 retainingInventoryOnDisplayIds: retainedDisplayIds,
                 existingWindowIds: existingRetainedWindowIds
-            )
+            ), showHidden: config.showHiddenApps)
             let observedWindowsForDiagnostics = windows
 
             // Detect new and moved windows
@@ -1201,6 +1203,7 @@ final class EventLoop {
             // return it on a later poll. Keep the close tombstone through the settle
             // window so that stale surface cannot animate back into the bar.
             let pendingWindowClosesChanged = pendingWindowCloses.expire()
+            if pendingWindowClosesChanged { windowManager.recheckFullscreenPages() }
             recordWindowIdentityDiagnostics(
                 observed: observedWindowsForDiagnostics,
                 state: windowStateStore.getWindows()
@@ -6498,6 +6501,7 @@ final class EventLoop {
         hidePluginCard()
 
         windowListStabilizer.noteSpaceChange()
+        windowManager.noteSpaceChange()
         lastSpaceChangeAt = CFAbsoluteTimeGetCurrent()
         markWindowRefreshNeeded(invalidateCaches: true)
 

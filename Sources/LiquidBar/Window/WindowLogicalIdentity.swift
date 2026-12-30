@@ -5,12 +5,23 @@ enum WindowLogicalIdentity {
     private static let containedAuxiliaryOverlapThreshold = 0.70
     private static let containedAuxiliaryMaxAreaRatio = 0.35
 
+    private static func framesMatch(_ lhs: WindowBounds, _ rhs: WindowBounds) -> Bool {
+        abs(lhs.x - rhs.x) <= 4 && abs(lhs.y - rhs.y) <= 4
+            && abs(lhs.width - rhs.width) <= 4 && abs(lhs.height - rhs.height) <= 4
+    }
+
     static func normalizedTitle(_ window: WindowInfo) -> String {
         window.title.isEmpty ? window.appName : window.title
     }
 
     static func isLikelySameWindow(_ lhs: WindowInfo, _ rhs: WindowInfo) -> Bool {
         if lhs.id == rhs.id { return true }
+        // A full-screen window covers every window of its app on that display, even one
+        // with the same title. They are on different desktops, not one surface seen twice.
+        // Chrome's duplicate of a web app window is the exception: same frame, other app.
+        if lhs.isFullscreen || rhs.isFullscreen {
+            guard lhs.bundleId != rhs.bundleId, framesMatch(lhs.bounds, rhs.bounds) else { return false }
+        }
         let sameBundle = lhs.bundleId.raw == rhs.bundleId.raw
         guard lhs.monitorId == rhs.monitorId,
               sameBundle || isRelatedChromeWrapperBundle(lhs.bundleId.raw, rhs.bundleId.raw) else {
