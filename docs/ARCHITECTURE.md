@@ -73,6 +73,7 @@ before editing. A filename is not a complete ownership boundary.
 | Accessibility actions, observers, Spaces | `Services/AccessibilityService.swift`, `AXObserverService.swift`, `SpacesService.swift` | `AccessibilityService*Tests.swift`, `AXObserverServiceTests.swift`, `SpacesServiceCurrentSpaceInfoTests.swift` |
 | Experimental display-layout recovery | `Services/WindowLayoutMemoryService.swift`, `Services/AccessibilityService.swift`, `EventLoop/EventLoop.swift` | `WindowLayoutMemoryServiceTests.swift`, `DisplayChangeHygieneTests.swift`, `AppDelegatePermissionTests.swift` |
 | Window commands, hotkeys, display numbering | `Services/WindowCommandService.swift`, `Services/HotkeyRegistry.swift`, `Window/WindowCommand.swift`, `Window/DisplayNumbering.swift`, `UI/DisplayIdentifyOverlay.swift` | `WindowCommandTests.swift` |
+| Full screen, video hiding, items of full-screen windows | `Window/FullscreenPages.swift`, `Services/FullscreenProbe.swift`, `FullscreenPageHandles.swift`, `DisplayAwake.swift`, `UI/PanelManager.swift`, `Window/WindowListStabilizer.swift` | `FullscreenPagesTests.swift`, `FullscreenVideoSignalTests.swift`, `FullscreenStripTests.swift`, `PanelManagerSpaceVisibilityTests.swift`, `WindowListStabilizerTests.swift` |
 | Taskbar item order | `Window/WindowOrderBook.swift`, `Window/WindowStateStore.swift`, `EventLoop/EventLoop.swift` | `WindowOrderBookTests.swift`, `WindowStateStoreTests.swift` |
 | New Window command | `Services/NewWindowCommand.swift` | `NewWindowCommandTests.swift`, `scripts/check_new_window.sh` |
 | Right-click menus | `UI/NativeBarView.swift` (Context Menu), `EventLoop/EventLoop.swift` | `NativeBarViewContextMenuTests.swift` |
@@ -160,6 +161,49 @@ The state file also keeps the IDs of the windows in view. At launch a remembered
 window that is now covered passes its slot to the tab in front. Unclear cases,
 such as a display where no other window stayed in view, change nothing.
 Place changes are logged under the `ui` category by window number only.
+
+### Bar Level
+
+The bar sits one level below `.floating`, whether or not it shows in full screen, so
+other apps' menus, popups, screenshot thumbnails and floating panels draw over it.
+Joining full-screen Spaces is up to the collection behavior, not the level. Only when a
+visible Dock shares the bar's edge does the bar go above the Dock. AppKit keeps
+reporting the pointer to a covered window, so hover first checks which window is on top
+when the item under the pointer changes.
+
+### Full Screen
+
+Full screen is treated as a window on the same desktop. The bar keeps the desktop's
+items behind a full-screen window, and that window keeps its own item on the desktop.
+[Full screen and window levels](research/2026-12-31-full-screen-and-window-levels.md)
+has the evidence behind these rules.
+
+- **What counts.** A window that covers the display counts by its frame. One that starts
+  below a camera housing or browser toolbar can look exactly like a maximized window, so
+  it needs more: toolbar strips of its app on that display, or no menu bar there
+  (`FullscreenGeometry`). The app is asked only as a fallback, and no answer is not a no.
+- **Strips.** Chrome draws its full-screen tabs and toolbar as separate windows.
+  `WindowManager.enumerate` drops them before titles are filled in, and a strip in front
+  stands for its page wherever the window in use is looked up.
+- **Items on the desktop.** `FullscreenPages` keeps only windows proven full screen one
+  by one, never every window on a covered display. The background off-screen read drops
+  those that closed or left full screen, and ignores reads that began before the window
+  was last seen. A native tab that takes another's place replaces its item, unless the
+  desktop turns out to have changed.
+- **Click and close.** `FullscreenPageHandles` keeps the Accessibility element taken while
+  the window was visible. Matching by title or position from another desktop could reach
+  a different window, and Cmd+W would close whichever one is in front.
+- **Minimized guesses.** A window that vanishes while its app is too busy to answer is
+  taken as minimized. That guess is not made right after a Space change or for a
+  full-screen window, and a Space change withdraws it.
+- **Video.** With **Hide only for full-screen media**, the bar hides for known players,
+  separate browser player surfaces, an `AXVideo` that fills the window, or a group that
+  fills the screen while its app keeps the display awake (`DisplayAwake`). A confirmed
+  video stays confirmed while paused and across Space changes. The other settings hide the
+  bar on every covered display, or reveal it at the screen edge.
+
+The menu bar is not used as proof where it always hides or where displays share Spaces,
+and it never hides the bar on its own.
 
 ### Right-Click Menus
 
@@ -299,29 +343,11 @@ deduplication, and retained state.
 
 Some correctness paths add more system work around that inventory:
 
-- fullscreen suppression reuses the raw on-screen WindowServer snapshot from
-  normal enumeration so untracked full-display surfaces can still hide the bar
-  without issuing the same system query twice. When
-  `show_bar_in_fullscreen` is enabled, nonactivating panels use cross-app
-  fullscreen collection behavior. The window level is the same either way: just
-  above ordinary windows, so menus, popups and floating panels draw over the bar
-  (above the Dock only when a visible Dock shares the bar's edge). Hover ignores
-  items that another app's window covers. Regular app fullscreen uses a transient edge reveal, while elevated, composite, or
-  compositor-ambiguous browser media surfaces and known native media players
-  remain suppressed. Browser media classification is necessarily best effort
-  because macOS does not expose a public semantic video-fullscreen flag.
-  Chromium labels a video as a plain group, so a group that fills the screen counts
-  as video while the browser asks macOS to keep the display awake (`DisplayAwake`). The last
-  desktop inventory is retained for the affected display and validated against a
-  cached all-Spaces WindowServer ID inventory because the on-screen list exposes
-  only the active window in that fullscreen Space;
-- a window below a camera housing or browser toolbar counts as full screen when its
-  app has toolbar strips on that display or the display has no menu bar
-  (`FullscreenGeometry`). Accessibility is only the fallback, and no answer is not a
-  no. Proven windows are kept in `FullscreenPages`, so their items stay on the
-  desktop's bar, and `FullscreenPageHandles` keeps the Accessibility element taken
-  while they were visible, so a click or close reaches that exact window. The
-  existing background off-screen read drops those that closed or left full screen;
+- full-screen detection reuses the raw on-screen WindowServer snapshot from normal
+  enumeration instead of issuing the same query twice, and the retained desktop is
+  checked against a cached all-Spaces list. Its Accessibility and display-awake
+  questions run off the main thread, only while a window fills a display or nearly
+  does. See [Full Screen](#full-screen);
 - taskbar window adjustment can perform another WindowServer/AX scan when the
   feature is enabled and its trigger interval is due;
 - switcher prewarm is considered after each inventory, although a content
