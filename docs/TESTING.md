@@ -24,6 +24,13 @@ warm drawing CPU time. This timing excludes window presentation and sampling.
 Run `./scripts/check_new_window.sh` after changing the New Window command. It reads
 and presses the menus of helper apps that have no windows, so nothing appears on screen.
 
+Full screen cannot be reproduced without taking over the desktop, so its rules are pure
+types tested as sequences. After changing them, extend the walk-throughs in
+`FullscreenPagesTests.swift`, `FullscreenVideoSignalTests.swift` and
+`WindowListStabilizerTests.swift`: entering, the menu bar sliding in, swiping away and
+back, changing tabs, leaving, closing, and an app too busy to answer. Include looks taken
+mid-animation, where both windows or neither can be listed.
+
 Run `./scripts/check_scope.sh` for the optimized LiquidScopeCore console
 checks. It reads real process counters and local session metadata, emits
 aggregate timings and counts, and signals only its own disposable children.

@@ -13,8 +13,9 @@ Read this before changing code.
   bundled process inspector), library target `LiquidScopeCore`, and test
   target `LiquidBarTests`
 - Console checks that open no windows: `./scripts/check_headless.sh`,
-  `./scripts/check_scope.sh`, `./scripts/check_scope_view.sh`
-- Current release line: `v2.2`
+  `./scripts/check_new_window.sh`, `./scripts/check_scope.sh`,
+  `./scripts/check_scope_view.sh`
+- Current release line: `v2.3`
 - Runtime baseline: native AppKit panels with retained AppKit/Core Animation
   rendering, not a permanent full-surface GPU render loop
 - Release trust: official update checks and release links are scoped to
