@@ -4,6 +4,10 @@
 
 **An open-source Liquid Glass taskbar and Cmd-Tab window switcher for macOS.**
 
+https://github.com/user-attachments/assets/0a2920ba-e505-45d7-ad98-0cebaaf68f82
+
+<sub>Turn the sound on. LiquidBar's own views, animated in code with demo data.</sub>
+
 ## What's New in v2.0
 
 Everything here ships in LiquidBar v2.0. [Download the release](https://github.com/gradigit/LiquidBar/releases/latest)

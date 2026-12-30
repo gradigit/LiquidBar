@@ -4,6 +4,10 @@
 
 **macOS용 오픈 소스 Liquid Glass 작업 표시줄이자 Cmd-Tab 윈도우 전환기입니다.**
 
+https://github.com/user-attachments/assets/0a2920ba-e505-45d7-ad98-0cebaaf68f82
+
+<sub>소리를 켜고 보세요. LiquidBar의 실제 화면을 데모 데이터로 코드에서 움직인 영상입니다.</sub>
+
 ## v2.0의 새로운 기능
 
 아래 기능은 모두 LiquidBar v2.0에 포함됩니다. [릴리스를 내려받거나](https://github.com/gradigit/LiquidBar/releases/latest)
