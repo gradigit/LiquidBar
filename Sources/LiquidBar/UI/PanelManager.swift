@@ -38,6 +38,7 @@ final class PanelManager {
     let videoProbes = FullscreenProbeCache(video: true)
     private(set) var coveredFullscreenDisplayIds: Set<CGDirectDisplayID> = []
     private(set) var nativeFullscreenDisplays: Set<CGDirectDisplayID> = []
+    private(set) var provenFullscreenWindows: Set<UInt32> = []
     private(set) var fullscreenSuppressedDisplayIds: Set<CGDirectDisplayID> = []
     private(set) var appFullscreenDisplayIds: Set<CGDirectDisplayID> = []
     private(set) var mediaFullscreenDisplayIds: Set<CGDirectDisplayID> = []
@@ -678,7 +679,10 @@ final class PanelManager {
                     if isKnownMediaPlayerOwner(candidate.ownerName) ||
                         (isBrowserSurface && (candidate.layer > 0 || isComposite)) {
                         media.insert(displayId)
-                    } else if videoCandidates[displayId] == nil {
+                    } else if videoCandidates[displayId] == nil,
+                              // Below a browser's toolbar is a page, not a full-screen player.
+                              !isInset || FullscreenProbe.matches(candidate.frame, display: displayBounds,
+                                                                  strip: FullscreenProbe.cameraStrip) {
                         videoCandidates[displayId] = FullscreenProbe(
                             pid: candidate.pid, window: candidate.windowId, frame: candidate.frame)
                     }
@@ -982,6 +986,9 @@ final class PanelManager {
                 width: companion.bounds.width,
                 height: companion.bounds.height
             ).standardized
+            // Safari's strip spans the display. A small fading message, such as Chrome's
+            // "press esc" note, is not part of the video.
+            guard abs(companionRect.width - displayRect.width) <= dimensionTolerance else { continue }
             let companionIntersection = companionRect.intersection(displayRect)
             guard !companionIntersection.isNull, !companionIntersection.isEmpty else { continue }
 
@@ -1247,7 +1254,18 @@ final class PanelManager {
         let inset = Self.insetCandidates(rawCandidates, displays: displayBoundsById, currentProcessId: getpid())
         // A stale Spaces preference must never hide a normal desktop on its own.
         let native = nativeFullscreenDisplays.intersection(inset.keys)
-        let confirmed = fullscreenProbes.update(inset.filter { !native.contains($0.key) })
+        var confirmed = fullscreenProbes.update(inset.filter { !native.contains($0.key) })
+        provenFullscreenWindows = Set(confirmed.compactMap { inset[$0]?.window })
+        if !rawCandidates.isEmpty, let windowServerSnapshot {
+            let surfaces = WindowServerSurface.surfaces(from: windowServerSnapshot)
+            let menuBarIsTelling = FullscreenGeometry.menuBarIsTelling
+            confirmed.formUnion(FullscreenGeometry.confirmed(
+                surfaces, displays: displayBoundsById.filter { inset[$0.key] != nil },
+                // The menu bar can be missing for a moment. That must never hide the bar.
+                trustsMenuBar: config.mediaOnlyFullscreen && menuBarIsTelling))
+            provenFullscreenWindows.formUnion(FullscreenGeometry.provenPages(
+                surfaces, displays: displayBoundsById, trustsMenuBar: menuBarIsTelling))
+        }
         var observation = Self.fullscreenDisplayObservation(
             windows: windows,
             candidates: rawCandidates,

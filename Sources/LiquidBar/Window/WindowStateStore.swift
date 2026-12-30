@@ -41,7 +41,8 @@ final class WindowStateStore {
                     || old.title != w.title
                     || old.isHidden != w.isHidden
                     || old.isMinimized != w.isMinimized
-                    || old.monitorId != w.monitorId {
+                    || old.monitorId != w.monitorId
+                    || old.isFullscreen != w.isFullscreen {
                 itemStateChanged = true
                 break
             }

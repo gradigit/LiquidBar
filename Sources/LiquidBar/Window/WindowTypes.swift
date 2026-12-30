@@ -44,6 +44,8 @@ struct WindowBounds: Sendable {
 // MARK: - Display Assignment
 
 extension WindowBounds {
+    var rect: CGRect { CGRect(x: x, y: y, width: width, height: height) }
+
     var center: (x: Double, y: Double) {
         (x: x + width / 2.0, y: y + height / 2.0)
     }
@@ -120,6 +122,8 @@ struct WindowInfo: Sendable {
     let isMinimized: Bool
     let monitorId: MonitorId
     let bounds: WindowBounds
+    /// Proven full screen, so on a desktop of its own.
+    var isFullscreen = false
 }
 
 // MARK: - Constants

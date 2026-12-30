@@ -40,6 +40,12 @@ final class WindowManager {
     private var visibleWindows: [UInt32: (info: WindowInfo, pid: pid_t)] = [:]
     /// Windows seen being minimized, and when: a read that began earlier missed them.
     private var minimizedAt: [UInt32: CFAbsoluteTime] = [:]
+    /// Taken as minimized only because their app was too busy to say.
+    private var guessedMinimized: Set<UInt32> = []
+    private var spaceChangedAt: CFAbsoluteTime = -.infinity
+    private var isReadingOffscreenWindows = false
+    /// Full-screen windows, kept on the bar while another desktop shows.
+    private(set) var fullscreenPages = FullscreenPages()
     private var isReadingDimmedWindows = false
     /// On-screen windows known to be real, by their size or their app's word.
     private var confirmedWindowIds: Set<UInt32> = []
@@ -178,14 +184,24 @@ final class WindowManager {
             if parsedWindows.count >= maxWindows { break }
         }
 
+        // Before titles are filled in: a strip would take its page's title.
+        let strips = Self.fullscreenStrips(parsedWindows, displays: screens)
+        if !strips.isEmpty {
+            parsedWindows.removeAll { strips[$0.info.id.raw] != nil }
+            for id in strips.keys { onScreenOwners[id] = nil }
+            // The strip is in front of its page. The page is the window in use.
+            if let front = lastFrontmostWindowId, let page = strips[front] { lastFrontmostWindowId = page }
+        }
+
         lastOnScreenOwners = onScreenOwners
         if !onScreenList.isEmpty { confirmedWindowIds.formIntersection(seenWindowIds) }
 
         // Pass 2: hidden and minimized windows, as last read in the background.
-        if axEnabled, config.showHiddenApps || config.showMinimizedWindows {
+        isReadingOffscreenWindows = axEnabled && (config.showHiddenApps || config.showMinimizedWindows)
+        if isReadingOffscreenWindows {
             // A transient empty list says nothing new, so keep what is known.
             if !onScreenList.isEmpty {
-                noteMinimizedWindows(visible: parsedWindows, now: now)
+                noteMinimizedWindows(visible: parsedWindows, screens: screens, now: now)
                 if now - lastOffscreenRefresh >= offscreenRefreshInterval { refreshDimmedWindows() }
             }
             for entry in offscreenCacheEntries where parsedWindows.count < maxWindows {
@@ -241,21 +257,73 @@ final class WindowManager {
     /// Dims a window the moment it is minimized, ahead of the background read. If its
     /// app is too busy to say, a window that still exists is taken as minimized until
     /// it does. An app that is quitting does not answer either, but its windows are gone.
-    private func noteMinimizedWindows(visible: [(info: WindowInfo, pid: pid_t)], now: CFAbsoluteTime) {
+    private func noteMinimizedWindows(visible: [(info: WindowInfo, pid: pid_t)],
+                                      screens: [(displayId: UInt32, bounds: WindowBounds)], now: CFAbsoluteTime) {
         let current = Dictionary(visible.map { ($0.info.id.raw, $0) }, uniquingKeysWith: { first, _ in first })
         defer { visibleWindows = current }
         let previous = visibleWindows
         guard previous.keys.contains(where: { current[$0] == nil }) else { return }
         lastOffscreenRefresh = 0
+        // A swipe, not a minimize. Asking would also hold the bar up for a busy app.
+        guard now - spaceChangedAt >= 1.25 else { return }
         guard let gone = DimmedWindowReader.vanished(previous: previous.mapValues(\.pid), current: Set(current.keys)) else { return }
-        let minimized = DimmedWindowReader.minimized(among: gone.ids, pid: gone.pid)
-            ?? existingWindowIds(in: gone.ids, since: now) ?? []
+        // A full-screen window cannot be minimized. It leaves by a swipe to another desktop.
+        let ids = gone.ids.subtracting(fullscreenPages.ids)
+        guard !ids.isEmpty else { return }
+        let answer = DimmedWindowReader.minimized(among: ids, pid: gone.pid)
+        let minimized = answer ?? existingWindowIds(in: ids, since: now) ?? []
+        if answer == nil { guessedMinimized.formUnion(minimized) }
         for id in minimized {
             guard let window = previous[id] else { continue }
             offscreenCacheEntries.removeAll { $0.info.id.raw == id }
             offscreenCacheEntries.append((dimmed(window.info), window.pid))
             minimizedAt[id] = now
         }
+    }
+
+    /// Windows leave the screen by the desktop changing. The background read finds any
+    /// that really were minimized.
+    func noteSpaceChange(now: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()) {
+        spaceChangedAt = now
+        FullscreenPageHandles.shared.noteSpaceChange()
+        fullscreenPages.noteSpaceChange(now: now)
+        guard !guessedMinimized.isEmpty else { return }
+        offscreenCacheEntries.removeAll { guessedMinimized.contains($0.info.id.raw) }
+        for id in guessedMinimized { minimizedAt[id] = nil }
+        guessedMinimized = []
+        lastOffscreenRefresh = 0
+    }
+
+    /// A close that was asked for may have been slower than the read that followed it.
+    func recheckFullscreenPages() {
+        if !fullscreenPages.pages.isEmpty { lastOffscreenRefresh = 0 }
+    }
+
+    /// Returns full-screen tabs that are now behind another tab of their window.
+    func noteFullscreen(_ observed: [WindowInfo], proven: Set<UInt32>,
+                        now: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()) -> Set<UInt32> {
+        let handles = FullscreenPageHandles.shared
+        // Without the background read nothing would notice one closing on another desktop.
+        guard isReadingOffscreenWindows else {
+            fullscreenPages.removeAll()
+            if !handles.isEmpty { handles.track([:], pages: [], now: now) }
+            return []
+        }
+        let displays = displayFrames()
+        let shaped = Set(observed.filter { window in
+            !window.isHidden && !window.isMinimized
+                && displays[window.monitorId.raw].map { FullscreenGeometry.isPage(window.bounds.rect, on: $0) } == true
+        }.map(\.id.raw))
+        guard !shaped.isEmpty || !fullscreenPages.pages.isEmpty || !handles.isEmpty else { return [] }
+        // What the window list cannot tell, for example with separate Spaces off, the app can.
+        let tabs = fullscreenPages.note(observed, proven: proven.union(handles.confirmed), displays: displays, now: now)
+        handles.track(lastOnScreenOwners.filter { shaped.contains($0.key) }.mapValues(\.pid),
+                      pages: fullscreenPages.ids, now: now)
+        return tabs
+    }
+
+    private func displayFrames() -> [CGDirectDisplayID: CGRect] {
+        Dictionary(getScreenFrames().map { ($0.displayId, $0.bounds.rect) }, uniquingKeysWith: { first, _ in first })
     }
 
     private func dimmed(_ info: WindowInfo) -> WindowInfo {
@@ -275,7 +343,11 @@ final class WindowManager {
             var again = true
             while again {
                 let startedAt = CFAbsoluteTimeGetCurrent()
-                let reading = await Task.detached(priority: .userInitiated) { DimmedWindowReader.read() }.value
+                let reading = await Task.detached(priority: .userInitiated) {
+                    var reading = DimmedWindowReader.read()
+                    reading?.fullscreen = FullscreenPageHandles.shared.currentStates()
+                    return reading
+                }.value
                 guard let self else { return }
                 if let reading { self.apply(reading, startedAt: startedAt) }
                 again = self.needsAnotherDimmedRead
@@ -296,6 +368,16 @@ final class WindowManager {
             let info = windowInfo(surface, app: app, screens: screens)
             return shouldInclude(info) ? (info, surface.pid) : nil
         }
+        guessedMinimized = guessedMinimized.filter { minimizedAt[$0].map { $0 >= startedAt } ?? false }
+        func pageKey() -> [UInt32: Bool] { fullscreenPages.pages.mapValues(\.info.isHidden) }
+        let pages = pageKey()
+        if !pages.isEmpty {
+            fullscreenPages.refresh(
+                windows: reading.windows.mapValues(\.frame), states: reading.fullscreen,
+                hidden: { id in reading.windows[id].map { (apps[$0.pid] ?? self.getAppInfo(pid: $0.pid)).isHidden } ?? false },
+                displays: Dictionary(screens.map { ($0.displayId, $0.bounds.rect) }, uniquingKeysWith: { first, _ in first }),
+                startedAt: startedAt)
+        }
         let previous = offscreenCacheEntries
         var entries = Self.dimmedWindows(candidates: candidates, previous: previous,
                                          snapshots: { reading.answers[$0] ?? [] })
@@ -307,7 +389,7 @@ final class WindowManager {
         func key(_ list: [(info: WindowInfo, pid: pid_t)]) -> Set<String> {
             Set(list.map { "\($0.info.id.raw)|\($0.info.isHidden)|\($0.info.isMinimized)|\($0.info.title)" })
         }
-        if key(entries) != key(previous) { onDimmedWindowsChange?() }
+        if key(entries) != key(previous) || pages != pageKey() { onDimmedWindowsChange?() }
     }
 
     /// Transfers the on-screen WindowServer snapshot captured by the latest
@@ -864,6 +946,22 @@ final class WindowManager {
         }
 
         return out
+    }
+
+    /// Chrome draws its tabs, toolbar and bookmarks around a full-screen page as separate
+    /// windows. Maps each to its page. One with a title of its own is left alone.
+    nonisolated static func fullscreenStrips(
+        _ entries: [(info: WindowInfo, pid: pid_t)], displays: [(CGDirectDisplayID, WindowBounds)]
+    ) -> [UInt32: UInt32] {
+        var result: [UInt32: UInt32] = [:]
+        for (info, pid) in entries where info.bounds.height <= FullscreenGeometry.maxStripHeight {
+            guard let display = displays.first(where: { FullscreenGeometry.isStrip(info.bounds.rect, on: $0.1.rect) })?.1.rect,
+                  let page = entries.first(where: {
+                      $0.pid == pid && $0.info.id != info.id && FullscreenGeometry.isPage($0.info.bounds.rect, on: display)
+                  }), info.title.isEmpty || info.title == page.info.title else { continue }
+            result[info.id.raw] = page.info.id.raw
+        }
+        return result
     }
 
     nonisolated static func ghostCollapseCandidatePids(

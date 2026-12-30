@@ -1678,9 +1678,26 @@ final class NativeBarView: NSView {
             middleClickHoverSuppressionPoint = nil
         }
 
-        let index = indexForPoint(point)
+        setHoveredIndex(uncoveredIndex(at: point))
+    }
 
-        setHoveredIndex(index)
+    /// The item under `point`, or nil when another app's menu or popup is on top of it.
+    /// AppKit keeps reporting the pointer to a covered window, so without this the bar
+    /// would highlight items and open previews underneath. Looked up only when the item changes.
+    private func uncoveredIndex(at point: NSPoint) -> Int? {
+        guard let index = indexForPoint(point) else { return nil }
+        guard index != hoveredIndex else { return index }
+        return (coveredForTesting?(point) ?? isCoveredByAnotherApp(at: point)) ? nil : index
+    }
+
+    var coveredForTesting: ((NSPoint) -> Bool)?
+
+    private func isCoveredByAnotherApp(at point: NSPoint) -> Bool {
+        guard let window, window.isVisible else { return false }
+        // The lookup skips click-through overlays.
+        let top = NSWindow.windowNumber(at: window.convertPoint(toScreen: convert(point, to: nil)),
+                                        belowWindowWithWindowNumber: 0)
+        return top > 0 && NSApp?.window(withWindowNumber: top) == nil
     }
 
     override func mouseExited(with event: NSEvent) {
@@ -1705,8 +1722,7 @@ final class NativeBarView: NSView {
             setHoveredIndex(nil)
             return
         }
-        let newIndex = indexForPoint(point)
-        setHoveredIndex(newIndex)
+        setHoveredIndex(uncoveredIndex(at: point))
     }
 
     /// Screen-space rect for the given visual item index (matches what we draw, not hit rects).

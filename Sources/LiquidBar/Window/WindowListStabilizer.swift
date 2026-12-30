@@ -44,7 +44,8 @@ final class WindowListStabilizer {
             let oldCount = desktop[display]?.count ?? saved[key]?.count ?? 0
             if rows.count < oldCount {
                 if reducedAt[display] == nil { reducedAt[display] = now }
-                if now - (reducedAt[display] ?? now) < 1.25 { continue }
+                // Leaving full screen slides the desktop back in, one window list at a time.
+                if now - max(reducedAt[display] ?? now, spaceChangeAt ?? 0) < 1.25 { continue }
             }
             reducedAt.removeValue(forKey: display)
             let previous = desktop[display]
@@ -88,6 +89,13 @@ final class WindowListStabilizer {
             ids.insert(window.id.raw)
         }
         return ids
+    }
+
+    /// Tabs now behind another tab. Their window is still listed, under the new tab's number.
+    func forget(_ ids: Set<UInt32>) {
+        guard !ids.isEmpty else { return }
+        lastNonEmpty.removeAll { ids.contains($0.id.raw) }
+        for display in desktop.keys { desktop[display]?.removeAll { ids.contains($0.id.raw) } }
     }
 
     func noteSpaceChange(now: CFAbsoluteTime = CFAbsoluteTimeGetCurrent()) {

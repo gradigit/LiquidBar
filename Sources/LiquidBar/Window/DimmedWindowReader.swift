@@ -14,6 +14,10 @@ enum DimmedWindowReader {
         let surfaces: [WindowServerSurface]
         /// What each surface's app said about its windows; empty if it did not answer.
         let answers: [pid_t: [WindowManager.AXWindowSnapshot]]
+        /// Every normal window that exists, on any desktop.
+        var windows: [UInt32: WindowServerSurface] = [:]
+        /// Whether each full-screen window known to the bar still is.
+        var fullscreen: [UInt32: Bool] = [:]
     }
 
     /// Long enough for a busy app; nothing visible waits for it.
@@ -25,14 +29,16 @@ enum DimmedWindowReader {
         let options: CGWindowListOption = [.optionAll, .excludeDesktopElements]
         guard let rows = WindowServerSurface.rows(options),
               !rows.isEmpty else { return nil }
-        let surfaces = rows.compactMap(WindowServerSurface.normalLayer).filter {
+        let normal = rows.compactMap(WindowServerSurface.normalLayer)
+        let surfaces = normal.filter {
             !$0.isOnscreen && $0.pid != pid && mayBeWindow($0)
         }
         var answers: [pid_t: [WindowManager.AXWindowSnapshot]] = [:]
         for surface in surfaces where answers[surface.pid] == nil {
             answers[surface.pid] = WindowManager.axWindowSnapshots(pid: surface.pid, timeout: messagingTimeout)
         }
-        return Reading(surfaces: surfaces, answers: answers)
+        return Reading(surfaces: surfaces, answers: answers,
+                       windows: Dictionary(normal.map { ($0.windowId, $0) }, uniquingKeysWith: { first, _ in first }))
     }
 
     /// Skips the slivers and blank strips apps keep off screen, so an app that has

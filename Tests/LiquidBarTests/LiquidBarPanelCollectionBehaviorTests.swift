@@ -28,22 +28,28 @@ struct LiquidBarPanelCollectionBehaviorTests {
         #expect(cornerFill == taskbar)
     }
 
-    @Test func fullscreenVisibleBarsUseScreenSaverLevelAtEveryPosition() {
-        for position in [Position.top, .bottom, .left, .right] {
-            #expect(
-                LiquidBarPanel.panelWindowLevel(for: position, showInFullscreen: true) == .screenSaver
-            )
-        }
+    @Test func barsStayAboveWindowsAndBelowFloatingPanelsAndMenus() {
+        let level = LiquidBarPanel.panelWindowLevel()
+        #expect(level > .normal)
+        #expect(level < .floating)
+        #expect(level < .popUpMenu)
     }
 
-    @Test func defaultBarsKeepExistingPositionSpecificLevels() {
-        let defaultLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)) - 1)
-        let rightLevel = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.dockWindow)))
+    @Test func barsBesideAVisibleDockStayAboveIt() {
+        let level = LiquidBarPanel.panelWindowLevel(besideVisibleDock: true)
+        #expect(level.rawValue > Int(CGWindowLevelForKey(.dockWindow)))
+        #expect(level < .mainMenu)
 
-        #expect(LiquidBarPanel.panelWindowLevel(for: .top) == defaultLevel)
-        #expect(LiquidBarPanel.panelWindowLevel(for: .bottom) == defaultLevel)
-        #expect(LiquidBarPanel.panelWindowLevel(for: .left) == defaultLevel)
-        #expect(LiquidBarPanel.panelWindowLevel(for: .right) == rightLevel)
+        let screen = NSRect(x: 100, y: 50, width: 1440, height: 900)
+        func dock(_ position: Position, _ visible: NSRect) -> Bool {
+            LiquidBarPanel.hasVisibleDock(at: position, screenFrame: screen, visibleFrame: visible)
+        }
+        let bottomDock = NSRect(x: 100, y: 120, width: 1440, height: 800)
+        #expect(dock(.bottom, bottomDock))
+        #expect(!dock(.left, bottomDock) && !dock(.right, bottomDock) && !dock(.top, bottomDock))
+        #expect(dock(.left, NSRect(x: 170, y: 50, width: 1370, height: 870)))
+        #expect(dock(.right, NSRect(x: 100, y: 50, width: 1370, height: 870)))
+        #expect(!dock(.bottom, NSRect(x: 100, y: 54, width: 1440, height: 866)), "auto-hidden Dock")
     }
 
     @MainActor
@@ -72,7 +78,7 @@ struct LiquidBarPanelCollectionBehaviorTests {
             theme: .system
         )
 
-        #expect(panel.level == .screenSaver)
+        #expect(panel.level < .mainMenu)
         #expect(panel.collectionBehavior.contains(.canJoinAllApplications))
         #expect(panel.collectionBehavior.contains(.fullScreenAuxiliary))
     }

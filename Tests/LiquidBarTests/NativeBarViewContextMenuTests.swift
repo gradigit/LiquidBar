@@ -325,6 +325,31 @@ struct NativeBarViewContextMenuTests {
         )!
     }
 
+    @Test func itemsUnderAnotherAppsMenuDoNotReactToThePointer() {
+        let view = Self.view(Self.windowItem())
+        var hovers: [Int?] = []
+        var lookups = 0
+        var covered = false
+        view.coveredForTesting = { _ in lookups += 1; return covered }
+        view.onHoverChanged = { hovers.append($0) }
+        func move(_ x: CGFloat) { view.mouseMoved(with: Self.mouseMoved(at: NSPoint(x: x, y: 15))) }
+
+        move(20)
+        move(22)
+        #expect(hovers == [0])
+        #expect(lookups == 1, "moving within one item asks only once")
+
+        view.clearBarHover()
+        covered = true
+        move(20)
+        view.invalidateHover()
+        #expect(hovers == [0, nil])
+
+        covered = false
+        move(21)
+        #expect(hovers == [0, nil, 0])
+    }
+
     private static func mouseMoved(at point: NSPoint) -> NSEvent {
         NSEvent.mouseEvent(
             with: .mouseMoved,
