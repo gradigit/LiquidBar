@@ -66,6 +66,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         loop.onOpenPreferences = { [weak self] in
             self?.showSettings()
         }
+        loop.onCheckForUpdates = { [weak self] in
+            self?.checkForUpdates()
+        }
         loop.start()
         eventLoop = loop
         schedulePanelBootstrapCheck(attempt: 1)

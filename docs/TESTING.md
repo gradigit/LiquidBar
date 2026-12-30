@@ -21,6 +21,9 @@ The headless script also draws synthetic metric drawers into a hidden window,
 checks hover dispatch and cancellation without mouse movement and records
 warm drawing CPU time. This timing excludes window presentation and sampling.
 
+Run `./scripts/check_new_window.sh` after changing the New Window command. It reads
+and presses the menus of helper apps that have no windows, so nothing appears on screen.
+
 Run `./scripts/check_scope.sh` for the optimized LiquidScopeCore console
 checks. It reads real process counters and local session metadata, emits
 aggregate timings and counts, and signals only its own disposable children.

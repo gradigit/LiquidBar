@@ -721,6 +721,9 @@ final class LiquidBarPanel: NSPanel {
         barView?.onItemClicked = nil
         barView?.onItemReordered = nil
         barView?.onContextAction = nil
+        barView?.contextInfo = nil
+        barView?.newWindowSupport = nil
+        barView?.onNewWindow = nil
         barView?.onAppContextAction = nil
         barView?.onHoverChanged = nil
         barView?.onCursorMoved = nil

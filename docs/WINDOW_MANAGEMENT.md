@@ -66,8 +66,8 @@ the pointer. The bar's desktop menu offers the same as
 
 The fastest way in is the LiquidBar menu bar icon: **Edit Zones on This
 Display…** opens the editor on the display whose menu bar you clicked, for
-that desktop's layout. **Workspaces & Zones…** is there too. Both are
-available while window command hotkeys are on.
+that desktop's layout. **Workspaces & Zones…** is there too. Right-clicking empty
+space on the bar offers both for that bar's display. They are available while window command hotkeys are on.
 
 | To | Do this |
 | --- | --- |

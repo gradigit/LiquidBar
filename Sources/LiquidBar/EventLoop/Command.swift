@@ -1,5 +1,7 @@
 enum MouseButton: Sendable, Equatable {
     case left
+    /// A left click with Shift held: open a new window, as on Windows.
+    case shiftLeft
     case middle
     case right
 }
@@ -11,6 +13,10 @@ enum ContextAction: Int, Sendable {
     case blacklist = 3
     case togglePinLabel = 4
     case togglePinOnAllDisplays = 5
+    case openApp = 6
+    /// Payload is the process ID the menu was opened for.
+    case quitApp = 7
+    case chooseDesktopLayout = 8
 
     // Window tab groups (payload = groupId when needed)
     case createTabGroup = 10
@@ -34,8 +40,11 @@ enum ContextAction: Int, Sendable {
 
 enum AppContextAction: Int, Sendable {
     case openPreferences = 30
-    case reloadConfig = 31
     case quit = 32
+    case openInspector = 33
+    case editZones = 34
+    case openWorkspaces = 35
+    case checkForUpdates = 36
 }
 
 enum Command: Sendable {
